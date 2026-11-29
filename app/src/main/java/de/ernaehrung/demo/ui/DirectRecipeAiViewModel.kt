@@ -68,6 +68,7 @@ internal class DirectRecipeAiViewModel(context: Context,
             "CLOUD_QUOTA" -> "Gemini meldet ein erreichtes Abfragelimit. Prüfe das Kontingent deines Tarifs vor einem erneuten Versuch."
             "CLOUD_BILLING" -> "Gemini verlangt eine Prüfung der Abrechnung. Öffne die Abrechnung deines Google-Projekts."
             "CLOUD_NETWORK_UNAVAILABLE" -> "Die Gemini API ist über das aktuelle Netz gerade nicht erreichbar."
+            "CLOUD_REQUEST_STALE" -> "Anfrage oder Kontext ist inzwischen abgelaufen. Bereite eine neue Anfrage vor und bestätige die Übertragung erneut."
             "CLOUD_REQUEST_REJECTED" -> "Gemini hat die Anfrage abgewiesen. Prüfe Modell und Anfrage vor einem neuen Versuch."
             "MODEL_TIMEOUT" -> "Der Modellaufruf hat zu lange gedauert. Prüfe den Status vor einem erneuten Versuch."
             "REQUEST_TOO_LARGE" -> "Der vorbereitete Auftrag ist für das lokale Modell zu lang. Wähle weniger Produktversionen oder kürze den Wunsch."
