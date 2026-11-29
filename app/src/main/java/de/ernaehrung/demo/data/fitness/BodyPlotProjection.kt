@@ -7,6 +7,7 @@ import java.time.temporal.ChronoUnit
 
 internal data class BodyPlotSource(val method: BodyMethod, val methodDetail: String?, val device: String?, val model: String?,
     val conditions: String?, val quality: BodyQuality)
+internal fun BodyMeasurementInput.plotSource() = BodyPlotSource(method, methodDetail, device, model, conditions, quality)
 internal data class BodyPlotPoint(val id: String, val date: LocalDate, val rawValue: String,
     val x: Float, val yFromBottom: Float, val excluded: Boolean, val sourceIndex: Int)
 internal data class BodyPlot(val first: LocalDate?, val last: LocalDate?, val minimum: BigDecimal?, val maximum: BigDecimal?,
@@ -26,9 +27,7 @@ internal object BodyPlotProjection {
             raw.trim().replace(',', '.').toBigDecimalOrNull()?.let { point to it }
         }
         val minimum = known.minOfOrNull { it.second }; val maximum = known.maxOfOrNull { it.second }
-        val sources = known.map { (point, _) -> point.input.let {
-            BodyPlotSource(it.method, it.methodDetail, it.device, it.model, it.conditions, it.quality)
-        } }.distinct().sortedWith(compareBy<BodyPlotSource> { it.method.ordinal }.thenBy { it.methodDetail }
+        val sources = known.map { (point, _) -> point.input.plotSource() }.distinct().sortedWith(compareBy<BodyPlotSource> { it.method.ordinal }.thenBy { it.methodDetail }
             .thenBy { it.device }.thenBy { it.model }.thenBy { it.conditions }.thenBy { it.quality.ordinal })
         val range = if (minimum != null && maximum != null) maximum - minimum else null
         val sourceIndices = sources.withIndex().associate { it.value to it.index }
@@ -42,7 +41,7 @@ internal object BodyPlotProjection {
             val y = if (range == null || range.signum() == 0) 0.5f
                 else value.subtract(minimum).divide(range, MathContext.DECIMAL128).toFloat()
             BodyPlotPoint(point.id, date, requireNotNull(input.rawValue), x, y, input.excludedFromTrend,
-                sourceIndices.getValue(BodyPlotSource(input.method, input.methodDetail, input.device, input.model, input.conditions, input.quality)))
+                sourceIndices.getValue(input.plotSource()))
         }
         val unknown = series.points.count { it.input.rawValue == null }
         return BodyPlot(first, last, minimum, maximum, points, sources, unknown, series.points.size - unknown - points.size)

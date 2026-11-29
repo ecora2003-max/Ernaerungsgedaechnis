@@ -37,6 +37,45 @@ class BodyRawHistoryOnDeviceTest {
         else compose.onNodeWithTag(tag).performScrollTo().performClick()
     }
 
+    @Test fun sevenRecordedDaysShowSeparateMedianThroughStandardHistory() = runBlocking {
+        assertTrue("Requires disposable emulator", Build.FINGERPRINT.contains("generic") || Build.MODEL.contains("sdk_gphone"))
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = FoodDatabase.localSandbox(target)
+        assertTrue(db.bodyDao().versions().isEmpty())
+        val store = FoodStore(db)
+        val foodBefore = store.operations().first()
+        val today = LocalDate.now()
+        val token = "synthetic-body-trend-${UUID.randomUUID()}"
+        try {
+            for (index in 0..6) {
+                val input = BodyMeasurementInput(BodyMetric.WEIGHT, (60 + index).toString(),
+                    today.minusDays((6 - index).toLong()).toString(), device = "Testwaage",
+                    method = BodyMethod.SCALE, quality = BodyQuality.MEASURED, conditions = "morgens")
+                store.saveBodyMeasurement("$token-$index", input, null, true)
+            }
+            val originals = db.bodyDao().versions()
+            tap("workspace_tab_MORE")
+            tap("workspace_go_BODY_RAW")
+            tap("body_raw_period_DAYS_7")
+            waitTag("body_plot_count_WEIGHT__kg")
+            compose.onNodeWithTag("body_plot_count_WEIGHT__kg").performScrollTo()
+                .assertTextEquals("Rohmesspunkte · 7 darstellbar · 0 unbekannt")
+            compose.onNodeWithText("7-Tage-Median · Gewicht").performScrollTo().performClick()
+            waitTag("body_trend_chart")
+            compose.onNodeWithTag("body_trend_chart").performScrollTo().assertIsDisplayed()
+                .assertContentDescriptionEquals("7-Tage-Median. Anzahl der Trendpunkte: 1. Wertebereich: 63 bis 63 kg.")
+            compose.onNodeWithText("Letzter Median am $today: 63 kg.", substring = true)
+                .performScrollTo().assertTextContains("7 Messungen in sieben Tagen", substring = true)
+            assertEquals(originals, db.bodyDao().versions())
+            assertEquals(foodBefore, store.operations().first())
+        } catch (failure: Throwable) {
+            captureDeviceFailureEvidence("body-raw-history")
+            throw failure
+        } finally {
+            store.purgeBodyMeasurements("$token-cleanup", true)
+        }
+    }
+
     @Test fun offlineRawCalendarWindowsPreserveCorrectionsGapsQualityAndReadOnlyPrivacyAfterRestart() = runBlocking {
         assertTrue("Synthetic cleanup requires a disposable emulator", Build.FINGERPRINT.contains("generic") || Build.MODEL.contains("sdk_gphone"))
         val target = InstrumentationRegistry.getInstrumentation().targetContext

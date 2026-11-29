@@ -1,7 +1,24 @@
 #!/usr/bin/env bash
 # emulator-runner starts each script input line in a separate shell. Keep the
 # exit status and diagnostic capture in this one process, including on failure.
-set -uo pipefail
+set -euo pipefail
+
+# connectedDebugAndroidTest targets every attached device. Refuse mixed or
+# physical devices before installing APKs, running tests or collecting logs.
+devices=$(timeout 10s adb devices | awk 'NR > 1 && NF { print $1, $2 }')
+if [[ ! "$devices" =~ ^(emulator-[0-9]+)[[:blank:]]device$ ]]; then
+  echo 'A single disposable emulator must be the only attached device.' >&2
+  exit 1
+fi
+serial=${BASH_REMATCH[1]}
+adb_cmd=(adb -s "$serial")
+[[ "$(timeout 10s "${adb_cmd[@]}" shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]]
+actual_sdk=$(timeout 10s "${adb_cmd[@]}" shell getprop ro.build.version.sdk | tr -d '\r')
+[[ "$actual_sdk" == "${EG_EXPECTED_SDK:-$actual_sdk}" && "$actual_sdk" =~ ^(26|35)$ ]]
+evidence=app/build/outputs/device-diagnostics
+mkdir -p "$evidence"
+started=$(mktemp)
+trap 'rm -f "$started"' EXIT
 
 device_test_args=()
 if [[ -n "${EG_ANDROID_TEST_CLASS:-}" ]]; then
@@ -10,25 +27,34 @@ fi
 # Leave time to collect real evidence before the workflow's job limit, even
 # when instrumentation leaves Gradle waiting. The separate minSdk core smoke
 # selects its shorter timeout; the established full API 35 default stays 20m.
-timeout --signal=TERM --kill-after=30s "${EG_ANDROID_TEST_TIMEOUT:-20m}" ./gradlew --no-daemon --max-workers=2 :app:connectedDebugAndroidTest "${device_test_args[@]}"
-device_test_result=$?
+device_test_result=0
+timeout --signal=TERM --kill-after=30s "${EG_ANDROID_TEST_TIMEOUT:-20m}" ./gradlew --no-daemon --max-workers=2 :app:connectedDebugAndroidTest "${device_test_args[@]}" || device_test_result=$?
+python3 tools/android_device_suite_evidence.py "$device_test_result" "$actual_sdk" "$serial" "$started" || {
+  if [[ "$device_test_result" == 0 ]]; then device_test_result=1; fi
+}
 if [[ "$device_test_result" -ne 0 ]]; then
-  mkdir -p app/build/outputs/device-diagnostics
-  timeout 20s adb shell dumpsys window > app/build/outputs/device-diagnostics/window.txt
-  timeout 20s adb shell dumpsys connectivity > app/build/outputs/device-diagnostics/connectivity.txt
-  timeout 20s adb exec-out screencap -p > app/build/outputs/device-diagnostics/screen.png
+  set +e  # Preserve the original test exit even if the device is already offline.
+  timeout 15s "${adb_cmd[@]}" logcat -d -b crash -v threadtime -t 300 > "$evidence/instrumentation-crash.txt" 2>&1
+  timeout 15s "${adb_cmd[@]}" logcat -d -v threadtime -t 800 > "$evidence/instrumentation-logcat.txt" 2>&1
+  if timeout 15s "${adb_cmd[@]}" shell uiautomator dump /data/local/tmp/eg-suite-window.xml >/dev/null; then
+    timeout 10s "${adb_cmd[@]}" pull /data/local/tmp/eg-suite-window.xml "$evidence/window.xml"
+  fi
+  timeout 20s "${adb_cmd[@]}" shell dumpsys window > app/build/outputs/device-diagnostics/window.txt
+  timeout 20s "${adb_cmd[@]}" shell dumpsys connectivity > app/build/outputs/device-diagnostics/connectivity.txt
+  timeout 20s "${adb_cmd[@]}" exec-out screencap -p > app/build/outputs/device-diagnostics/screen.png
   # Capture external system surfaces at their failure boundary; later tests
   # can replace them before the final workflow screenshot is taken.
-  for diagnostic_name in picker camera-cancel camera-capture recipe-flow credential-flow shopping-flow plan-flow fitness-flow fitness-controls-flow workout-duration-flow workout-source-window-flow fitness-nutrition training-journal manual-workout body-flow body-raw-history health-api-flow health-extra-flow production-fefo-flow data-quality batch-review backup-flow nutrition-goals-flow nutrition-day-flow personal-restrictions-flow capacity-flow recipe-ai-flow recipe-ai-lifecycle-flow recipe-library-flow stock-overview-flow stock-events-flow stock-history-flow storage-location-flow live-offers-flow direct-recipe-ai-flow api26-network ocr-privacy-online knuspr-renewal actual-inbound actual-manufacturing diagnostic-self-check; do
-    for diagnostic_format in xml png; do
-      diagnostic_output="app/build/outputs/device-diagnostics/$diagnostic_name.$diagnostic_format"
-      if timeout 20s adb pull "/sdcard/Download/eg-synthetic-test-diagnostics/$diagnostic_name.$diagnostic_format" \
-          "$diagnostic_output.tmp" >/dev/null 2>&1; then
-        mv "$diagnostic_output.tmp" "$diagnostic_output"
-      else
-        rm -f "$diagnostic_output.tmp"
-      fi
-    done
-  done
+  remote_dir=/sdcard/Download/eg-synthetic-test-diagnostics
+  # List once. A lost device must not spend the remaining CI budget waiting
+  # for dozens of diagnostic files that were never created.
+  remote_files=$(timeout 10s "${adb_cmd[@]}" shell ls -1 "$remote_dir" 2>/dev/null | tr -d '\r')
+  while IFS= read -r filename; do
+    [[ "$filename" =~ ^[a-z0-9-]+\.(xml|png)$ ]] || continue
+    if timeout 10s "${adb_cmd[@]}" pull "$remote_dir/$filename" "$evidence/$filename.tmp" >/dev/null 2>&1; then
+      mv "$evidence/$filename.tmp" "$evidence/$filename"
+    else
+      rm -f "$evidence/$filename.tmp"
+    fi
+  done <<< "$remote_files"
 fi
 exit "$device_test_result"

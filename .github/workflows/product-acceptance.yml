@@ -1,0 +1,21 @@
+name: Product plan coverage
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  coverage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify plan coverage and acceptance references
+        run: |
+          python3 tools/check_quality_matrix.py
+          python3 -m unittest discover -s tools -p 'test_quality_matrix.py'

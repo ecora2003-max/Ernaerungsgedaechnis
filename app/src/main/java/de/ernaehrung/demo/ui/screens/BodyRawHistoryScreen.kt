@@ -73,8 +73,9 @@ internal fun BodyRawHistoryScreen(onOpenEditor: () -> Unit, onOpenHealthExtra: (
                 window.series.forEach { series ->
                     Text("${series.measure.name ?: series.measure.metric.label} · ${series.measure.unit}",
                         style = MaterialTheme.typography.titleMedium)
-                    Text("${series.points.count { it.input.rawValue != null }} bekannte Werte · ${series.points.count { it.input.rawValue == null }} unbekannte Werte · ${series.points.count { it.input.excludedFromTrend }} für spätere Trends ausgeschlossen")
+                    Text("${series.points.count { it.input.rawValue != null }} bekannte Werte · ${series.points.count { it.input.rawValue == null }} unbekannte Werte · ${series.points.count { it.input.excludedFromTrend }} vom Trend ausgeschlossen")
                     BodyRawScatter(series, window.start, window.end)
+                    BodyTrendSection(series, window.start, window.end)
                     series.daysWithoutKnownValue?.let { missing ->
                         Text("${missing.size} Kalendertage ohne erfassten bekannten Wert. Dies ist keine Bewertung der Messqualität.",
                             Modifier.testTag("body_raw_gaps_${series.measure.metric.name}_${series.measure.name.orEmpty()}"))
@@ -94,7 +95,7 @@ internal fun BodyRawHistoryScreen(onOpenEditor: () -> Unit, onOpenHealthExtra: (
             }
         }
         if (history?.legacy?.isNotEmpty() == true) Text("${history.legacy.size} früher erfasste Zeilen bleiben in der Messhistorie erhalten. Ihr ursprünglicher lokaler Tagesbezug ist unbekannt; sie werden hier keinem Datumsfenster zugeordnet.")
-        Text("Rohwertsicht ${BodyRawHistory.METHOD_VERSION}. Geräte, Methoden und Bedingungen bleiben pro Messung sichtbar. Es wird kein statistischer Trend, Fettverlust oder Energiebedarf berechnet.")
+        Text("Rohwertsicht ${BodyRawHistory.METHOD_VERSION}. Geräte, Methoden und Bedingungen stehen bei den Originalmessungen.")
         OutlinedButton(onOpenEditor, Modifier.testTag("body_raw_open_editor")) { Text("Messung erfassen, korrigieren oder ganze Historie verwalten") }
         if (imported.isFailure) Text("Importierte Körperfettwerte sind gerade nicht lesbar.")
         imported.getOrNull()?.takeIf { it.isNotEmpty() }?.let { records ->
