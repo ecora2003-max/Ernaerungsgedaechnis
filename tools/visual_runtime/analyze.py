@@ -1,5 +1,6 @@
 """Align Android screenrecord frames with UiAutomator events on the device's elapsed clock."""
 from bisect import bisect_left, bisect_right
+import argparse
 import csv
 import hashlib
 import json
@@ -10,15 +11,15 @@ import subprocess
 import sys
 
 
-EVENTS = """launch_begin home_ready more_tap more_ready scroll_down_begin scroll_down_ready
-scroll_up_begin scroll_up_ready catalog_tap catalog_ready focus_tap ime_ready query_begin query_ready
-ime_back empty_result_ready app_back more_restored system_back home_restored""".split()
+from scenarios import CATALOG, SCENARIOS
+
+
 MAGIC = b"#VV1NSC0PET1ME2#"
 
 
-def read_events(log):
+def read_events(log, scenario):
     entries = [line.split() for line in log.splitlines() if re.fullmatch(r"[a-z_]+ \d+", line.strip())]
-    if [name for name, tick in entries] != EVENTS:
+    if tuple(name for name, tick in entries) != scenario.events:
         raise ValueError("Missing, repeated or out-of-order instrumentation checkpoints")
     ticks = [int(tick) for name, tick in entries]
     if any(right <= left for left, right in zip(ticks, ticks[1:])):
@@ -65,7 +66,7 @@ def measure(movie, ticks, pts):
     # excluded. These values describe the recording, not display jank or FPS.
     pixels = 80 * 112
     args = [*ffmpeg(movie), "-vf", "scale=80:128,crop=80:112:0:8,format=gray", "-vsync", "0",
-            "-pix_fmt", "gray", "-f", "rawvideo", "-"]
+            "-enc_time_base", "1:1000000", "-pix_fmt", "gray", "-f", "rawvideo", "-"]
     rows = []
     previous = None
     with subprocess.Popen(args, stdout=subprocess.PIPE) as pipe:
@@ -100,10 +101,17 @@ def contact(movie, folder, frames, labels):
         (i, frame, " ".join(e for e, f in zip(labels, frames) if f == frame)) for i, frame in enumerate(nearest)])
 
 
-def analyze(folder, result):
+def analyze(folder, result, expected_scenario=CATALOG):
     capture = json.loads((folder / "capture.json").read_text())
     result.update(commit=capture["commit"], runId=capture["runId"], captureId=capture["captureId"],
                   runAttempt=capture["runAttempt"], tool="Android screenrecord + ffmpeg")
+    # Original catalog captures predate the explicit scenario field. Their
+    # exact class/method must still match. A backup can never accept one.
+    name = capture.get("scenario", "catalog")
+    if (name != expected_scenario.name or capture.get("testClass") != expected_scenario.test_class or
+            capture.get("testMethod") != expected_scenario.method):
+        raise ValueError("Recording does not match the requested Android scenario")
+    result["scenario"] = name
     movie = folder / "screen.mp4"
     probe = json.loads(run("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_frames",
                            "-show_entries", "stream=codec_name,width,height,time_base:frame=best_effort_timestamp_time",
@@ -129,24 +137,39 @@ def analyze(folder, result):
         key: 1.0 for key in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale")
     }:
         raise ValueError("Visual instrumentation, real device, or animation scales unverified")
-    events = read_events((folder / "events-logcat.txt").read_text())
-    csv_file(folder / "events.csv", ["event", "deviceElapsedNs"], zip(EVENTS, events))
+    events = read_events((folder / "events-logcat.txt").read_text(), expected_scenario)
+    names = expected_scenario.events
+    csv_file(folder / "events.csv", ["event", "deviceElapsedNs"], zip(names, events))
     if ticks is None:
         result["status"] = "RECORDED_WITHOUT_EVENT_ALIGNMENT"
         return
     if not ticks[0] <= events[0] < events[-1] <= ticks[-1]:
-        result.update(status="RECORDED_WITHOUT_EVENT_ALIGNMENT", alignmentProblem="Events extend past recorded frames")
+        # A verified clock exposes a genuine missing part of the recording.
+        # Keep bounded observations and leave missing screen evidence empty.
+        partial = []
+        for name, when in zip(names, events):
+            before = bisect_right(ticks, when) - 1
+            after = bisect_left(ticks, when)
+            bounded = before >= 0 and after < len(ticks)
+            partial.append([name, when, "BRACKETED" if bounded else "OUTSIDE_RECORDING",
+                            before if before >= 0 else "", after if after < len(ticks) else ""])
+        csv_file(folder / "events.csv", ["event", "deviceElapsedNs", "alignment", "frameBefore", "frameAfter"], partial)
+        result.update(status="RECORDED_INCOMPLETE_EVENT_RANGE", alignmentProblem="Events extend past recorded frames")
         return
     frames = []
     event_rows = []
     chosen = set()
-    for name, when in zip(EVENTS, events):
+    for name, when in zip(names, events):
         before = max(0, bisect_right(ticks, when) - 1)
         after = min(len(ticks) - 1, bisect_left(ticks, when))
         nearest = min([before, after], key=lambda i: abs(ticks[i] - when))
-        frames.append(nearest)
+        # After the final marker, instrumentation deliberately switches to a
+        # system surface to bracket the recording. Never enroll cleanup UI as
+        # the final app state. Preserve the true nearest frame separately.
+        state_frame = before if name == names[-1] else nearest
+        frames.append(state_frame)
         chosen.update([before, after])
-        event_rows.append([name, when, before, after, nearest, round((ticks[nearest] - when) / 1e6, 3)])
+        event_rows.append([name, when, before, after, nearest, round((ticks[nearest] - when) / 1e6, 3), state_frame])
     indices = sorted(chosen)
     frame_dir = folder / "frames"
     frame_dir.mkdir(exist_ok=True)
@@ -154,33 +177,37 @@ def analyze(folder, result):
     for seq, idx in enumerate(indices):
         (frame_dir / f"{seq:03}.png").rename(frame_dir / f"source-{idx}.png")
     csv_file(folder / "events.csv", ["event", "deviceElapsedNs", "frameBefore", "frameAfter", "nearestFrame",
-             "nearestMinusEventMs"], event_rows)
-    contact(movie, folder, frames, EVENTS)
+             "nearestMinusEventMs", "stateFrame"], event_rows)
+    contact(movie, folder, frames, names)
     phases = []
-    for i in range(0, len(EVENTS), 2):
+    for i in range(0, len(names), 2):
         # The before-frame provides the baseline. Stop at the first actual
         # sample on/after the semantic checkpoint, recording the sampling gap.
         lo = event_rows[i][2]
         hi = event_rows[i + 1][3]
         changed = sum(row[5] >= 0.005 for row in series[lo + 1:hi + 1])
-        phases.append({"from": EVENTS[i], "to": EVENTS[i + 1],
+        phases.append({"from": names[i], "to": names[i + 1],
                        "eventIntervalMs": round((events[i + 1] - events[i]) / 1e6, 3),
                        "firstFrame": lo, "lastFrame": hi, "changedFrames": changed})
     result["phases"] = phases
     # Visible scrolling is required in both directions. Pixel differences are
     # a motion check, not a quantitative judgement of animation smoothness.
     for phase in phases:
-        if phase["from"].startswith("scroll_") and phase["changedFrames"] < 2:
+        if phase["from"] in expected_scenario.scroll_starts and phase["changedFrames"] < 2:
             raise ValueError("Insufficient recorded motion for " + phase["from"])
     result["status"] = "RECORDED_AND_ALIGNED"
 
 
 def main():
-    out = Path(sys.argv[1])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("scenario", choices=SCENARIOS, nargs="?", default="catalog")
+    args = parser.parse_args()
+    out = args.directory
     out.mkdir(parents=True, exist_ok=True)
     result = {"status": "NOT_EVIDENCED"}
     try:
-        analyze(out, result)
+        analyze(out, result, SCENARIOS[args.scenario])
     except (KeyError, OSError, ValueError, struct.error, subprocess.SubprocessError) as error:
         result["reason"] = str(error)
     (out / "visual-result.json").write_text(json.dumps(result, indent=2) + "\n")

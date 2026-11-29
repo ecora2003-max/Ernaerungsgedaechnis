@@ -1,6 +1,12 @@
 name: Animated Android UI recording
 on:
   workflow_dispatch:
+    inputs:
+      scenario:
+        description: 'Aufzuzeichnender Bedienablauf'
+        type: choice
+        options: [all, catalog, backup]
+        default: all
   pull_request:
     paths:
       - '.github/workflows/android-visual-runtime.yml'
@@ -10,7 +16,8 @@ on:
       - '**/*.gradle.kts'
       - 'gradle.properties'
       - 'gradle/wrapper/gradle-wrapper.properties'
-      - 'app/src/androidTest/java/de/ernaehrung/demo/VisualRuntimeOnDeviceTest.kt'
+      - 'app/src/androidTest/AndroidManifest.xml'
+      - 'app/src/androidTest/java/de/ernaehrung/demo/Visual*OnDeviceTest.kt'
       - 'app/src/androidTest/java/de/ernaehrung/demo/SyntheticPersistenceInstrumentation.kt'
 permissions:
   contents: read
@@ -19,6 +26,13 @@ concurrency:
   cancel-in-progress: true
 jobs:
   visual-api35:
+    name: Visual API 35 (${{ matrix.scenario }})
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: ${{ fromJSON(inputs.scenario == 'catalog' && '["catalog"]' || inputs.scenario == 'backup' && '["backup"]' || '["catalog","backup"]') }}
+    env:
+      EG_VISUAL_SCENARIO: ${{ matrix.scenario }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -55,12 +69,12 @@ jobs:
           profile: pixel_6
           disable-animations: false
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
-          script: python3 tools/visual_runtime/capture.py
+          script: python3 tools/visual_runtime/capture.py "$EG_VISUAL_SCENARIO"
       - name: Align recorded frames with device-clock events and export original frames
         if: ${{ always() }}
-        run: python3 tools/visual_runtime/analyze.py app/build/outputs/visual-runtime
-      - name: Check independently reviewed navigation references
-        if: ${{ always() }}
+        run: python3 tools/visual_runtime/analyze.py app/build/outputs/visual-runtime "$EG_VISUAL_SCENARIO"
+      - name: Check independently reviewed catalog navigation references
+        if: ${{ always() && matrix.scenario == 'catalog' }}
         run: |
           out=app/build/outputs/visual-runtime
           mkdir -p "$out"
@@ -80,7 +94,7 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: animated-android-api35-${{ github.run_attempt }}
+          name: animated-${{ matrix.scenario }}-api35-${{ github.run_attempt }}
           path: app/build/outputs/visual-runtime/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30

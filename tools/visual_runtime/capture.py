@@ -1,4 +1,5 @@
 """Record one fresh, offline API 35 emulator using the app's visual instrumentation."""
+import argparse
 import hashlib
 import json
 import os
@@ -8,10 +9,10 @@ import subprocess
 import time
 import uuid
 
+from scenarios import SCENARIOS
+
 
 OUT = Path("app/build/outputs/visual-runtime")
-CLASS = "de.ernaehrung.demo.VisualRuntimeOnDeviceTest"
-METHOD = "catalogSearchThroughMoreAndBack"
 PACKAGE = "de.ernaehrung.demo"
 SCALES = ("window_animation_scale", "transition_animation_scale", "animator_duration_scale")
 
@@ -26,11 +27,15 @@ def digest(path):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("scenario", choices=SCENARIOS, nargs="?", default="catalog")
+    scenario = SCENARIOS[parser.parse_args().scenario]
     OUT.mkdir(parents=True, exist_ok=False)
     ident = uuid.uuid4().hex
     proof = dict(format="eg-animated-ui-capture-v1", captureId=ident,
                  commit=run("git", "rev-parse", "HEAD"), runId=os.getenv("GITHUB_RUN_ID"),
-                 runAttempt=os.getenv("GITHUB_RUN_ATTEMPT"), testClass=CLASS, testMethod=METHOD,
+                 runAttempt=os.getenv("GITHUB_RUN_ATTEMPT"), scenario=scenario.name,
+                 testClass=scenario.test_class, testMethod=scenario.method,
                  status="NOT_EVIDENCED")
     try:
         devices = run("adb", "devices").splitlines()[1:]
@@ -126,7 +131,7 @@ def main():
                 shell("input", "keyevent", "KEYCODE_HOME")
                 with (OUT / "instrumentation.txt").open("w") as stream:
                     subprocess.run([*adb, "shell", "am", "instrument", "-w", "-r",
-                                    "-e", "eg_visual_runtime", "true", "-e", "class", CLASS,
+                                    "-e", "eg_visual_runtime", "true", "-e", "class", scenario.test_class,
                                     PACKAGE + ".test/de.ernaehrung.demo.SyntheticPersistenceInstrumentation"],
                                    stdout=stream, stderr=subprocess.STDOUT, check=True, timeout=125)
                 shell("input", "keyevent", "KEYCODE_HOME")
@@ -149,7 +154,7 @@ def main():
                 (OUT / "crash-logcat.txt").write_text(run(*adb, "logcat", "-d", "-b", "crash", "-t", "300") + "\n")
         raw = (OUT / "instrumentation.txt").read_text()
         required = ["INSTRUMENTATION_CODE: -1", "OK (1 test)", "INSTRUMENTATION_STATUS_CODE: 0",
-                    "INSTRUMENTATION_STATUS: class=" + CLASS, "INSTRUMENTATION_STATUS: test=" + METHOD]
+                    "INSTRUMENTATION_STATUS: class=" + scenario.test_class, "INSTRUMENTATION_STATUS: test=" + scenario.method]
         if not all(line in raw.splitlines() for line in required):
             raise ValueError("Missing passed instrumentation result for this exact class and method")
         proof["status"] = "CAPTURED"
