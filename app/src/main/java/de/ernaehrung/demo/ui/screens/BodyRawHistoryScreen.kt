@@ -11,6 +11,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.ernaehrung.demo.data.fitness.*
 import de.ernaehrung.demo.ui.BodyMeasurementViewModel
 import de.ernaehrung.demo.ui.Field
+import de.ernaehrung.demo.ui.Fold
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -31,6 +32,7 @@ internal fun BodyRawHistoryScreen(onOpenEditor: () -> Unit, onOpenHealthExtra: (
         ?.takeIf { it.toString() == draftDate && it <= today }
     var shown by remember(periodName, referenceDate) { mutableIntStateOf(20) }
     val period = BodyHistoryPeriod.valueOf(periodName)
+    val firstDay = period.startOn(referenceDate)
     val history = state.history
     val window = remember(history, period, referenceDate) {
         history?.let { BodyRawHistory.select(it.latest.map { row -> BodyRawObservation(row.id, row.input()) }, period, referenceDate) }
@@ -44,7 +46,7 @@ internal fun BodyRawHistoryScreen(onOpenEditor: () -> Unit, onOpenHealthExtra: (
                     modifier = Modifier.testTag("body_raw_period_${option.name}"))
             }
         }
-        if (period.days != null) {
+        if (firstDay != null) {
             Text("Anzeige-Stichtag: $referenceDate (${ZoneId.systemDefault().id})")
             Field("Stichtag JJJJ-MM-TT", draftDate, { if (it.length <= 10) draftDate = it },
                 modifier = Modifier.testTag("body_raw_reference_field"))
@@ -59,8 +61,8 @@ internal fun BodyRawHistoryScreen(onOpenEditor: () -> Unit, onOpenHealthExtra: (
                 }, modifier = Modifier.testTag("body_raw_today")) { Text("Heute") }
             }
         }
-        Text(if (period.days == null) "Alle gespeicherten Messdaten, ohne Datumsgrenze."
-            else "Originales lokales Messdatum vom ${window?.start ?: referenceDate.minusDays(period.days.toLong() - 1L)} bis $referenceDate, beide Tage eingeschlossen.",
+        Text(if (firstDay == null) "Alle gespeicherten Messdaten, ohne Datumsgrenze."
+            else "Originales lokales Messdatum vom $firstDay bis $referenceDate, beide Tage eingeschlossen.",
             Modifier.testTag("body_raw_range"))
         Text("Messdaten werden beim Zeitzonenwechsel nicht auf andere Kalendertage verschoben. Fehlende Werte bleiben unbekannt; Lücken werden nicht aufgefüllt.")
         when {
@@ -79,7 +81,11 @@ internal fun BodyRawHistoryScreen(onOpenEditor: () -> Unit, onOpenHealthExtra: (
                     series.daysWithoutKnownValue?.let { missing ->
                         Text("${missing.size} Kalendertage ohne erfassten bekannten Wert. Dies ist keine Bewertung der Messqualität.",
                             Modifier.testTag("body_raw_gaps_${series.measure.metric.name}_${series.measure.name.orEmpty()}"))
-                        if (missing.isNotEmpty()) Text(missing.joinToString(", "))
+                        if (missing.isNotEmpty()) {
+                            if (period == BodyHistoryPeriod.YEAR) Fold("Fehlende Messtage im Jahresverlauf") {
+                                Text(missing.joinToString(", "))
+                            } else Text(missing.joinToString(", "))
+                        }
                     }
                     if (series.points.isEmpty()) Text("Keine Messung dieses Körpermaßes im gewählten Zeitraum.")
                     series.points.take(shown).forEach { point ->

@@ -61,6 +61,9 @@ class LiveOffersOnDeviceTest {
         val db = FoodDatabase.localSandbox(context); val dao = db.foodDao(); val id = "synthetic-article-${UUID.randomUUID()}"
         val versionId = FoodStore(db).rememberProduct(id, ProductInput("Synthetic reviewed 250g article", packageAmount = 250_000,
             source = Source.USER, quality = Quality.CONFIRMED))
+        val localRecipe = "Synthetic local recipe ${UUID.randomUUID()}"
+        FoodStore(db).saveRecipe("$id-recipe", RecipeInput(localRecipe, 1000,
+            listOf(RecipeItemInput(versionId, 50_000)), "Zutat vorbereiten"))
         val day = AppCalendar.today()
         val need = ShoppingNeed(versionId, "Synthetic reviewed 250g article", BaseUnit.GRAM, 600_000, 1)
         val line = ShoppingLine(need, null, emptyList(), day.toString(), day.toString(), null, null, null, null, null,
@@ -129,7 +132,13 @@ class LiveOffersOnDeviceTest {
             mount(); ready(); tap("Bestätigte Filiale oder Angebotsregion"); tap("choose_$id"); ready(); tap("live_offers_refresh"); ready()
             assertEquals(2, calls.get()); assertTrue(model.state.value.reviewedOffers.isEmpty())
             compose.onNodeWithTag("live_need_synthetic-a").assertIsNotEnabled()
+            compose.onNodeWithTag("live_recipe_synthetic-a").assertDoesNotExist()
             authenticate("synthetic-a")
+            tap("live_recipe_synthetic-a")
+            compose.waitUntil(25_000) { compose.onAllNodesWithText(localRecipe).fetchSemanticsNodes().size == 1 }
+            assertEquals(2, calls.get())
+            tap("live_recipe_synthetic-a")
+            compose.onNodeWithText(localRecipe).assertDoesNotExist()
             tap("live_need_synthetic-a"); ready()
             compose.onNodeWithTag("live_need_quantity").assertTextEquals("600 g bekannt fehlend · 3 Angebotsgebinde")
             compose.onNodeWithTag("live_need_cost").assertTextEquals("Warenkosten für diesen Bedarf: 4,77 €")
@@ -171,6 +180,7 @@ class LiveOffersOnDeviceTest {
             compose.waitUntil(25_000) { model.state.value.result == null && model.state.value.reviewedOffers.isEmpty() }
             compose.runOnUiThread { models.clear() }; models = ViewModelStore(); mount(); ready()
             assertTrue(model.state.value.reviewedOffers.isEmpty()); assertTrue(model.state.value.needPreviews.isEmpty())
+            compose.onNodeWithText(localRecipe).assertDoesNotExist()
             assertNull(model.state.value.comparison); assertNull(model.state.value.result); assertEquals(3, calls.get()); assertNull(network.activeNetwork)
         } catch (failure: Throwable) { captureDeviceFailureEvidence("live-offers-flow"); throw failure }
         finally { compose.runOnUiThread { compose.activity.setContent {}; models.clear() }; PrivateOfferSettings.forApp(context).clearSelection() }

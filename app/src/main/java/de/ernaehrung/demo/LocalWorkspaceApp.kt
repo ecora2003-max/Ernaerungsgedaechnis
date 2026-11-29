@@ -218,12 +218,7 @@ fun LocalWorkspaceApp() {
                         Heading("Dein Alltag. Im Blick.", "Deine tatsächlich erfassten Daten")
                         state.error?.let { Hint(it) }
                         daily.error?.let { Hint(it) }
-                        if (state.loading) CircularProgressIndicator() else Panel {
-                            Text("Bekannte Produkte: ${state.catalog.size}", Modifier.testTag("workspace_catalog_count"))
-                            KV("Chargen mit Bestand", state.batches.count { it.stockAmount > 0 }.toString())
-                            KV("Verzehre am ${daily.date}", daily.report?.meals?.size?.toString()
-                                ?: if (daily.error != null) "Unbekannt" else "Wird geladen")
-                        }
+                        WorkspaceHomeSummary(state, daily)
                         listOf(WorkspacePage.NUTRITION, WorkspacePage.FITNESS, WorkspacePage.STOCK, WorkspacePage.SCAN,
                             WorkspacePage.KITCHEN, WorkspacePage.PLAN, WorkspacePage.SHOPPING,
                             WorkspacePage.PURCHASES, WorkspacePage.CATALOG, WorkspacePage.QUALITY).forEach { target ->
@@ -234,5 +229,20 @@ fun LocalWorkspaceApp() {
                 }
             } }
         }
+    }
+}
+
+@Composable
+internal fun WorkspaceHomeSummary(state: LocalDataState, daily: DayUiState) {
+    val stockStatus = when {
+        state.error != null -> "Unbekannt"
+        state.loading -> "Lädt"
+        else -> null
+    }
+    Panel(Modifier.testTag("workspace_home_summary")) {
+        Text("Bekannte Produkte: ${stockStatus ?: state.catalog.size.toString()}", Modifier.testTag("workspace_catalog_count"))
+        KV("Chargen mit Bestand", stockStatus ?: state.batches.count { it.stockAmount > 0 }.toString())
+        KV("Verzehre am ${daily.date}", daily.report?.meals?.size?.toString()
+            ?: if (daily.error != null) "Unbekannt" else "Lädt")
     }
 }

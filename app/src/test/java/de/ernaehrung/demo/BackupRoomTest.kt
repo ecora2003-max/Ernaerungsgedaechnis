@@ -134,6 +134,7 @@ class BackupRoomTest {
         assertFalse(cache.state.enabled); assertEquals(metric, cache.knownDurations.single())
         assertEquals(0L, cache.knownDurations.single().workoutDurationMillis)
         destination.purgeLocalFitnessImport("purge", true)
+        assertEquals(BackupDestination.ALREADY_ACCOUNTED_FOR, destination.validateBackupForPreview(archive, appId, digest(archive)).destination)
         assertEquals(BackupRestoreStatus.ALREADY_PRESENT, restore(archive, "retry-after-purge").status)
         assertTrue(destination.fitnessCache().first().knownDurations.isEmpty())
         val marker = target.healthDao().run("duration-zero")!!
@@ -150,7 +151,7 @@ class BackupRoomTest {
             destination = FoodStore(target) { at }
             val archive = publishedBackupFixture(full, version)
             assertEquals(pin, archive.identityHash)
-            assertTrue(destination.validateBackupForPreview(archive, appId))
+            assertTrue(destination.validateBackupForPreview(archive, appId, digest(archive)).olderSchema)
             assertEquals(BackupRestoreStatus.RESTORED, restore(archive).status)
             assertEquals(digest(archive), target.foodDao().operation("restore")!!.resultId)
             assertEquals(BackupRestoreStatus.ALREADY_PRESENT, restore(archive, "same-original").status)
@@ -187,10 +188,20 @@ class BackupRoomTest {
 
     @Test fun anExistingOriginalNeedsNoCopyAndDivergentTargetDataIsNeverOverwrittenOrMerged() = runBlocking {
         val archive = capture(); val count = source.foodDao().operationCount()
-        assertEquals(BackupRestoreStatus.ALREADY_PRESENT, store.restoreBackup("same-original", archive, digest(archive), appId, true).status)
+        val fileDigest = digest(archive)
+        assertEquals(BackupDestination.ALREADY_ACCOUNTED_FOR, store.validateBackupForPreview(archive, appId, fileDigest).destination)
+        val emptyCheck = destination.validateBackupForPreview(archive, appId, fileDigest)
+        assertEquals(BackupDestination.EMPTY, emptyCheck.destination)
+        emptyTarget()
+        assertEquals(BackupRestoreStatus.ALREADY_PRESENT, store.restoreBackup("same-original", archive, fileDigest, appId, true).status)
         assertEquals(count, source.foodDao().operationCount())
         val own = destination.rememberProduct("own", ProductInput("Vorhandene andere Daten", energyKcal = null))
         val before = destination.captureBackup(appId, true, true)
+        assertEquals(BackupDestination.CONFLICT, destination.validateBackupForPreview(archive, appId, fileDigest).destination)
+        val stale = runCatching {
+            destination.restoreBackup("stale-preview", archive, fileDigest, appId, true, emptyCheck.destination)
+        }.exceptionOrNull()
+        assertTrue(stale is BackupDestinationChanged)
         assertTrue(runCatching { restore(archive) }.isFailure)
         assertTrue(runCatching { destination.restoreBackup("own", archive, digest(archive), appId, true) }.isFailure)
         assertEquals(before, destination.captureBackup(appId, true, true))

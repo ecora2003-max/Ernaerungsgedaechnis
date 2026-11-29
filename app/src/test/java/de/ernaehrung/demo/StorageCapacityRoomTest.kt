@@ -183,8 +183,9 @@ class StorageCapacityRoomTest {
         val target = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), FoodDatabase::class.java).build()
         try {
             val destination = FoodStore(target, now = { at })
-            assertTrue(destination.validateBackupForPreview(original13, "de.ernaehrung.demo"))
-            assertFalse(destination.validateBackupForPreview(original14, "de.ernaehrung.demo"))
+            assertTrue(destination.validateBackupForPreview(original13, "de.ernaehrung.demo", digest).olderSchema)
+            assertFalse(destination.validateBackupForPreview(original14, "de.ernaehrung.demo",
+                BackupArchiveCodec.digest(BackupArchiveCodec.encode(original14))).olderSchema)
             reject { destination.restoreBackup("bad-schema", original13.copy(identityHash = "unknown"),
                 BackupArchiveCodec.digest(BackupArchiveCodec.encode(original13.copy(identityHash = "unknown"))), "de.ernaehrung.demo", true) }
             assertEquals(0, target.foodDao().operationCount())

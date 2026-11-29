@@ -143,6 +143,12 @@ internal interface FoodDao {
         ORDER BY o.recordedAt DESC, o.id LIMIT 30""") fun observeOperations(): Flow<List<OperationRow>>
     @Query("SELECT * FROM recipe_versions r WHERE r.revision = (SELECT MAX(revision) FROM recipe_versions WHERE recipeId = r.recipeId) ORDER BY r.name")
     fun observeRecipes(): Flow<List<RecipeVersionEntity>>
+    @Query("""SELECT DISTINCT r.name FROM recipe_versions r
+        JOIN recipe_ingredients i ON i.recipeVersionId = r.id
+        WHERE i.productVersionId = :productVersionId AND r.revision = (
+            SELECT MAX(v.revision) FROM recipe_versions v WHERE v.recipeId = r.recipeId
+        ) ORDER BY r.name COLLATE NOCASE, r.name""")
+    fun observeRecipeNamesUsing(productVersionId: String): Flow<List<String>>
     @Query("SELECT i.*, v.name AS productName FROM recipe_ingredients i JOIN product_versions v ON v.id = i.productVersionId ORDER BY i.position")
     fun observeIngredients(): Flow<List<IngredientRow>>
     @Query("SELECT * FROM product_versions ORDER BY name, revision DESC") fun observeVersions(): Flow<List<ProductVersionEntity>>

@@ -64,29 +64,33 @@ class PlanExecutionOnDeviceTest {
         val dao = db.foodDao()
         val store = FoodStore(db)
         val fixture = "plan-device-" + UUID.randomUUID()
-        val day = AppCalendar.today()
+        val actualDay = AppCalendar.today()
+        // The first demand must still be current when this flow crosses Berlin midnight.
+        val planDay = actualDay.plusDays(1)
         val version = store.rememberProduct("$fixture-product", ProductInput("Geräteplanung Reis",
             source = Source.USER, quality = Quality.CONFIRMED, energyKcal = 100.0))
         val firstMeal = "$fixture-meal-one"
         val secondMeal = "$fixture-meal-two"
         for (key in listOf(firstMeal, secondMeal)) store.consume(key,
-            ConsumptionInput(version, day.toString(), key, 50_000L, emptyList()), true)
+            ConsumptionInput(version, actualDay.toString(), key, 50_000L, emptyList()), true)
         val capacityLocation = store.addLocation("$fixture-capacity-location","Geräteplanung Gefrierraum $fixture",true)
         store.reviewStorageCapacity("$fixture-capacity",StorageCapacityInput(capacityLocation,null,5000,1000,"-18,0040",
             "Synthetischer physischer Prüfstand für Planung"),true)
         val mealsBefore = dao.activeConsumptionCount()
         val stockBefore = dao.planningBatches()
-        val nutritionBefore = store.dayNutrition(day.toString())
+        val nutritionBefore = store.dayNutrition(actualDay.toString())
         val operationsBefore = dao.operationCount()
         val note = "Diesen bereits gegessenen Teil dem Tagesplan zuordnen"
         try {
             waitTag("workspace_tab_PLAN")
             compose.onNodeWithTag("workspace_tab_PLAN").performClick()
+            field("Ansicht ab JJJJ-MM-TT", planDay.toString())
+            tap("Planungszeitraum anzeigen")
             tap("Plan anlegen oder überarbeiten")
             field("Plantitel", fixture)
-            field("Planbeginn JJJJ-MM-TT", day.toString())
-            field("Planende JJJJ-MM-TT", day.plusDays(6).toString())
-            field("Geplanter Termin JJJJ-MM-TT", day.toString())
+            field("Planbeginn JJJJ-MM-TT", planDay.toString())
+            field("Planende JJJJ-MM-TT", planDay.plusDays(6).toString())
+            field("Geplanter Termin JJJJ-MM-TT", planDay.toString())
             choose("Planbezug", version)
             field("Geplante Menge · g · leer bei unbekannt", "200")
             tap("Zum Planentwurf hinzufügen")
@@ -104,13 +108,13 @@ class PlanExecutionOnDeviceTest {
             assertEquals(operationsBefore + 1, dao.operationCount())
             assertEquals(mealsBefore, dao.activeConsumptionCount())
             tap("Plan-Nährwerte aus gespeicherten Verzehrpositionen")
-            val week = "plan_nutrition_week_open_$day"
+            val week = "plan_nutrition_week_open_$planDay"
             waitTag(week)
             if (compose.onAllNodes(hasTestTag(week) and hasText("Plantage anzeigen")).fetchSemanticsNodes().isNotEmpty()) {
                 compose.onNodeWithTag(week).performScrollTo().performClick()
             }
-            waitTag("plan_nutrition_day_${day}_ENERGY")
-            tap("Planpositionen und weitere Nährwerte · $day")
+            waitTag("plan_nutrition_day_${planDay}_ENERGY")
+            tap("Planpositionen und weitere Nährwerte · $planDay")
             compose.onNodeWithTag("plan_nutrition_entry_${entry.id}_ENERGY").performScrollTo().assertTextContains("200 kcal", substring = true)
             assertEquals(operationsBefore + 1, dao.operationCount())
             assertEquals(mealsBefore, dao.activeConsumptionCount())
@@ -170,7 +174,7 @@ class PlanExecutionOnDeviceTest {
             assertEquals(operationsBefore + 3, dao.operationCount())
             assertEquals(mealsBefore, dao.activeConsumptionCount())
             assertEquals(stockBefore, dao.planningBatches())
-            assertEquals(nutritionBefore, store.dayNutrition(day.toString()))
+            assertEquals(nutritionBefore, store.dayNutrition(actualDay.toString()))
 
             val reopened = Room.databaseBuilder(target, FoodDatabase::class.java, FoodDatabase.TEST_DATABASE_NAME)
                 .addMigrations(FoodMigrations.MIGRATION_8_9, FoodMigrations.MIGRATION_9_10, FoodMigrations.MIGRATION_10_11, FoodMigrations.MIGRATION_11_12, FoodMigrations.MIGRATION_12_13, FoodMigrations.MIGRATION_13_14, FoodMigrations.MIGRATION_14_15, FoodMigrations.MIGRATION_15_16, FoodMigrations.MIGRATION_16_17).build()
@@ -188,27 +192,33 @@ class PlanExecutionOnDeviceTest {
             tap("Neuen Vorgang beginnen")
             tap("Plan anlegen oder überarbeiten")
             field("Plantitel", "$fixture-future")
-            field("Planende JJJJ-MM-TT",day.plusDays(55).toString())
-            field("Geplanter Termin JJJJ-MM-TT",day.plusDays(30).toString())
+            field("Planbeginn JJJJ-MM-TT", planDay.toString())
+            field("Planende JJJJ-MM-TT",planDay.plusDays(55).toString())
+            field("Geplanter Termin JJJJ-MM-TT",planDay.plusDays(30).toString())
             choose("Planbezug",version)
             field("Geplante Menge · g · leer bei unbekannt","300")
             tap("Zum Planentwurf hinzufügen")
             field("Änderungsgrund des Plans","Weiteren Bedarf im Achtwochenzeitraum bewusst geplant")
             tap("Planversion lokal speichern")
-            compose.waitUntil(25_000) { runBlocking { dao.allPlannedEntries().any { it.productVersionId == version && it.date == day.plusDays(30).toString() } } }
+            compose.waitUntil(25_000) { runBlocking { dao.allPlannedEntries().any { it.productVersionId == version && it.date == planDay.plusDays(30).toString() } } }
+            field("Ansicht ab JJJJ-MM-TT", planDay.toString())
             compose.onNodeWithTag("plan_horizon_56 Tage").performScrollTo().performClick()
             tap("Planungszeitraum anzeigen")
-            compose.waitUntil(25_000) { compose.onAllNodes(hasTestTag("planning_applied_scope") and hasText(day.plusDays(55).toString(),substring = true)).fetchSemanticsNodes().isNotEmpty() }
+            compose.waitUntil(25_000) { compose.onAllNodes(hasTestTag("planning_applied_scope") and hasText(planDay.plusDays(55).toString(),substring = true)).fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("shopping_$version").performScrollTo().assertTextContains("400 g",substring = true)
+            for (instant in listOf(AppCalendar.endOfDayMillis(actualDay), AppCalendar.startOfDayMillis(planDay))) {
+                val report = FoodStore(db) { instant }.planningReport(planDay.toString(), planDay.plusDays(55).toString())
+                assertEquals(400_000L, report.shopping.single { it.versionId == version }.knownMissing)
+            }
             assertEquals(operationsBefore + 4,dao.operationCount())
             compose.onNodeWithTag("plan_open_shopping").performScrollTo().performClick()
             waitTag("workspace_page_SHOPPING")
-            compose.waitUntil(25_000) { compose.onAllNodes(hasTestTag("shopping_applied_scope") and hasText(day.plusDays(55).toString(),substring = true)).fetchSemanticsNodes().isNotEmpty() }
+            compose.waitUntil(25_000) { compose.onAllNodes(hasTestTag("shopping_applied_scope") and hasText(planDay.plusDays(55).toString(),substring = true)).fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("shopping_horizon_56 Tage").assertIsSelected()
             compose.onNodeWithTag("shopping_need_$version").performScrollTo().assertTextContains("400 g",substring = true)
             compose.activityRule.scenario.recreate(); waitTag("workspace_page_SHOPPING")
             waitTag("shopping_applied_scope")
-            compose.onNodeWithTag("shopping_applied_scope").assertTextContains(day.plusDays(55).toString(),substring = true)
+            compose.onNodeWithTag("shopping_applied_scope").assertTextContains(planDay.plusDays(55).toString(),substring = true)
             assertEquals(operationsBefore + 4,dao.operationCount())
             assertEquals(mealsBefore,dao.activeConsumptionCount()); assertEquals(stockBefore,dao.planningBatches())
             // A list item opens an interpreted line only. Even an actual zero
@@ -225,7 +235,7 @@ class PlanExecutionOnDeviceTest {
             val actualMerchant = "$fixture-Markt"
             val actualReason = "Eigenen tatsächlichen Einkauf am Gerät geprüft"
             field("Händler · optional",actualMerchant)
-            field("Tatsächliches Kaufdatum JJJJ-MM-TT · optional",day.toString())
+            field("Tatsächliches Kaufdatum JJJJ-MM-TT · optional",actualDay.toString())
             field("Tatsächlich bezahlt in EUR · optional","0,00")
             field("Grund / Herkunft der Kauferfassung",actualReason)
             val paidConsent = "Tatsächlich bezahlten Einkauf mit diesen Angaben bestätigen · noch kein Lagerzugang"
@@ -242,7 +252,7 @@ class PlanExecutionOnDeviceTest {
             tap(paidConsent); tap("Bezahlten Einkauf speichern")
             compose.waitUntil(25_000) { runBlocking { dao.receipts().any { it.merchant == actualMerchant } } }
             val receipt = dao.receipts().single { it.merchant == actualMerchant }
-            assertEquals(0L,receipt.totalCents); assertEquals(day.toString(),receipt.purchasedOn)
+            assertEquals(0L,receipt.totalCents); assertEquals(actualDay.toString(),receipt.purchasedOn)
             val receiptLine = dao.receiptLines(receipt.id).single()
             assertEquals(version,receiptLine.versionId); assertEquals("Geräteplanung Reis",receiptLine.interpretedName)
             assertNull(receiptLine.originalText); assertNull(receiptLine.amount); assertNull(receiptLine.unit); assertNull(receiptLine.totalCents)
@@ -253,14 +263,14 @@ class PlanExecutionOnDeviceTest {
                 val restored = FoodStore(paidReopened)
                 assertEquals(receipt,paidReopened.foodDao().receipt(receipt.id))
                 assertEquals(receiptLine,paidReopened.foodDao().receiptLines(receipt.id).single())
-                assertEquals(receipt.id,restored.savePurchase(payment.operationId,PurchaseInput(actualMerchant,day.toString(),0L,
+                assertEquals(receipt.id,restored.savePurchase(payment.operationId,PurchaseInput(actualMerchant,actualDay.toString(),0L,
                     listOf(PurchaseLineInput(interpretedName = "Geräteplanung Reis",versionId = version)),actualReason),true))
                 assertEquals(operationsBefore + 5,paidReopened.foodDao().operationCount())
                 paidReopened.openHelper.readableDatabase.query("PRAGMA foreign_key_check").use { assertEquals(0,it.count) }
             } finally { paidReopened.close() }
             assertEquals(operationsBefore + 5,dao.operationCount())
             assertEquals(mealsBefore,dao.activeConsumptionCount()); assertEquals(stockBefore,dao.planningBatches())
-            assertEquals(nutritionBefore,store.dayNutrition(day.toString()))
+            assertEquals(nutritionBefore,store.dayNutrition(actualDay.toString()))
             assertNull(connectivity.activeNetwork)
         } catch (failure: Throwable) {
             captureDeviceFailureEvidence("plan-flow")

@@ -23,3 +23,9 @@ Die Kapitel des [Produktplans](product/Gesamtplanung-2026-10-30.txt) sind Anford
 ## Neu zuordnen
 
 Nach einem grünen oder fehlgeschlagenen Lauf zuerst feststellen, welcher fachliche Ausgang wieder verwendbar ist. Ein API-Downloadfehler vor Teststart verlangt die erneute Ausführung des betroffenen Geräteschritts. Eine Händlerablehnung bestätigt ausschließlich den Zugriffsstatus dieser Quelle. Ohne passenden Modell- oder Gerätenachweis bleibt der entsprechende Fall offen. Sobald die interne P0-Arbeit ausgeschöpft ist, folgt P1. Die übrigen verfügbaren Pakete können unabhängig davon weiterlaufen. Quellen, je ein Verantwortlicher je Änderung und ein zentraler Integrator verhindern konkurrierende Änderungen an denselben Dateien.
+
+## Dynamische Arbeitsverteilung
+
+Bei jedem erledigten Paket, relevanten Fehler, neuen Abhängigkeitsbefund oder frei werdenden Platz prüft der Hauptagent die ausführbaren nächsten Aufgaben. Priorisiere kritischen Pfad, konkrete offene Abnahme, Sicherheits-/Datenintegritätsrisiko und verifizierten Nutzerwert vor reinen Verbesserungsanalysen. Ein neuer Ultra-Agent ist sinnvoll, wenn sein disjunkter Auftrag einen belastbaren Beitrag liefert und die Integrationskosten nicht überwiegen. Andernfalls bleibt der Platz frei. Agenten schlagen nächste Schritte eigenständig vor, stimmen Befunde ab und legen ein prüfbares Paket vor; der Hauptagent entscheidet über Reihenfolge, Zuordnung, gemeinsame Basis, unabhängiges Review und Integration.
+
+Bei UI-relevanter Arbeit [visuelle Echtlauf-Abnahme](VISUAL_RUNTIME_ACCEPTANCE.md) ergänzen: reale Bedienabläufe, aktivierte Animationen, Video-/Frame-/Zeitevidenz, überprüfbare Kriterien und Regression; keine Behauptung eines dynamischen PASS aus Standbildern.

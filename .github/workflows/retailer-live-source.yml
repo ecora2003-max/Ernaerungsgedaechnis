@@ -11,6 +11,7 @@ on:
       - 'app/src/androidTest/java/de/ernaehrung/demo/PublicChainLiveFlow.kt'
       - 'app/src/androidTest/java/de/ernaehrung/demo/DeviceTestPreparation.kt'
       - 'app/src/androidTest/java/de/ernaehrung/demo/SyntheticPersistenceInstrumentation.kt'
+      - 'tools/prepare_android_test_runtime.gradle'
       - '.github/workflows/retailer-live-source.yml'
   workflow_dispatch:
 permissions:
@@ -40,6 +41,7 @@ jobs:
             **/*.gradle.kts
             gradle.properties
             gradle/wrapper/gradle-wrapper.properties
+            tools/prepare_android_test_runtime.gradle
       - name: Set up Android SDK
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
         with:
@@ -68,8 +70,10 @@ jobs:
           (target/'runner-origin.json').write_text(json.dumps(evidence)+'\n')
           print('RUNNER_PUBLIC_ORIGIN',json.dumps(evidence))
           PY
-      - name: Compile the actual production and instrumentation APKs
-        run: ./gradlew --no-daemon --max-workers=2 :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Prepare Android test runtime and compile production and instrumentation APKs
+        run: >-
+          ./gradlew --no-daemon --max-workers=2 --init-script tools/prepare_android_test_runtime.gradle
+          :app:prepareAndroidTestRuntime :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Read the public source through the production Android UI
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:

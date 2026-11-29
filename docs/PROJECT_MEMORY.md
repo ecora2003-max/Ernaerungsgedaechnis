@@ -13,6 +13,8 @@ Hier nach Kapitel, Fachbegriff oder Fehlerbild suchen. [NOW](NOW.md) enthält de
 | Welche Rezeptlogik wurde übernommen? | [EG-Rezept-KI, Quellstand](https://github.com/ecora2003-max/EG-Rezept-KI/tree/6581eabd5c9c38e387fb0b73f4c9747b75d323e3), [App-Manifest mit Prüfsummen](../tools/recipe_reference_v1_manifest.json). | [Quellprüfung und Android-Anpassung](../tools/check_recipe_reference_sources.py), [direkte Modelle](../app/src/main/java/de/ernaehrung/demo/data/ai/DirectRecipeModels.kt), [Geräteprüfung](../app/src/androidTest/java/de/ernaehrung/demo/DirectRecipeAiOnDeviceTest.kt). Eine verfügbare Laufzeit und eine echte gültige Modellantwort sind getrennte Befunde. |
 | Wann sind Lieferdienste relevant? | [piknik, Recherchearchiv für Picnic und Knuspr](https://github.com/ecora2003-max/piknik/blob/d6319a87fd13fd762500c199d7ca7832d59bdd26/README.md). | [Produktauftrag](PICNIC_KNUSPR_INTEGRATION.md). Beide Anbieter sind zurückgestellt. Das Archiv belegt weder Zugang noch Bestellung. |
 
+Visuelle und zeitliche Prüfungen: [Abnahmekriterien und Evidenzgrenzen](VISUAL_RUNTIME_ACCEPTANCE.md). Die bisherigen statischen/semantischen Instrumentationsergebnisse sind kein Nachweis korrekt ausgeführter Animationen. Anwendungsabläufe mit aktivierten Animationen aufzeichnen und auf Basis des Originalvideos sowie der Ereignis-/Frame-Zeitstempel beurteilen.
+
 Die Prüfpins für Fachmodule stehen im [Host-Workflow](../.github/workflows/android-demo.yml) und im Rezeptmanifest. Vor einer Übernahme den dort tatsächlich verwendeten Commit mit der benötigten Änderung abgleichen. Ein neuer Fachrepo-Head allein ändert die App nicht.
 
 ## Wiederkehrende Entscheidungen und Fehler
