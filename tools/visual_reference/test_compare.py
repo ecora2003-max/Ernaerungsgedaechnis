@@ -21,7 +21,8 @@ class VisualReferenceTest(unittest.TestCase):
         self.identity = {"commit": "1" * 40, "runId": "123", "runAttempt": "1", "captureId": "2" * 32}
         manifest = dict(format="eg-animated-ui-capture-v1", status="CAPTURED", api=35,
                         fingerprint="test-emulator", displaySize="30x12", density="160",
-                        fontScale="1.0", uiMode="light", animationScales=dict.fromkeys(SCALES, 1.0),
+                        systemFontScale=1.0, systemNightMode="Night mode: no",
+                        configuration="config: en-rUS-port-v35", animationScales=dict.fromkeys(SCALES, 1.0),
                         testClass="de.ernaehrung.demo.VisualRuntimeOnDeviceTest", testMethod="catalogSearchThroughMoreAndBack",
                         **self.identity)
         (self.folder / "capture.json").write_text(json.dumps(manifest))
@@ -81,7 +82,7 @@ class VisualReferenceTest(unittest.TestCase):
         capture.profile["density"] = "320"
         self.assertEqual("PROFILE_UNVERIFIED", compare(capture, self.baseline)["status"])
         capture = Capture(self.folder)
-        capture.profile["fontScale"] = None
+        capture.profile["systemFontScale"] = None
         legacy = self.root / "legacy"
         enroll(capture, legacy, self.crop)
         capture.identity = dict(capture.identity, captureId="3" * 32)

@@ -66,11 +66,11 @@ class Capture:
         self.checked("screen.mp4")
         self.movie = self.checksums["screen.mp4"]
         self.profile = {key: capture[key] for key in ("api", "fingerprint", "displaySize", "density")}
-        self.profile.update({key: capture.get(key) for key in ("fontScale", "uiMode")})
+        self.profile.update({key: capture.get(key) for key in ("systemFontScale", "systemNightMode", "configuration")})
         self.size = (result["stream"]["width"], result["stream"]["height"])
         self.profile["videoSize"] = list(self.size)
         events = read_csv(self.checked("events.csv"))
-        self.events = {row["event"]: int(row["nearestFrame"]) for row in events}
+        self.events = {row["event"]: int(row.get("stateFrame") or row["nearestFrame"]) for row in events}
         require(len(events) == len(self.events), "Duplicate event")
         self.frames = read_csv(self.checked("frame-series.csv"))
 
@@ -148,7 +148,7 @@ def compare(capture, directory):
     same_capture = capture.identity == manifest["source"]
     result = {"capture": capture.identity, "reference": manifest["source"], "controls": {}}
     if capture.profile != manifest["profile"] or (not same_capture and any(
-            capture.profile[key] is None for key in ("fontScale", "uiMode"))):
+            capture.profile[key] is None for key in ("systemFontScale", "systemNightMode", "configuration"))):
         return {**result, "status": "PROFILE_UNVERIFIED", "currentProfile": capture.profile,
                 "referenceProfile": manifest["profile"]}
     if same_capture:

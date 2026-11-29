@@ -16,7 +16,6 @@ import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
-import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -166,14 +165,9 @@ class VisualRuntimeOnDeviceTest {
                 selected("Start")
                 mark("home_restored")
             } finally {
-                // ActivityScenario.close can dispose the application window and its frame history.
-                try {
-                    val frames = device.executeShellCommand("dumpsys gfxinfo ${target.packageName} framestats")
-                    File(target.filesDir, "eg-visual-framestats.txt").writeText(frames)
-                } catch (error: Exception) {
-                    Log.w("EG_VISUAL_DIAG", "Could not preserve window frame statistics", error)
-                }
+                device.preserveVisualFrameStats(target)
             }
+            device.recordVisualPostroll()
         }
     }
 }

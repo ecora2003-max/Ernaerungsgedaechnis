@@ -89,6 +89,7 @@ class BackupUiTest {
             waitTag("backup_file_selected")
             compose.onNodeWithTag("backup_import_password").performScrollTo().performTextReplacement(password)
             tap("backup_preview"); waitTag("backup_preview_ready")
+            compose.onNodeWithText("1 Produkt · 1 historische Charge · 0 Verzehrereignisse · 0 Kaufereignisse").performScrollTo().assertIsDisplayed()
             compose.onNodeWithTag("backup_empty_target").performScrollTo().assertIsDisplayed()
             assertEquals(0, target.foodDao().operationCount())
             text("Genau diese geprüfte Sicherung ausdrücklich wiederherstellen")
