@@ -13,8 +13,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.transformLatest
 
 internal data class LiveOfferSelection(val offer: LiveOffer, val scope: LiveOfferScope, val authorization: LiveSourceGrant)
@@ -175,20 +175,23 @@ internal class LiveOffersViewModel(context: Context, runtime: LiveOfferRuntime? 
     @OptIn(ExperimentalCoroutinesApi::class)
     fun recipeNamesForOffer(offer: LiveOffer, scope: LiveOfferScope): Flow<List<String>?> {
         val dao = FoodDatabase.localSandbox(app).foodDao()
-        return combine(state, dao.observeVersions()) { ui, versions ->
+        fun reviewedVersion(ui: LiveOffersUiState, versions: List<ProductVersionEntity>): String? {
             val result = ui.result
             val batch = result?.batch
             if (ui.busy || result == null || result.status != LiveRefreshStatus.LOADED || result.fromCache ||
                 batch == null || batch.scope != scope || batch.offers.singleOrNull { it.id == offer.id } != offer ||
-                offer.id !in ui.reviewedOffers || !runtime.permitsSnapshot(scope, offer.sourceId, result.authorization)) {
-                null
-            } else {
-                articles.reviewed(offer, scope, versions)?.productVersionId
-            }
-        }.distinctUntilChanged().transformLatest<String?, List<String>?> { versionId ->
-            emit(null)
-            if (versionId != null) emitAll(dao.observeRecipeNamesUsing(versionId))
-        }.catch { emit(null) }
+                offer.id !in ui.reviewedOffers || !runtime.permitsSnapshot(scope, offer.sourceId, result.authorization)) return null
+            return articles.reviewed(offer, scope, versions)?.productVersionId
+        }
+        return combine(state, dao.observeVersions()) { ui, versions -> reviewedVersion(ui, versions) }
+            .distinctUntilChanged().transformLatest<String?, List<String>?> { versionId ->
+                emit(null)
+                if (versionId != null) dao.observeRecipeNamesUsing(versionId).collect { names ->
+                    // A recipe edit can emit before the next offer/permission tick.
+                    val currentVersions = dao.allVersions()
+                    emit(names.takeIf { reviewedVersion(state.value, currentVersions) == versionId })
+                }
+            }.catch { emit(null) }.distinctUntilChanged()
     }
 
     /** Keep the exact independent authorization of each loaded observation.
