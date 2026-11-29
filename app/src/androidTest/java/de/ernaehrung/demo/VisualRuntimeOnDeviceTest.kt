@@ -15,7 +15,6 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
-import androidx.test.uiautomator.Until
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -32,13 +31,7 @@ class VisualRuntimeOnDeviceTest {
 
     private fun text(value: String): BySelector = By.pkg(target.packageName).text(value)
 
-    private fun visible(selector: BySelector): UiObject2 {
-        val node = requireNotNull(device.wait(Until.findObject(selector), waitMs)) {
-            "No visible app control for $selector"
-        }
-        check(!node.visibleBounds.isEmpty) { "Control is outside the visible window: $selector" }
-        return node
-    }
+    private fun visible(selector: BySelector): UiObject2 = device.awaitVisualNode(selector, waitMs)
 
     private fun tap(selector: BySelector, event: String) {
         val point = visible(selector).visibleCenter
@@ -47,12 +40,9 @@ class VisualRuntimeOnDeviceTest {
     }
 
     private fun selected(label: String) {
-        var node: UiObject2? = visible(text(label))
-        while (node != null) {
-            if (node.isSelected) return
-            node = node.parent
+        device.awaitVisualNode(text(label), waitMs, "selected tab '$label'") { labelNode ->
+            labelNode.selfOrAncestorMatches { it.isSelected }
         }
-        throw AssertionError("Visible navigation item '$label' is not selected")
     }
 
     private fun scrollUntil(label: String, forwards: Boolean) {
@@ -155,8 +145,8 @@ class VisualRuntimeOnDeviceTest {
                 tap(By.pkg(target.packageName).desc("Zurück"), "app_back")
                 // Navigation restores the previous scroll offset. The menu action is
                 // visible there even if the section heading is above the viewport.
-                visible(text("Katalog"))
                 selected("Mehr")
+                device.awaitVisualMenuAction(text("Katalog"), waitMs)
                 mark("more_restored")
                 // UiAutomator can return false after delivering Back. Prove the result on screen.
                 mark("system_back")
