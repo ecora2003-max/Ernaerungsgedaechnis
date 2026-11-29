@@ -61,6 +61,10 @@ def main():
         proof["junitReports"] = reports
         proof["caseOutcomes"] = cases
         if cases:
+            # The last independently verified default API 35 suite had 59
+            # cases. A partial XML can be internally consistent after a filter.
+            if actual_sdk == "35" and not selection and len(cases) < 59:
+                raise ValueError(f"Incomplete default API 35 suite: {len(cases)} original cases; expected at least 59")
             classes = {name.split("#", 1)[0] for name in cases}
             requested = set(selection.split(",")) if selection else set()
             covered = classes | cases.keys()

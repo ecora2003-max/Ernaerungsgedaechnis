@@ -32,8 +32,8 @@ class DeviceSuiteEvidenceTest(unittest.TestCase):
             + (f'<{outcome}/>' if outcome else '') + '</testcase></testsuite>'
         )
 
-    def run_proof(self, result=0, selected=""):
-        with (patch("sys.argv", ["proof", str(result), "26", "emulator-5554", str(self.marker)]),
+    def run_proof(self, result=0, selected="", sdk="26"):
+        with (patch("sys.argv", ["proof", str(result), sdk, "emulator-5554", str(self.marker)]),
               patch.dict(os.environ, {"EG_ANDROID_TEST_CLASS": selected}),
               patch.object(evidence.subprocess, "check_output", return_value="a" * 40),
               contextlib.redirect_stdout(io.StringIO())):
@@ -65,6 +65,12 @@ class DeviceSuiteEvidenceTest(unittest.TestCase):
     def test_missing_requested_result_fails(self):
         self.report_case()
         self.assertEqual(self.run_proof(selected="de.example.DeviceTest,missing.Class")["status"], "INVALID_EVIDENCE")
+
+    def test_default_api35_requires_full_baseline_but_focused_case_can_pass(self):
+        self.report_case()
+        self.assertEqual(self.run_proof(sdk="35")["status"], "INVALID_EVIDENCE")
+        proof = self.run_proof(sdk="35", selected="de.example.DeviceTest#scenario")
+        self.assertEqual(proof["status"], "PASS")
 
     def test_bad_original_counts_fail(self):
         self.report_case("failure")
