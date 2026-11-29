@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Same pinned recipe.draft vectors used by the offline Android runtime gate."""
+"""Verify shared Android recipe-import vectors against the five-type v1 schema."""
 import hashlib
 import json
 import sys
@@ -11,21 +11,41 @@ PIN = "bedde4677342817fe6b883962c8dfbbd60100072"
 
 def main(schema_path, cases_path):
     blob = Path(schema_path).read_bytes()
-    assert hashlib.sha1(b"blob " + str(len(blob)).encode() + b"\0" + blob).hexdigest() == PIN
+    header = f"blob {len(blob)}\0".encode("ascii")
+    if hashlib.sha1(header + blob).hexdigest() != PIN:
+        raise ValueError("Unexpected v1 schema blob")
     schema = json.loads(blob)
     Draft202012Validator.check_schema(schema)
-    validator = Draft202012Validator(schema, format_checker=FormatChecker())
+    checker = FormatChecker()
+    missing_formats = {"date", "date-time", "uri"} - checker.checkers.keys()
+    if missing_formats:
+        raise RuntimeError(f"Install jsonschema[format] for {', '.join(sorted(missing_formats))}")
+    validator = Draft202012Validator(schema, format_checker=checker)
     counts = {True: 0, False: 0}
+    valid_message_types = set()
     for line in Path(cases_path).read_text(encoding="utf-8").splitlines():
         case = json.loads(line)
         expected = case["valid"]
-        assert type(expected) is bool
-        actual = validator.is_valid(case["message"])
-        assert actual == expected, case["name"]
+        # The same vectors run through Kotlin's recipe-only gate. Other valid
+        # interchange messages must pass the envelope and fail recipe import.
+        expected_schema = case.get("schemaValid", expected)
+        if type(expected) is not bool or type(expected_schema) is not bool:
+            raise ValueError(f"{case['name']}: expected boolean verdicts")
+        message = case["message"]
+        schema_valid = validator.is_valid(message)
+        if schema_valid != expected_schema:
+            raise ValueError(f"{case['name']}: schema verdict was {schema_valid}")
+        if schema_valid:
+            valid_message_types.add(message["messageType"])
+        accepted = schema_valid and message["messageType"] == "recipe.draft"
+        if accepted != expected:
+            raise ValueError(f"{case['name']}: recipe-import verdict was {accepted}")
         counts[expected] += 1
-    assert counts[True] > 0 and counts[False] > 0
+    missing_types = set(schema["properties"]["messageType"]["enum"]) - valid_message_types
+    if missing_types:
+        raise ValueError(f"Missing schema-valid vectors for {', '.join(sorted(missing_types))}")
     print(f"RECIPE_RUNTIME_SCHEMA_PARITY_PASS: {sum(counts.values())} vectors "
-          f"({counts[True]} valid / {counts[False]} invalid)")
+          f"({counts[True]} recipe imports accepted / {counts[False]} rejected)")
 
 
 if __name__ == "__main__":
