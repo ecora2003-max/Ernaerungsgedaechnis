@@ -3,6 +3,10 @@ package de.ernaehrung.demo.data.ai
 import de.eg.recipe.JsonOutput
 import de.ernaehrung.demo.data.offers.*
 import java.net.URI
+import java.time.OffsetDateTime
+import de.ernaehrung.demo.data.integration.RecipeAiExchange
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal data class GeminiCloudModel(val name: String, val title: String,
@@ -23,7 +27,8 @@ internal class GeminiCloudConsent(val requestId: String, val inputBinding: Strin
 /** Optional BYOK, explicit per-request data/cost approval, one bounded request.
  * No key in URL, model guess, tools, automatic retry, cloud fallback or booking.
  * Models come from the actual official API and are rechecked before inference. */
-internal class GeminiCloudClient(private val http: OfferHttp = HttpsOfferHttp()) {
+internal class GeminiCloudClient(private val http: OfferHttp = HttpsOfferHttp(),
+    private val now: () -> OffsetDateTime = { OffsetDateTime.now() }) {
     companion object {
         private const val ROOT = "https://generativelanguage.googleapis.com/v1beta/"
         fun validModelName(name: String) = name.matches(Regex("models/gemini-[A-Za-z0-9._-]{1,150}"))
@@ -88,15 +93,28 @@ internal class GeminiCloudClient(private val http: OfferHttp = HttpsOfferHttp())
         }
         throw DirectModelFailure("CLOUD_MODEL_LIST_LIMIT")
     }
-    suspend fun generate(key: String, prepared: de.ernaehrung.demo.data.integration.RecipeAiExchange.Prepared,
+    private fun requireFresh(prepared: RecipeAiExchange.Prepared, currentBinding: String) {
+        try {
+            RecipeAiExchange.requireSendable(prepared, currentBinding, now())
+        } catch (_: IllegalArgumentException) {
+            throw DirectModelFailure("CLOUD_REQUEST_STALE")
+        }
+    }
+
+    suspend fun generate(key: String, prepared: RecipeAiExchange.Prepared,
         currentBinding: String, revision: String, modelName: String, consent: GeminiCloudConsent): DirectModelReply {
         if (!consent.approved || consent.requestId != prepared.requestId || consent.inputBinding != prepared.inputBinding ||
             currentBinding != prepared.inputBinding || consent.configurationRevision != revision || consent.model != modelName)
             throw DirectModelFailure("CLOUD_CONSENT_CHANGED") // before ANY network IO
         if (!validModelName(modelName)) throw DirectModelFailure("CLOUD_MODEL_INVALID")
+        requireFresh(prepared, currentBinding)
         if (!consent.consume()) throw DirectModelFailure("CLOUD_CONSENT_ALREADY_USED")
         val selected = model(get(modelName, key))?.takeIf { it.name == modelName }
             ?: throw DirectModelFailure("CLOUD_MODEL_NOT_AVAILABLE")
+        // Model discovery can suspend long enough for a context to expire.
+        // Re-check at the final data-bearing boundary, not only in the UI.
+        currentCoroutineContext().ensureActive()
+        requireFresh(prepared, currentBinding)
         val payload = mapOf("contents" to listOf(mapOf("role" to "user", "parts" to listOf(mapOf("text" to prepared.prompt)))),
             "generationConfig" to mapOf("candidateCount" to 1, "maxOutputTokens" to 2048, "responseMimeType" to "application/json"))
         val reply = execute(OfferHttpRequest(URI(ROOT + modelName + ":generateContent"), "POST",

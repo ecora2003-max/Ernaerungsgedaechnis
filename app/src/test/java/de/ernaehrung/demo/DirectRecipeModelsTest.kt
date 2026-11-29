@@ -20,6 +20,7 @@ class DirectRecipeModelsTest {
     private fun consent(requestId: String = prepared.requestId, inputBinding: String = prepared.inputBinding,
         configurationRevision: String = "revision", model: String = id, approved: Boolean = true) =
         GeminiCloudConsent(requestId, inputBinding, configurationRevision, model, approved)
+    private fun cloudClient(http: OfferHttp, clock: () -> OffsetDateTime = { now }) = GeminiCloudClient(http, clock)
     private fun draft() = JsonOutput.encode(prepared.responseTemplate)
     private fun model() = mapOf("name" to id, "displayName" to "Synthetic Gemini", "supportedGenerationMethods" to listOf("generateContent"))
     private class Wire(val answer: String, val status: Int = 200) : OfferHttp {
@@ -47,7 +48,7 @@ class DirectRecipeModelsTest {
     @Test fun missingOrChangedDataCostKeyModelRequestConsentPerformsNoNetworkIo(): Unit = runBlocking {
         for (approval in listOf(consent(approved = false), consent(configurationRevision = "old"),
             consent(inputBinding = "old"), consent(requestId = "old"), consent(model = "models/gemini-other"))) {
-            val wire = Wire(envelope()); val client = GeminiCloudClient(wire)
+            val wire = Wire(envelope()); val client = cloudClient(wire)
             assertTrue(runCatching { client.generate(key, prepared, prepared.inputBinding, "revision", id, approval) }.isFailure)
             assertEquals(0, wire.requests.size)
         }
@@ -56,16 +57,16 @@ class DirectRecipeModelsTest {
         for (status in listOf(200, 429)) {
             val wire = Wire(envelope(), status)
             val approval = consent()
-            val first = runCatching { GeminiCloudClient(wire).generate(key, prepared, prepared.inputBinding, "revision", id, approval) }
+            val first = runCatching { cloudClient(wire).generate(key, prepared, prepared.inputBinding, "revision", id, approval) }
             assertEquals(status == 200, first.isSuccess)
-            val reused = runCatching { GeminiCloudClient(wire).generate(key, prepared, prepared.inputBinding, "revision", id, approval) }
+            val reused = runCatching { cloudClient(wire).generate(key, prepared, prepared.inputBinding, "revision", id, approval) }
             assertEquals("CLOUD_CONSENT_ALREADY_USED", (reused.exceptionOrNull() as? DirectModelFailure)?.code)
             assertEquals(listOf("GET", "POST"), wire.requests.map { it.method })
         }
     }
     @Test fun actualApiModelVersionMustMatchTheRequestedIdOrItsOfficialReleaseMetadata(): Unit = runBlocking {
         val wrong = Wire(envelope().replace("gemini-synthetic-test-001", "gemini-other-fast"))
-        val result = runCatching { GeminiCloudClient(wrong).generate(key, prepared, prepared.inputBinding, "revision", id, consent()) }
+        val result = runCatching { cloudClient(wrong).generate(key, prepared, prepared.inputBinding, "revision", id, consent()) }
         assertEquals("CLOUD_MODEL_VERSION_MISMATCH", (result.exceptionOrNull() as? DirectModelFailure)?.code)
         assertEquals(2, wrong.requests.size)
         val exactRelease = GeminiCloudModel("models/gemini-example-001", "Example", "gemini-example", "001")
@@ -75,7 +76,7 @@ class DirectRecipeModelsTest {
     }
     @Test fun officialModelListRequiresRealSupportedGeminiNamesAndDoesNotSendRecipeOrPutKeyInUrl(): Unit = runBlocking {
         val requests = mutableListOf<OfferHttpRequest>()
-        val client = GeminiCloudClient(OfferHttp { request ->
+        val client = cloudClient(OfferHttp { request ->
             requests += request
             OfferHttpReply(200, emptyMap(), JsonOutput.encode(mapOf("models" to listOf(model(),
                 model() + ("name" to "models/embedding-synthetic"), model() + ("supportedGenerationMethods" to listOf("countTokens"))))))
@@ -87,7 +88,7 @@ class DirectRecipeModelsTest {
     }
     @Test fun directActualTextPathPreservesPinnedDraftForIndependentInspectionAndDoesNotTrustThinkingOrNutrition(): Unit = runBlocking {
         val wire = Wire(envelope(extraPart = mapOf("thought" to true, "text" to "Synthetic reasoning never enters draft")))
-        val reply = GeminiCloudClient(wire).generate(key, prepared, prepared.inputBinding, "revision", id, consent())
+        val reply = cloudClient(wire).generate(key, prepared, prepared.inputBinding, "revision", id, consent())
         assertEquals(draft(), reply.text); assertTrue(reply.verifiedModel.contains("synthetic-test-001"))
         val inspected = RecipeAiExchange.inspectResponse(prepared, prepared.inputBinding, reply.text, now)
         assertEquals(prepared.requestId, inspected.draftId)
@@ -102,20 +103,20 @@ class DirectRecipeModelsTest {
         val replies = listOf(envelope(finish = "MAX_TOKENS"), envelope(extraPart = mapOf("functionCall" to mapOf("name" to "buy"))), "{\"candidates\":[]}")
         for (response in replies) {
             val wire = Wire(response)
-            assertTrue(runCatching { GeminiCloudClient(wire).generate(key, prepared, prepared.inputBinding, "revision", id, consent()) }.isFailure)
+            assertTrue(runCatching { cloudClient(wire).generate(key, prepared, prepared.inputBinding, "revision", id, consent()) }.isFailure)
             assertEquals(2, wire.requests.size)
         }
     }
     @Test fun quotaAndAccessFailuresNeverRetryOrFallbackOrExposeRawProviderText(): Unit = runBlocking {
         for (status in listOf(403, 429, 500)) {
             val wire = Wire("$key private synthetic provider error", status)
-            val error = runCatching { GeminiCloudClient(wire).generate(key, prepared, prepared.inputBinding, "revision", id, consent()) }.exceptionOrNull()
+            val error = runCatching { cloudClient(wire).generate(key, prepared, prepared.inputBinding, "revision", id, consent()) }.exceptionOrNull()
             assertTrue(error is DirectModelFailure); assertFalse(error.toString().contains(key)); assertEquals(2, wire.requests.size)
         }
     }
     @Test fun modelOutputNeverChangesThePinnedPublicContractAndHostRejectsWrongVersionWithoutRepair(): Unit = runBlocking {
         val wrong = draft().replace("1.0.0-draft", "1.1-draft")
-        val reply = GeminiCloudClient(Wire(envelope(wrong))).generate(key, prepared, prepared.inputBinding, "revision", id, consent())
+        val reply = cloudClient(Wire(envelope(wrong))).generate(key, prepared, prepared.inputBinding, "revision", id, consent())
         assertEquals(wrong, reply.text)
         assertTrue(runCatching { RecipeAiExchange.inspectResponse(prepared, prepared.inputBinding, reply.text, now) }.isFailure)
     }
@@ -126,7 +127,7 @@ class DirectRecipeModelsTest {
         for ((status, text, expected) in listOf(Triple(400, details, "CLOUD_KEY_OR_ACCESS"),
             Triple(404, "missing model", "CLOUD_MODEL_NOT_AVAILABLE"))) {
             val requests = mutableListOf<OfferHttpRequest>()
-            val client = GeminiCloudClient(OfferHttp { request ->
+            val client = cloudClient(OfferHttp { request ->
                 requests += request
                 OfferHttpReply(status, emptyMap(), text)
             })
@@ -136,10 +137,39 @@ class DirectRecipeModelsTest {
             assertFalse(cause.toString().contains(key))
             assertNull(requests.single().body)
         }
-        val offline = GeminiCloudClient(OfferHttp {
+        val offline = cloudClient(OfferHttp {
             throw OfferSourceFailure(OfferSourceFailureCode.NETWORK_UNAVAILABLE, OfferTransportDiagnostic.DNS)
         })
         val result = runCatching { offline.listModels(key) }
         assertEquals("CLOUD_NETWORK_UNAVAILABLE", (result.exceptionOrNull() as DirectModelFailure).code)
     }
+
+    @Test fun staleRequestCannotSendEvenWhenTheCallerBypassesTheUiCheck(): Unit = runBlocking {
+        val wire = Wire(envelope())
+        val result = runCatching { cloudClient(wire) { now.plusDays(1).plusSeconds(1) }
+            .generate(key, prepared, prepared.inputBinding, "revision", id, consent()) }
+        assertEquals("CLOUD_REQUEST_STALE", (result.exceptionOrNull() as DirectModelFailure).code)
+        assertTrue(wire.requests.isEmpty())
+    }
+
+    @Test fun contextExpiryDuringModelLookupPreventsTheDataBearingRequestAndConsumesConsent(): Unit = runBlocking {
+        var clock = now.plusDays(1).minusSeconds(1)
+        val requests = mutableListOf<OfferHttpRequest>()
+        val transport = OfferHttp { request ->
+            requests += request
+            clock = now.plusDays(1).plusSeconds(1)
+            OfferHttpReply(200, emptyMap(), JsonOutput.encode(model()))
+        }
+        val approval = consent()
+        val client = cloudClient(transport) { clock }
+        val result = runCatching { client.generate(key, prepared, prepared.inputBinding, "revision", id, approval) }
+        assertEquals("CLOUD_REQUEST_STALE", (result.exceptionOrNull() as DirectModelFailure).code)
+        assertEquals(listOf("GET"), requests.map { it.method })
+        assertNull(requests.single().body)
+        clock = now
+        val retry = runCatching { client.generate(key, prepared, prepared.inputBinding, "revision", id, approval) }
+        assertEquals("CLOUD_CONSENT_ALREADY_USED", (retry.exceptionOrNull() as DirectModelFailure).code)
+        assertEquals(1, requests.size)
+    }
+
 }

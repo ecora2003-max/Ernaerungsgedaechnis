@@ -9,9 +9,9 @@ on:
         type: boolean
   push:
     branches: [main]
-    paths: ['downloads/**', 'tools/check_signed_apk_smoke.py', 'tools/test_signed_apk_smoke.py', 'app/**', 'nano-runtime/**', 'gradle/**', '*.gradle.kts', 'gradle.properties', 'gradlew*', '.github/workflows/android-demo.yml', 'docs/INTEGRATION_ROADMAP.md', 'tools/check_published_source_reference.py', 'tools/check_recipe_runtime_schema_reference.py', 'tools/check_recipe_reference_sources.py', 'tools/recipe_reference_v1_manifest.json', 'tools/run_android_process_restart.sh', 'tools/test_android_process_restart.py', 'tools/prepare_robolectric_sdks.sh']
+    paths: ['tools/**', 'downloads/**', 'app/**', 'nano-runtime/**', 'gradle/**', '*.gradle.kts', 'gradle.properties', 'gradlew*', '.github/workflows/android-demo.yml', 'docs/INTEGRATION_ROADMAP.md']
   pull_request:
-    paths: ['downloads/**', 'tools/check_signed_apk_smoke.py', 'tools/test_signed_apk_smoke.py', 'app/**', 'nano-runtime/**', 'gradle/**', '*.gradle.kts', 'gradle.properties', 'gradlew*', '.github/workflows/android-demo.yml', 'docs/INTEGRATION_ROADMAP.md', 'tools/check_published_source_reference.py', 'tools/check_recipe_runtime_schema_reference.py', 'tools/check_recipe_reference_sources.py', 'tools/recipe_reference_v1_manifest.json', 'tools/run_android_process_restart.sh', 'tools/test_android_process_restart.py', 'tools/prepare_robolectric_sdks.sh']
+    paths: ['tools/**', 'downloads/**', 'app/**', 'nano-runtime/**', 'gradle/**', '*.gradle.kts', 'gradle.properties', 'gradlew*', '.github/workflows/android-demo.yml', 'docs/INTEGRATION_ROADMAP.md']
 permissions:
   contents: read
 concurrency:
@@ -51,6 +51,8 @@ jobs:
           ./gradlew --no-daemon --max-workers=2 --continue -ProbolectricSdkDir="$RUNNER_TEMP/robolectric-sdks" :app:lintDebug :nano-runtime:lintDebug :app:testDebugUnitTest :app:compileDebugAndroidTestKotlin :app:compileDebugAndroidTestJavaWithJavac
       - name: Verify process-proof shell rejection and physical-device refusal
         run: python3 -m unittest discover -s tools -p 'test_android_process_restart.py'
+      - name: Verify original Android suite evidence and case selection
+        run: python3 -m unittest discover -s tools -p 'test_android_device_suite_evidence.py'
       - name: Verify complete signed-APK provenance and refusal of physical or existing installations
         run: python3 -m unittest discover -s tools -p 'test_signed_apk_smoke.py'
       - name: Verify fresh JUnit XML and migration regression counts

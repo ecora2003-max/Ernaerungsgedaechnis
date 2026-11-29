@@ -3,10 +3,16 @@ on:
   workflow_dispatch:
     inputs:
       test_class:
-        description: 'Optional: einzelne Instrumentation-Testklasse für gezielte Fehlerprüfung'
+        description: 'Optional: vollqualifizierte Klasse oder Klasse#Methode, mehrere mit Komma'
         required: false
         default: ''
         type: string
+      api_level:
+        description: 'Standard: beide APIs im Volltest, API 35 bei gezielter Testauswahl'
+        required: false
+        type: choice
+        default: standard
+        options: [standard, '26', '35', both]
   pull_request:
     paths:
       - 'app/src/androidTest/**'
@@ -24,15 +30,17 @@ on:
       - 'app/build.gradle.kts'
       - '.github/workflows/recipe-android-device.yml'
       - 'tools/run_android_device_tests.sh'
+      - 'tools/android_device_suite_evidence.py'
       - 'tools/prepare_android_api26_core.sh'
       - 'tools/run_android_process_restart.sh'
 permissions:
   contents: read
 concurrency:
-  group: recipe-device-${{ github.ref }}
+  group: recipe-device-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: true
 jobs:
   recipe-device:
+    if: ${{ inputs.api_level != '26' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -67,6 +75,8 @@ jobs:
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
           EG_ANDROID_TEST_CLASS: ${{ inputs.test_class }}
+          EG_FOCUSED_TEST: ${{ inputs.test_class }}
+          EG_EXPECTED_SDK: 35
         with:
           api-level: 35
           target: google_apis
@@ -91,10 +101,11 @@ jobs:
             adb shell svc wifi disable
             adb shell svc data disable
             bash tools/run_android_device_tests.sh
-            python3 tools/check_published_source_test_assets.py app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk app/build/outputs/device-diagnostics/published-source-assets.json
-            python3 tools/check_signed_apk_smoke.py downloads/EG-Watch-Test-v0.13.0.json downloads/EG-Watch-Test-v0.12.0.json
-            bash tools/run_android_process_restart.sh
+            test -n "$EG_FOCUSED_TEST" || python3 tools/check_published_source_test_assets.py app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk app/build/outputs/device-diagnostics/published-source-assets.json
+            test -n "$EG_FOCUSED_TEST" || python3 tools/check_signed_apk_smoke.py downloads/EG-Watch-Test-v0.13.0.json downloads/EG-Watch-Test-v0.12.0.json
+            test -n "$EG_FOCUSED_TEST" || bash tools/run_android_process_restart.sh
       - name: Verify actual API 35 process-restart evidence
+        if: ${{ inputs.test_class == '' }}
         run: |
           python3 - <<'PY'
           import json, subprocess
@@ -118,7 +129,7 @@ jobs:
   api26-core:
     # Verify the declared minSdk on its actual older Android/SQLite runtime.
     # This is a bounded core smoke, independently of the full API 35 suite.
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.test_class == '' }}
+    if: ${{ inputs.api_level == '26' || inputs.api_level == 'both' || (inputs.api_level != '35' && inputs.test_class == '') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -150,7 +161,9 @@ jobs:
       - name: Execute actual API 26 core UI and persistent Room flows offline
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
-          EG_ANDROID_TEST_CLASS: de.ernaehrung.demo.PlanExecutionOnDeviceTest,de.ernaehrung.demo.NutritionDayConfirmationOnDeviceTest,de.ernaehrung.demo.StockOverviewOnDeviceTest,de.ernaehrung.demo.PublishedDatabaseMigrationOnDeviceTest,de.ernaehrung.demo.StockEventsOnDeviceTest,de.ernaehrung.demo.ActualEventApprovalOnDeviceTest,de.ernaehrung.demo.StorageLocationOnDeviceTest,de.ernaehrung.demo.RecipeDeviceCredentialUiTest,de.ernaehrung.demo.RecipeAiExchangeOnDeviceTest,de.ernaehrung.demo.RecipeAiLifecycleOnDeviceTest,de.ernaehrung.demo.RecognitionOnDeviceTest,de.ernaehrung.demo.SystemCameraOnDeviceTest,de.ernaehrung.demo.StorageCapacityOnDeviceTest,de.ernaehrung.demo.LiveOffersOnDeviceTest,de.ernaehrung.demo.DirectRecipeAiOnDeviceTest,de.ernaehrung.demo.FitnessImportOnDeviceTest
+          EG_FOCUSED_TEST: ${{ inputs.test_class }}
+          EG_EXPECTED_SDK: 26
+          EG_ANDROID_TEST_CLASS: ${{ inputs.test_class || 'de.ernaehrung.demo.PlanExecutionOnDeviceTest,de.ernaehrung.demo.NutritionDayConfirmationOnDeviceTest,de.ernaehrung.demo.StockOverviewOnDeviceTest,de.ernaehrung.demo.PublishedDatabaseMigrationOnDeviceTest,de.ernaehrung.demo.StockEventsOnDeviceTest,de.ernaehrung.demo.ActualEventApprovalOnDeviceTest,de.ernaehrung.demo.StorageLocationOnDeviceTest,de.ernaehrung.demo.RecipeDeviceCredentialUiTest,de.ernaehrung.demo.RecipeAiExchangeOnDeviceTest,de.ernaehrung.demo.RecipeAiLifecycleOnDeviceTest,de.ernaehrung.demo.RecognitionOnDeviceTest,de.ernaehrung.demo.SystemCameraOnDeviceTest,de.ernaehrung.demo.StorageCapacityOnDeviceTest,de.ernaehrung.demo.LiveOffersOnDeviceTest,de.ernaehrung.demo.DirectRecipeAiOnDeviceTest,de.ernaehrung.demo.FitnessImportOnDeviceTest' }}
           EG_ANDROID_TEST_TIMEOUT: 15m
         with:
           api-level: 26
@@ -163,10 +176,11 @@ jobs:
             chmod +x gradlew
             bash tools/prepare_android_api26_core.sh
             bash tools/run_android_device_tests.sh
-            python3 tools/check_published_source_test_assets.py app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk app/build/outputs/device-diagnostics/published-source-assets.json
-            python3 tools/check_signed_apk_smoke.py downloads/EG-Watch-Test-v0.13.0.json downloads/EG-Watch-Test-v0.12.0.json
-            bash tools/run_android_process_restart.sh
+            test -n "$EG_FOCUSED_TEST" || python3 tools/check_published_source_test_assets.py app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk app/build/outputs/device-diagnostics/published-source-assets.json
+            test -n "$EG_FOCUSED_TEST" || python3 tools/check_signed_apk_smoke.py downloads/EG-Watch-Test-v0.13.0.json downloads/EG-Watch-Test-v0.12.0.json
+            test -n "$EG_FOCUSED_TEST" || bash tools/run_android_process_restart.sh
       - name: Verify actual API and all thirty-five original device test results
+        if: ${{ inputs.test_class == '' }}
         run: |
           python3 - <<'PY'
           from pathlib import Path

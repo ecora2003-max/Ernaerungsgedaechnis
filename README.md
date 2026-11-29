@@ -1,8 +1,10 @@
 # Ernährungsgedächtnis · Android-Entwicklung
 
-[**Aktuelle Android-Test-APK herunterladen**](downloads/EG-Watch-Test-v0.12.0.apk?raw=true) · [GitHub Releases](https://github.com/ecora2003-max/Ernaerungsgedaechnis/releases/tag/watch-test-v0.12.0) · [Installation und genaue Nachweise](downloads/README.md)
+**Aktive Entwicklung.** [Arbeitsregeln](AGENTS.md) · [Arbeitsstand und offene Gates](docs/NOW.md) · [Produktumfang](docs/REQUIREMENTS.md) · [Abnahme](docs/ACCEPTANCE.md). Fachliche Entscheidungen und Ursprungsquellen sind im [Projektgedächtnis](docs/PROJECT_MEMORY.md) verknüpft.
 
-Android-App mit Kotlin, Jetpack Compose und Material 3. Testversion **0.12.0-offer-session** verbindet lokale Daten, bestätigte Buchungen, Ernährung/Rezepte, Planung/Einkauf, Erkennung und Fitness. Weiterhin Entwicklungs-/Testbetrieb; die vollständige App-Abnahme ist offen. Aktuelle Funktionen und Belege stehen im [STATUS](docs/STATUS.md); die frühere starre Phasenfolge beschreibt historische Meilensteine.
+[**Android-Test-APK v0.13.0 herunterladen**](downloads/EG-Watch-Test-v0.13.0.apk?raw=true) · [Veröffentlichung](https://github.com/ecora2003-max/Ernaerungsgedaechnis/releases/tag/watch-test-v0.13.0) · [Installation und Nachweise](downloads/README.md)
+
+Android-App mit Kotlin, Jetpack Compose und Material 3 für lokale Buchungen, Ernährung, Rezepte, Planung, Einkauf, Erkennung und Fitness. Die veröffentlichte Test-APK und der spätere Entwicklungsstand haben eigene Nachweise. Die vollständige App-Abnahme ist offen. [Aktueller Stand](docs/NOW.md)
 
 **Scan** öffnet jetzt die lokale Erkennung: Barcode fotografieren/Bild wählen/manuell eingeben, offline im Katalog prüfen, optional Open Food Facts abfragen und bearbeitbare Produktangaben bestätigen. EAN-/GTIN-Prüfziffern, konkrete Artikelversionen, Quellen und unbekannte Werte bleiben erhalten. Produktanlage bucht keinen Vorrat. Unter **Bon & OCR** Kamera/System-Fotoauswahl oder mehrzeiligen Text verwenden, einen Entwurf speichern und Vorschläge prüfen. Erst eine ausdrückliche Zahlungsbestätigung erzeugt einen Einkauf; geklärte Lagerzugänge werden separat bestätigt. Händleraliase lassen sich ausdrücklich lernen, korrigieren und zurücknehmen. Anleitung/Grenzen: [docs/RECOGNITION.md](docs/RECOGNITION.md).
 
@@ -12,7 +14,7 @@ Tatsächliche Zugänge, Verbrauch, Umlagerung, Zählkorrektur, Entsorgung und He
 
 Gemeinsame Tages-/Wochen-/56-Tage-Planung mit expliziter Ist-Zuordnung berechnet offenen Restbedarf. Einkaufsvorschläge berücksichtigen geeigneten Bestand, bestätigte Kaufpackungen, Preise und Überschüsse. Listenhäkchen sind kein Kauf. Verfügbares Budget erscheint erst nach explizit vollständigem Ausgabenabgleich. Regeln: [docs/PLANNING.md](docs/PLANNING.md), [docs/PLAN_EXECUTION.md](docs/PLAN_EXECUTION.md), [docs/SHOPPING.md](docs/SHOPPING.md), [docs/PURCHASES.md](docs/PURCHASES.md).
 
-Aktuell **Room20 mit56 Tabellen und zwei Views**, mit erhaltenden Migrationen sämtlicher veröffentlichter Versionen1–19 und explizit bestätigten privaten Sicherungen. Die frühere Phase-5-/Room7-Basis bleibt historisch dokumentiert. Quellen-/APP_DISPLAY-Freigaben und echte Liveangebote aller Händler/Knuspr, reale Nano4Fast-/Nano3-/Cloud-Modellantworten, neue Watch-Schritte und übrige physische Lebenszyklus-/Fitnessgates sind weiterhin separat nachzuweisen. **Das Repository ist öffentlich:** keine persönlichen Bons, Profile, Datenbanken, Zugangsdaten oder privaten Schlüssel committen. [Aktuelle Nachweise](docs/STATUS.md), [Abnahmekriterien](docs/ACCEPTANCE.md), [Produktplan](docs/product/).
+Aktuell **Room20 mit56 Tabellen und zwei Views**, mit erhaltenden Migrationen sämtlicher veröffentlichter Versionen1–19 und explizit bestätigten privaten Sicherungen. Die frühere Phase-5-/Room7-Basis bleibt historisch dokumentiert. Die noch offenen Händler-/Filial-/Artikel- und echten Nano4Fast-/Nano3-/Cloud-/Watch-Abnahmen sind separat nachzuweisen; vorhandene echte PENNY-/Kaufland-/ALDI-Android-Quellentests siehe NOW. Knuspr/Picnic sind zurückgestellt. **Das Repository ist öffentlich:** keine persönlichen Bons, Profile, Datenbanken, Zugangsdaten oder privaten Schlüssel committen. [Aktuelle Nachweise](docs/STATUS.md), [Abnahmekriterien](docs/ACCEPTANCE.md), [Produktplan](docs/product/).
 
 ## Schnellstart
 
