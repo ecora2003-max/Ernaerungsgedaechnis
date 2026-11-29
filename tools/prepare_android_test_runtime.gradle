@@ -1,0 +1,22 @@
+// Loaded only by CI before booting an emulator. The pinned Android Gradle
+// plugin registers these same resolvable configurations for connected tests.
+gradle.projectsEvaluated {
+    def app = gradle.rootProject.project(':app')
+    app.tasks.register('prepareAndroidTestRuntime') {
+        doLast {
+            def names = app.configurations.names.findAll {
+                it.startsWith('_internal-unified-test-platform-')
+            }
+            if (names.empty) {
+                throw new GradleException('Android test-platform configurations were not registered')
+            }
+            names.each { name ->
+                def files = app.configurations.getByName(name).resolve()
+                if (files.empty || !files.every { it.isFile() }) {
+                    throw new GradleException("Android test-platform artifacts are missing: ${name}")
+                }
+            }
+            logger.lifecycle("Resolved ${names.size()} Android test-platform configurations before emulator startup")
+        }
+    }
+}
