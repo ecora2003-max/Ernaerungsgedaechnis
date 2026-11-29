@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import de.ernaehrung.demo.data.local.*
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.*
 import org.junit.Assert.*
@@ -27,6 +28,23 @@ class RecipeLibraryRoomTest {
     private suspend fun input(): RecipeInput {
         val rice = store.rememberProduct("rice",ProductInput("Synthetischer Reis"))
         return RecipeInput("Reistopf",2000,listOf(RecipeItemInput(rice,200_000)),"Garen")
+    }
+
+    @Test fun localOfferLookupMatchesOnlyExactIngredientVersionsInCurrentRecipes() = runBlocking {
+        val rice = input()
+        val riceId = rice.ingredients.single().versionId
+        val otherId = store.rememberProduct("other-rice", ProductInput("Synthetischer Reis"))
+        val original = store.saveRecipe("rice-old", rice)
+        val identity = requireNotNull(db.foodDao().recipeVersion(original)).recipeId
+        store.saveRecipe("rice-current", rice.copy(name = "Neuer Topf",
+            ingredients = listOf(RecipeItemInput(otherId, 200_000))), identity,
+            "Zutat geändert", expectedVersionId = original)
+        store.saveRecipe("side", rice.copy(name = "Beilage"))
+        val before = db.foodDao().operationCount()
+        assertEquals(listOf("Beilage"), db.foodDao().observeRecipeNamesUsing(riceId).first())
+        assertEquals(listOf("Neuer Topf"), db.foodDao().observeRecipeNamesUsing(otherId).first())
+        assertTrue(db.foodDao().observeRecipeNamesUsing("unbekannte-fassung").first().isEmpty())
+        assertEquals(before, db.foodDao().operationCount())
     }
 
     @Test fun legacyHashesAndRetriesStayExactWhileExplicitMealPrepFlagIsVersionedAndCannotReuseAnotherPayload() = runBlocking {

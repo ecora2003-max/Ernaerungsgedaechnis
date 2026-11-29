@@ -89,7 +89,7 @@ class RecipeFavoriteRoomTest {
         val current = store.captureBackup(app,true,true)
         val old = publishedBackupFixture(current, 16)
         assertEquals(50,old.tables.size)
-        assertTrue(destination.validateBackupForPreview(old,app))
+        assertTrue(destination.validateBackupForPreview(old,app,digest(old)).olderSchema)
         assertEquals(BackupRestoreStatus.RESTORED,restore(old).status)
         assertEquals(digest(old),target.foodDao().operation("restore")!!.resultId)
         assertEquals(setOf("ALLERGEN:SOY"),destination.readPersonalRestrictions().tokens)

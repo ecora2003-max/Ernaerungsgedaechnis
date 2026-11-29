@@ -216,9 +216,8 @@ class BackupOnDeviceTest {
             assertEquals(0.0, restored.foodDao().version(version)!!.energyKcal!!, 0.0)
             tap("backup_choose_file"); openDocument(fileName); waitTag("backup_file_selected")
             input("backup_import_password", password); tap("backup_preview"); waitTag("backup_preview_ready")
-            text("Genau diese geprüfte Sicherung ausdrücklich wiederherstellen")
-            text("Enthaltene Gesundheits-/Fitnesshistorie ausdrücklich lokal wiederherstellen")
-            tap("backup_restore"); result("bereits vorhanden")
+            waitTag("backup_already_accounted")
+            compose.onNodeWithTag("backup_restore").assertDoesNotExist()
             assertEquals(sourceCount + 1, restored.foodDao().operationCount())
             models.forEach { it.clear() }
             restored.close()
