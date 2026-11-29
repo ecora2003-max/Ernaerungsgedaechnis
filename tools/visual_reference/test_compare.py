@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-from compare import Capture, FORMAT, SCALES, STATES, classify, compare, enroll, sha256
+from compare import Capture, FORMAT, METHOD, SCALES, STATES, TABS, classify, compare, enroll, sha256
 
 
 class VisualReferenceTest(unittest.TestCase):
@@ -35,7 +35,10 @@ class VisualReferenceTest(unittest.TestCase):
                 idx = group * 2 + visit
                 image = Image.new("RGB", (30, 12), "white")
                 draw = ImageDraw.Draw(image)
-                draw.rectangle((group * 10, 6, group * 10 + 6, 9), fill=(30, 125 + visit, 30))
+                for position, tab in enumerate(TABS):
+                    color = (30, 90 + visit, 30) if state == tab else (130, 130 + visit, 130)
+                    left = position * 6 + 2
+                    draw.rectangle((left, 6, left + 1, 8), fill=color)
                 draw.rectangle((0, 0, 29, 3), fill=(idx * 40, 0, 0))  # unrelated body content
                 image.save(self.folder / f"frames/source-{idx}.png")
                 events.append((event, idx))
@@ -56,6 +59,7 @@ class VisualReferenceTest(unittest.TestCase):
     def test_held_out_frames_match_despite_content_and_encoding_differences(self):
         result = enroll(Capture(self.folder), self.baseline, self.crop)
         self.assertEqual("MATCH", result["status"])
+        self.assertEqual(METHOD, result["method"])
         self.assertEqual(FORMAT, json.loads((self.baseline / "manifest.json").read_text())["format"])
         self.assertEqual(["home_restored", "more_restored", "empty_result_ready"],
                          [r["event"] for r in result["controls"].values()])
@@ -75,6 +79,55 @@ class VisualReferenceTest(unittest.TestCase):
             self.assertEqual("INCONCLUSIVE", classify(image, refs, "start")["status"])
         refs["lager"] = refs["start"]
         self.assertEqual("INCONCLUSIVE", classify(refs["start"], refs, "start")["status"])
+
+    def test_zero_multiple_wrong_and_unexpected_selections(self):
+        capture = Capture(self.folder)
+        refs = {state: capture.image(pair[0], self.crop)[0] for state, pair in STATES.items()}
+        cell_width = refs["start"].width // len(TABS)
+
+        def cell_box(tab):
+            left = TABS.index(tab) * cell_width
+            return (left, 0, left + cell_width, refs["start"].height)
+
+        neutral = refs["start"].copy()
+        neutral.paste(refs["mehr"].crop(cell_box("start")), cell_box("start"))
+        for tabs in [(), ("start", "lager"), ("start", "mehr"), ("lager", "mehr"), tuple(STATES)]:
+            with self.subTest(tabs=tabs):
+                candidate = neutral.copy()
+                for tab in tabs:
+                    candidate.paste(refs[tab].crop(cell_box(tab)), cell_box(tab))
+                self.assertEqual("INCONCLUSIVE", classify(candidate, refs, "start")["status"])
+        for observed in STATES:
+            for expected in STATES:
+                result = classify(refs[observed], refs, expected)
+                self.assertEqual("MATCH" if observed == expected else "WRONG_TAB", result["status"])
+                self.assertEqual(observed, result["selected"])
+        for tab in ("scan", "planung"):
+            with self.subTest(guard=tab):
+                # Keep the expected tab active and alter only the normally inactive label.
+                candidate = refs["start"].copy()
+                candidate.paste(refs["start"].crop(cell_box("start")), cell_box(tab))
+                result = classify(candidate, refs, "start")
+                self.assertEqual("INCONCLUSIVE", result["status"])
+                self.assertEqual("UNVERIFIED", result["labels"][tab]["status"])
+
+    def test_open_half_distance_local_to_each_label_and_guard(self):
+        capture = Capture(self.folder)
+        refs = {state: capture.image(pair[0], self.crop)[0] for state, pair in STATES.items()}
+        for tab in TABS:
+            left = TABS.index(tab) * 6
+            for delta, should_match in ((49, True), (50, False), (51, False)):
+                # Half the measured active/inactive difference per channel is (50, 20, 50).
+                # Change intensity only inside one synthetic glyph, preserving its position.
+                candidate = refs["start"].copy()
+                if tab == "start":
+                    color = (30 + delta, 110, 30 + delta)
+                else:
+                    color = (130 - delta, 110, 130 - delta)
+                ImageDraw.Draw(candidate).rectangle((left + 2, 1, left + 3, 3), fill=color)
+                with self.subTest(tab=tab, delta=delta):
+                    result = classify(candidate, refs, "start")
+                    self.assertEqual(should_match, result["status"] == "MATCH")
 
     def test_profile_change_missing_runtime_profile_and_reused_control(self):
         capture = Capture(self.folder)

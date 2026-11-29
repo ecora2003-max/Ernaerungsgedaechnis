@@ -7,7 +7,11 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import de.ernaehrung.demo.data.fitness.HealthExtraKind
+import de.ernaehrung.demo.data.fitness.HealthExtraSelection
+import de.ernaehrung.demo.data.fitness.HealthExtraSnapshot
 import de.ernaehrung.demo.data.local.*
+import java.time.LocalDate
 import java.util.UUID
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -15,9 +19,7 @@ import org.junit.*
 import org.junit.Assert.*
 import org.junit.runner.RunWith
 
-/** Read-only connection of the actual diary to Fitness, using synthetic food.
- * No physical Watch, activity-energy or TDEE evidence is claimed.
- */
+/** Offline Fitness UI with synthetic food and imported time intervals. */
 @RunWith(AndroidJUnit4::class)
 class FitnessNutritionOnDeviceTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
@@ -35,6 +37,48 @@ class FitnessNutritionOnDeviceTest {
             compose.onAllNodes(hasTestTag(tag) and hasText(value)).fetchSemanticsNodes().size == 1
         }
         compose.onNodeWithTag(tag).performScrollTo().assertTextEquals(value)
+    }
+
+    @Test fun activityIntervalCoverageShowsDistinctElapsedTimeAndUnknownGaps() = runBlocking {
+        assertTrue("Synthetic cleanup requires a disposable emulator",
+            Build.FINGERPRINT.contains("generic") || Build.MODEL.contains("sdk_gphone"))
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = FoodDatabase.localSandbox(target)
+        val dao = db.healthExtraDao()
+        assertTrue(dao.versions().isEmpty())
+        assertFalse(dao.state()?.enabled == true)
+        val store = FoodStore(db)
+        val measuredDay = AppCalendar.today().minusDays(1)
+        val gapDay = measuredDay.minusDays(1)
+        val dayHours = (AppCalendar.startOfDayMillis(measuredDay.plusDays(1)) -
+            AppCalendar.startOfDayMillis(measuredDay)) / 3_600_000L
+        val source = coverageOverlapSource(measuredDay)
+        val key = "synthetic-fitness-coverage-${UUID.randomUUID()}"
+        try {
+            store.authorizeHealthExtra("$key-authorize", HealthExtraSelection(setOf(HealthExtraKind.ACTIVE_ENERGY)), source, true)
+            store.syncHealthExtra("$key-read", source)
+            store.authorizeHealthExtra("$key-stop", null, source, true)
+            val records = dao.versions()
+            val operations = store.operations().first()
+
+            tap("workspace_tab_MORE")
+            tap("workspace_go_FITNESS")
+            tap("fitness_open_energy_coverage")
+            expect("fitness_energy_overlap_days", "Tage mit überlappenden Aktivenergie-Intervallen: 1")
+            compose.onNodeWithText("Tagesdetails").performScrollTo().performClick()
+            expect("fitness_energy_activity_$measuredDay", "Aktivenergie-Intervalle decken 3 min 0,125 s von $dayHours h ab.")
+            expect("fitness_energy_overlap_$measuredDay", "Mehrfach erfasste Zeit: 2 min. Davon durch mehrere Quellen: 1 min.")
+            expect("fitness_energy_activity_$gapDay", "Keine Aktivenergie-Intervalle erfasst. Aktivität unbekannt.")
+            compose.onNodeWithTag("fitness_energy_overlap_$gapDay").assertDoesNotExist()
+            assertEquals(operations, store.operations().first())
+            assertEquals(records, dao.versions())
+            assertEquals(1, source.reads)
+        } catch (failure: Throwable) {
+            captureDeviceFailureEvidence("fitness-energy-coverage")
+            throw failure
+        } finally {
+            store.purgeHealthExtra("$key-cleanup", true)
+        }
     }
 
     @Test fun offlineFitnessReadsTheSameConfirmedDiaryHistoryAndKeepsGapsVersionsReversalAndTrueZeroAfterRestart() = runBlocking {
@@ -119,6 +163,22 @@ class FitnessNutritionOnDeviceTest {
             consumed.forEach { key -> if (db.foodDao().reversal(key) == null)
                 store.reverse("$key-cleanup", ReversalInput(key, day, "Synthetische Testbereinigung"), true) }
             plan?.let { store.cancelPlan("$token-cancel", it, "Synthetische Testbereinigung") }
+        }
+    }
+}
+
+/** Two overlapping intervals from one phone, a third covering their last minute from a second source. */
+internal fun coverageOverlapSource(day: LocalDate): SyntheticExtraSource {
+    val start = AppCalendar.startOfDayMillis(day)
+    return SyntheticExtraSource().apply {
+        response = { query ->
+            val phone = syntheticExtraRecord(query, HealthExtraKind.ACTIVE_ENERGY)
+                .copy(startAt = start, endAt = start + 180_125L)
+            val second = phone.copy(externalId = "second", clientRecordId = null,
+                startAt = start + 60_000L, endAt = start + 180_000L)
+            val watch = phone.copy(sourcePackage = "test.synthetic.wearable", externalId = "watch",
+                clientRecordId = null, startAt = start + 120_000L, endAt = start + 180_000L)
+            HealthExtraSnapshot(query = query, capturedAt = query.requestedAt, records = listOf(phone, second, watch))
         }
     }
 }

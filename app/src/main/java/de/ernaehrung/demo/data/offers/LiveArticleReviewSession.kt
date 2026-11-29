@@ -153,8 +153,11 @@ internal class LiveArticleReviewSession(
         versions: List<ProductVersionEntity>): PackCalculation? {
         val record = ready(offer, scope, versions, now()) ?: return null
         if (need.versionId != record.basis.version.id || need.unit != record.basis.version.baseUnit || need.knownMissing <= 0) return null
+        val pack = record.basis.draft
+        // The shopping need is for food contents. Gross weight includes the packaging.
+        if (pack.basis != "NET" && pack.basis != "DRAINED") return null
         return runCatching {
-            val amount = Math.multiplyExact(Math.multiplyExact(record.basis.draft.amountPerPack, record.basis.draft.packageCount), 1000)
+            val amount = Math.multiplyExact(Math.multiplyExact(pack.amountPerPack, pack.packageCount), 1000)
             ShoppingMath.packs(need.knownMissing, amount, offer.merchandiseCents)
         }.getOrNull()
     }

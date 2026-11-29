@@ -22,6 +22,8 @@ STATES = {"start": ("home_ready", "home_restored"), "mehr": ("more_ready", "more
 SCALES = ("window_animation_scale", "transition_animation_scale", "animator_duration_scale")
 IDENTITY = ("commit", "runId", "runAttempt", "captureId")
 FORMAT = "eg-visual-navigation-reference-v1"
+METHOD = "reviewed-five-tab-labels-rgb-l1-v2"
+TABS = ("start", "lager", "scan", "planung", "mehr")
 
 
 def require(condition, message):
@@ -101,17 +103,47 @@ def distance(left, right):
 
 
 def classify(image, refs, expected):
-    scores = {state: distance(image, reference) for state, reference in refs.items()}
-    best = min(scores, key=scores.get)
-    separation = min(distance(refs[best], other) for state, other in refs.items() if state != best)
-    # An open half-distance ball cannot intersect the corresponding ball of
-    # another reference under L1. Its radius comes entirely from real images.
-    if all(low == high for low, high in image.getextrema()) or 2 * scores[best] >= separation:
-        status = "INCONCLUSIVE"
-    else:
-        status = "MATCH" if best == expected else "WRONG_TAB"
-    return {"status": status, "expected": expected, "nearest": best, "rgbL1": scores,
-            "nearestReferenceSeparation": separation}
+    require(set(refs) == set(STATES) and expected in STATES, "Unexpected navigation references or target")
+    require(image.width >= len(TABS) and image.width % len(TABS) == 0 and
+            all(reference.size == image.size for reference in refs.values()), "Expected five equal-width tab labels")
+    cell_width = image.width // len(TABS)
+    labels, separations = {}, []
+    for index, tab in enumerate(TABS):
+        box = (index * cell_width, 0, (index + 1) * cell_width, image.height)
+        observed = image.crop(box)
+        originals = {state: reference.crop(box) for state, reference in refs.items()}
+        scores = {state: distance(observed, original) for state, original in originals.items()}
+        # Reject missing, flat-filled cells independently of their RGB distances.
+        nonuniform = all(any(low < high for low, high in raster.getextrema())
+                      for raster in (observed, *originals.values()))
+        labels[tab] = {"referenceRgbL1": scores, "nonuniform": nonuniform}
+        if tab in STATES:
+            separation = min(distance(originals[tab], other) for state, other in originals.items() if state != tab)
+            separations.append(separation)
+            active = scores[tab]
+            inactive = min(score for state, score in scores.items() if state != tab)
+            status = "UNVERIFIED"
+            if nonuniform and 2 * min(active, inactive) < separation:
+                status = "ACTIVE" if active < inactive else "INACTIVE"
+            labels[tab].update(status=status, activeInactiveSeparation=separation)
+
+    # Scan and Planung were never selected in the reviewed source. Require proximity to EVERY
+    # observed inactive appearance, using the smallest measured on/off separation of these
+    # equally sized label cells. An unfamiliar appearance is unverified, never classified active.
+    guard_separation = min(separations)
+    for tab in TABS:
+        if tab not in STATES:
+            guard = labels[tab]
+            consistent = guard["nonuniform"] and 2 * max(guard["referenceRgbL1"].values()) < guard_separation
+            guard.update(status="INACTIVE_REFERENCE_MATCH" if consistent else "UNVERIFIED",
+                         guardSeparation=guard_separation)
+
+    selected = [tab for tab, label in labels.items() if label["status"] == "ACTIVE"]
+    if len(selected) != 1 or any(label["status"] == "UNVERIFIED" for label in labels.values()):
+        return {"status": "INCONCLUSIVE", "expected": expected, "selected": None, "labels": labels}
+    selected_tab = selected[0]
+    return {"status": "MATCH" if selected_tab == expected else "WRONG_TAB",
+            "expected": expected, "selected": selected_tab, "labels": labels}
 
 
 def enroll(capture, directory, crop):
@@ -146,7 +178,7 @@ def compare(capture, directory):
     require(valid_identity(manifest["source"]) and re.fullmatch(r"[a-f0-9]{64}", manifest["videoSha256"]),
             "Invalid reference video identity")
     same_capture = capture.identity == manifest["source"]
-    result = {"capture": capture.identity, "reference": manifest["source"], "controls": {}}
+    result = {"method": METHOD, "capture": capture.identity, "reference": manifest["source"], "controls": {}}
     if capture.profile != manifest["profile"] or (not same_capture and any(
             capture.profile[key] is None for key in ("systemFontScale", "systemNightMode", "configuration"))):
         return {**result, "status": "PROFILE_UNVERIFIED", "currentProfile": capture.profile,
@@ -157,6 +189,7 @@ def compare(capture, directory):
         require(manifest["videoSha256"] != capture.movie, "Different capture identities reuse the same video")
     refs = {}
     crop = manifest["cropLTRB"]
+    require(crop[0] == 0 and crop[2] == capture.size[0], "Reviewed label strip must span the full display width")
     used = set()
     for state, (reference_event, _) in STATES.items():
         entry = manifest["references"][state]

@@ -25,4 +25,11 @@ backup_scroll_begin backup_entry_ready backup_open backup_open_ready backup_pick
 backup_file_tap backup_file_ready backup_preview_tap backup_preview_ready backup_back backup_return_ready""".split()),
     ("backup_scroll_begin",),
 )
-SCENARIOS = {scenario.name: scenario for scenario in (CATALOG, BACKUP)}
+FITNESS = Scenario(
+    "fitness", "de.ernaehrung.demo.VisualFitnessCoverageOnDeviceTest", "inspectSyntheticActivityCoverageAndOverlap",
+    tuple("""fitness_launch_begin fitness_home_ready fitness_menu_tap fitness_menu_ready
+fitness_entry_tap fitness_entry_ready fitness_coverage_tap fitness_coverage_ready fitness_details_tap fitness_details_ready
+fitness_scroll_begin fitness_overlap_ready fitness_back fitness_return_ready""".split()),
+    ("fitness_scroll_begin",),
+)
+SCENARIOS = {scenario.name: scenario for scenario in (CATALOG, BACKUP, FITNESS)}

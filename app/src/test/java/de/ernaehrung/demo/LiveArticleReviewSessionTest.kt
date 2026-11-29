@@ -64,6 +64,29 @@ class LiveArticleReviewSessionTest {
         assertNull(s.previewNeed(a, scope, ShoppingNeed("v1", "Reis", BaseUnit.GRAM, 100_000, 0), vs))
     }
 
+    @Test fun grossPackageRatesRemainComparableButOnlyConfirmedFoodContentsCoverTheNeed() {
+        val session = session()
+        val versions = listOf(version().copy(packageAmount = null))
+        val need = ShoppingNeed("v1", "Eigener Reis", BaseUnit.GRAM, 650_000, 0)
+        val gross = offer("gross", 199).copy(quantityMilli = 500_000, unit = OfferMassUnit.GRAM,
+            quantityBasis = OfferQuantityBasis.GROSS)
+        val otherGross = gross.copy(id = "synthetic:other", sourceProductId = "other", merchandiseCents = 250)
+        val grossDraft = draft().copy(basis = "GROSS")
+        approve(session, gross, grossDraft, versions)
+        approve(session, otherGross, grossDraft, versions)
+        val comparison = session.compare(gross, scope, otherGross, scope, versions)
+        assertTrue(requireNotNull(comparison.rateOrder) < 0)
+        assertEquals("GROSS", comparison.targetRate?.quantityBasis)
+        assertNull(session.previewNeed(gross, scope, need, versions))
+
+        val drained = offer("drained", 199).copy(quantityMilli = 300_000, unit = OfferMassUnit.GRAM,
+            quantityBasis = OfferQuantityBasis.DRAINED)
+        approve(session, drained, draft().copy(amountPerPack = 300, basis = "DRAINED"), versions)
+        assertNull(session.compare(gross, scope, drained, scope, versions).rateOrder)
+        assertEquals(PackCalculation(3, 900_000, 250_000, 597), session.previewNeed(drained, scope, need, versions))
+        assertNull(session.previewNeed(gross, scope, need, versions))
+    }
+
     @Test fun actualProofNonceAndOneShotChallengeCannotBeReplayedAndOldCallbackDoesNotConsumeNewChallenge() {
         val s = session(); val vs = listOf(version()); val a = offer()
         val old = s.prepare(a, scope, grant, draft(), vs)

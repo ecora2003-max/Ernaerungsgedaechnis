@@ -32,8 +32,6 @@ import de.ernaehrung.demo.ui.DemoTheme
 import de.ernaehrung.demo.ui.LocalDataViewModel
 import de.ernaehrung.demo.ui.screens.LocalDataContent
 import java.io.File
-import java.time.LocalDate
-import java.time.ZoneId
 import java.util.UUID
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withTimeout
@@ -152,7 +150,11 @@ class ShoppingOnDeviceEndToEndTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val target = instrumentation.targetContext
         val name = "shopping-device-" + UUID.randomUUID() + ".db"
-        val today = LocalDate.now(ZoneId.of("Europe/Berlin"))
+        val today = AppCalendar.today()
+        // Reopening the same reviewed shopping scope uses the same Berlin accounting day.
+        val endOfReviewDay = AppCalendar.endOfDayMillis(today)
+        val reviewClock = { minOf(System.currentTimeMillis(), endOfReviewDay) }
+        val plannedMealDay = today.plusDays(1).toString()
         val day = today.toString()
         val end = today.plusDays(6).toString()
         val receiptDay = "2026-10-30" // Printed on the synthetic OCR fixture.
@@ -165,13 +167,13 @@ class ShoppingOnDeviceEndToEndTest {
         val files = CaptureFiles(target)
         val capture = files.create()
         try {
-            var store = FoodStore(db)
+            var store = FoodStore(db, reviewClock)
             val version = store.rememberProduct("device-tofu", ProductInput(
                 "Gerätetest-Tofu", source = Source.USER, quality = Quality.CONFIRMED,
                 metadata = ProductMetadataInput("4006381333931", null, null, null)))
             val location = store.addLocation("device-kitchen", "Testkühlschrank", true)
             store.savePlan("device-need", PlanInput("Geräte-Testbedarf", day, end,
-                listOf(PlanEntryInput("device-meal", day, PlanKind.DIRECT_CONSUMPTION,
+                listOf(PlanEntryInput("device-meal", plannedMealDay, PlanKind.DIRECT_CONSUMPTION,
                     version, amount = 550_000L, unit = BaseUnit.GRAM)), "Nur synthetische Daten"))
             store.savePrice("device-pack-a", PriceInput(version, "Offline A", day,
                 200_000L, 199L, true, true, "200 g nutzbar", day, end, true, "Lokal geprüft"))
@@ -304,7 +306,7 @@ class ShoppingOnDeviceEndToEndTest {
             unmount()
             db.close()
             db = open()
-            store = FoodStore(db)
+            store = FoodStore(db, reviewClock)
             models = ViewModelStore()
             model = mount(store, "Einkauf")
             field("Bedarf ab JJJJ-MM-TT", day)

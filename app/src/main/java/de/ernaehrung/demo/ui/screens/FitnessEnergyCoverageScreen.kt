@@ -27,6 +27,7 @@ import de.ernaehrung.demo.data.local.EnergyCoveragePeriod
 import de.ernaehrung.demo.data.local.FoodDatabase
 import de.ernaehrung.demo.data.local.FoodStore
 import de.ernaehrung.demo.data.local.Nutrient
+import de.ernaehrung.demo.ui.FitnessPresentation
 import de.ernaehrung.demo.ui.Fold
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
@@ -60,8 +61,13 @@ internal fun FitnessEnergyCoverageScreen(onOpenDiary: (String) -> Unit) {
                 Text("${days.count { it.completeIntake }} von ${period.days} Tagen mit bestätigter und vollständiger Ernährungsenergie",
                     Modifier.testTag("fitness_energy_food_count"))
                 Text("${days.count { it.weightMeasurements > 0 }} Tage mit bekannten, einbezogenen Gewichtsmessungen")
-                Text("${days.count { it.activitySources.isNotEmpty() }} Tage mit Aktivenergie-Daten")
-                Text("Gewichtsmessungen zählen am ursprünglichen Messtag. Ein Aktivenergie-Intervall kann einen Teil des Tages abdecken.")
+                Text("Tage mit Aktivenergie-Intervallen: ${days.count { it.activitySources.isNotEmpty() }} von ${period.days}")
+                val overlapDays = days.count { it.activityCoverage.hasOverlap }
+                if (overlapDays > 0) {
+                    Text("Tage mit überlappenden Aktivenergie-Intervallen: $overlapDays",
+                        Modifier.testTag("fitness_energy_overlap_days"))
+                }
+                Text("Gewichtsmessungen zählen am Messtag. Die Zeitabdeckung der Aktivenergie-Daten sagt nichts über Trainingsdauer oder Kalorienverbrauch aus.")
                 Fold("Tagesdetails") {
                     days.forEach { item ->
                         Text(item.date.toString(), style = MaterialTheme.typography.titleSmall)
@@ -73,12 +79,35 @@ internal fun FitnessEnergyCoverageScreen(onOpenDiary: (String) -> Unit) {
                         Text("$diary · ${nutrientText(Nutrient.ENERGY, item.foodEnergy)}",
                             Modifier.testTag("fitness_energy_food_${item.date}"))
                         Text("Einbezogene Gewichtsmessungen: ${item.weightMeasurements}")
-                        Text("Aktivenergie-Quellen: ${item.activitySources.joinToString().ifEmpty { "keine lokalen Intervalle" }}")
+                        val coverage = item.activityCoverage
+                        val coverageText = if (coverage.sources.isEmpty()) {
+                            "Keine Aktivenergie-Intervalle erfasst. Aktivität unbekannt."
+                        } else {
+                            "Aktivenergie-Intervalle decken ${coverageDuration(coverage.coveredMillis)} von ${coverageDuration(coverage.dayMillis)} ab."
+                        }
+                        Text(coverageText, Modifier.testTag("fitness_energy_activity_${item.date}"))
+                        if (coverage.hasOverlap) {
+                            val overlapText = "Mehrfach erfasste Zeit: ${coverageDuration(coverage.overlapMillis)}."
+                            val across = coverage.crossSourceOverlapMillis
+                            Text(if (across > 0) "$overlapText Davon durch mehrere Quellen: ${coverageDuration(across)}." else overlapText,
+                                Modifier.testTag("fitness_energy_overlap_${item.date}"))
+                        }
+                        if (coverage.sources.isNotEmpty()) Text("Aktivenergie-Quellen: ${coverage.sources.joinToString()}")
                         TextButton(onClick = { onOpenDiary(item.date.toString()) },
                             modifier = Modifier.testTag("fitness_energy_diary_${item.date}")) { Text("Ernährungstag öffnen") }
                     }
                 }
             }
         }
+    }
+}
+
+private fun coverageDuration(millis: Long): String {
+    val hours = millis / 3_600_000L
+    val remainder = millis % 3_600_000L
+    return when {
+        hours == 0L -> FitnessPresentation.duration(millis)
+        remainder == 0L -> "$hours h"
+        else -> "$hours h ${FitnessPresentation.duration(remainder)}"
     }
 }

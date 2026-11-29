@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 from analyze import MAGIC, analyze, read_events, read_frame_clock
-from scenarios import BACKUP, CATALOG
+from scenarios import BACKUP, CATALOG, FITNESS
 
 
 class ClockTest(unittest.TestCase):
@@ -87,6 +87,22 @@ class ClockTest(unittest.TestCase):
             with (root / "events.csv").open() as stream:
                 last = list(csv.DictReader(stream))[-1]
             self.assertEqual((last["alignment"], last["frameAfter"]), ("OUTSIDE_RECORDING", ""))
+
+            proof.update(scenario="fitness", testClass=FITNESS.test_class, testMethod=FITNESS.method)
+            (root / "capture.json").write_text(json.dumps(proof))
+            with self.assertRaisesRegex(ValueError, "instrumentation checkpoints"):
+                analyze(root, {}, FITNESS)  # The backup marker stream must not be attributable to fitness.
+            log_path.write_text("\n".join(f"{event} {ticks[1 + i * 4]}" for i, event in enumerate(FITNESS.events)))
+            fitness = {}
+            analyze(root, fitness, FITNESS)
+            self.assertEqual((fitness["scenario"], fitness["status"]), ("fitness", "RECORDED_AND_ALIGNED"))
+            phases = fitness["phases"]
+            self.assertEqual(len(phases), 7)
+            scroll = next(phase for phase in phases if phase["from"] == "fitness_scroll_begin")
+            self.assertEqual(scroll["to"], "fitness_overlap_ready")
+            self.assertGreaterEqual(scroll["changedFrames"], 2)
+            with self.assertRaisesRegex(ValueError, "requested Android scenario"):
+                analyze(root, {}, CATALOG)
 
 
 if __name__ == "__main__":
