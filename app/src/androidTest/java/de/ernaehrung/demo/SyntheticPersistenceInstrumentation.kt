@@ -32,16 +32,17 @@ class SyntheticPersistenceInstrumentation : AndroidJUnitRunner() {
         // Real supplier traffic is opt-in and isolated from the offline suite.
         // Filtering does not skip a failed test or count a compile as a pass.
         val liveClass = "de.ernaehrung.demo.PublicRetailerLiveOnDeviceTest"
-        val visualClass = "de.ernaehrung.demo.VisualRuntimeOnDeviceTest"
+        val visualClasses = listOf("de.ernaehrung.demo.VisualRuntimeOnDeviceTest",
+            "de.ernaehrung.demo.VisualBackupPreviewOnDeviceTest")
         if (request.getString("eg_live_source") == "true") {
             require(request.getString("class") == liveClass) { "Explicit live test class required" }
         } else request.putString("notClass", listOfNotNull(request.getString("notClass"), liveClass).filter { it.isNotBlank() }.joinToString(","))
         if (request.getString("eg_visual_runtime") == "true") {
-            require(request.getString("class") == visualClass && !request.containsKey("phase")) {
+            require(request.getString("class") in visualClasses && !request.containsKey("phase")) {
                 "Visual recording requires explicit selection of the visual test class"
             }
         } else {
-            request.putString("notClass", listOfNotNull(request.getString("notClass"), visualClass)
+            request.putString("notClass", (listOfNotNull(request.getString("notClass")) + visualClasses)
                 .filter { it.isNotBlank() }.joinToString(","))
         }
         super.onCreate(request)

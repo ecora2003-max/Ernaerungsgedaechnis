@@ -103,8 +103,14 @@ internal fun BackupScreen(providedModel: BackupViewModel? = null, onFileWritten:
             val archive = preview.archive
             Text("Geprüfte Sicherung vom ${Instant.ofEpochMilli(archive.createdAt)}", Modifier.testTag("backup_preview_ready"))
             if (preview.target.olderSchema) Text("Ältere Sicherung (Datenbankversion ${archive.databaseVersion}). Für später hinzugekommene Daten werden keine Werte ergänzt.", Modifier.testTag("backup_older_schema"))
-            fun rows(name: String) = archive.tables.find { it.name == name }?.rows?.size ?: 0
-            Text("${rows("products")} Produkte · ${rows("batches")} historische Chargen · ${rows("consumption_events")} Verzehrereignisse · ${rows("purchase_events")} Kaufereignisse")
+            fun countedRows(name: String, singular: String, plural: String): String {
+                val count = archive.tables.find { it.name == name }?.rows?.size ?: 0
+                return "$count ${if (count == 1) singular else plural}"
+            }
+            Text(listOf(countedRows("products", "Produkt", "Produkte"),
+                countedRows("batches", "historische Charge", "historische Chargen"),
+                countedRows("consumption_events", "Verzehrereignis", "Verzehrereignisse"),
+                countedRows("purchase_events", "Kaufereignis", "Kaufereignisse")).joinToString(" · "))
             Text(if (archive.fitnessIncluded) "Gesundheits-/Fitnesshistorie eingeschlossen" else "Gesundheits-/Fitnesshistorie ausgeschlossen")
             Text("Alle ursprünglichen IDs, Versionen, unbekannten Werte und Buchungsbezüge bleiben erhalten. Die Übernahme erzeugt keine zusätzlichen Käufe, Verzehre oder Bestandsbewegungen.")
             when (preview.target.destination) {

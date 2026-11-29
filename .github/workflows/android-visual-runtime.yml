@@ -1,6 +1,16 @@
 name: Animated Android UI recording
 on:
   workflow_dispatch:
+    inputs:
+      scenario:
+        description: 'Aufzuzeichnender Bedienablauf'
+        type: choice
+        options: [all, catalog, backup]
+        default: all
+      render_control:
+        description: 'Katalog auf frischem Emulator ohne Video zum Rendervergleich wiederholen'
+        type: boolean
+        default: false
   pull_request:
     paths:
       - '.github/workflows/android-visual-runtime.yml'
@@ -10,7 +20,8 @@ on:
       - '**/*.gradle.kts'
       - 'gradle.properties'
       - 'gradle/wrapper/gradle-wrapper.properties'
-      - 'app/src/androidTest/java/de/ernaehrung/demo/VisualRuntimeOnDeviceTest.kt'
+      - 'app/src/androidTest/AndroidManifest.xml'
+      - 'app/src/androidTest/java/de/ernaehrung/demo/Visual*.kt'
       - 'app/src/androidTest/java/de/ernaehrung/demo/SyntheticPersistenceInstrumentation.kt'
 permissions:
   contents: read
@@ -19,8 +30,15 @@ concurrency:
   cancel-in-progress: true
 jobs:
   visual-api35:
+    name: Visual API 35 (${{ matrix.scenario }})
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: ${{ fromJSON(inputs.scenario == 'catalog' && '["catalog"]' || inputs.scenario == 'backup' && '["backup"]' || '["catalog","backup"]') }}
+    env:
+      EG_VISUAL_SCENARIO: ${{ matrix.scenario }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,6 +65,7 @@ jobs:
           /usr/bin/python3 -m unittest discover -s tools/visual_reference -p 'test_*.py'
           ./gradlew --no-daemon --max-workers=2 :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Record real navigation on the disposable emulator
+        id: recording
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 35
@@ -55,12 +74,12 @@ jobs:
           profile: pixel_6
           disable-animations: false
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
-          script: python3 tools/visual_runtime/capture.py
+          script: python3 tools/visual_runtime/capture.py "$EG_VISUAL_SCENARIO"
       - name: Align recorded frames with device-clock events and export original frames
         if: ${{ always() }}
-        run: python3 tools/visual_runtime/analyze.py app/build/outputs/visual-runtime
-      - name: Check independently reviewed navigation references
-        if: ${{ always() }}
+        run: python3 tools/visual_runtime/analyze.py app/build/outputs/visual-runtime "$EG_VISUAL_SCENARIO"
+      - name: Check independently reviewed catalog navigation references
+        if: ${{ always() && matrix.scenario == 'catalog' }}
         run: |
           out=app/build/outputs/visual-runtime
           mkdir -p "$out"
@@ -80,7 +99,30 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: animated-android-api35-${{ github.run_attempt }}
+          name: animated-${{ matrix.scenario }}-api35-${{ github.run_attempt }}
           path: app/build/outputs/visual-runtime/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
+      - name: Repeat catalog on a fresh API 35 emulator without screenrecord
+        id: render_control
+        if: >-
+          ${{ !cancelled() && steps.recording.outcome == 'success' && matrix.scenario == 'catalog' &&
+              (inputs.render_control || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[render-control]'))) }}
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          avd-name: catalog_render_control
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
+          script: python3 tools/visual_runtime/capture.py catalog --render-control
+      - name: Upload unrecorded catalog HWUI and event measurements
+        if: ${{ !cancelled() && (steps.render_control.outcome == 'success' || steps.render_control.outcome == 'failure') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: render-control-catalog-api35-${{ github.run_attempt }}
+          path: app/build/outputs/catalog-render-control/
+          if-no-files-found: error
+          retention-days: 30

@@ -1,4 +1,6 @@
-"""Record one fresh, offline API 35 emulator using the app's visual instrumentation."""
+"""Run the visual instrumentation on a fresh, offline API 35 emulator."""
+import argparse
+from contextlib import contextmanager, nullcontext
 import hashlib
 import json
 import os
@@ -8,10 +10,12 @@ import subprocess
 import time
 import uuid
 
+from analyze import csv_file, read_events
+from scenarios import SCENARIOS
 
-OUT = Path("app/build/outputs/visual-runtime")
-CLASS = "de.ernaehrung.demo.VisualRuntimeOnDeviceTest"
-METHOD = "catalogSearchThroughMoreAndBack"
+
+RECORDED = Path("app/build/outputs/visual-runtime")
+CONTROL = Path("app/build/outputs/catalog-render-control")
 PACKAGE = "de.ernaehrung.demo"
 SCALES = ("window_animation_scale", "transition_animation_scale", "animator_duration_scale")
 
@@ -25,12 +29,71 @@ def digest(path):
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
+@contextmanager
+def recording(adb, shell, out, ident):
+    help_text = shell("screenrecord --help 2>&1 || true")
+    (out / "screenrecord-help.txt").write_text(help_text + "\n")
+    if "--time-limit" not in help_text or "--bit-rate" not in help_text:
+        raise ValueError("Required screenrecord options unavailable on this device")
+    remote = "/data/local/tmp/eg-visual-" + ident
+    start = f"echo $$ > {remote}.pid; exec screenrecord --time-limit 150 --bit-rate 6000000 {remote}.mp4"
+    with (out / "screenrecord.txt").open("w") as recorder_log:
+        recorder = subprocess.Popen([*adb, "shell", start], stdout=recorder_log, stderr=subprocess.STDOUT)
+        try:
+            for _ in range(50):
+                if shell("pidof screenrecord || true"):
+                    break
+                if recorder.poll() is not None:
+                    raise RuntimeError("screenrecord stopped before instrumentation")
+                time.sleep(0.2)
+            else:
+                raise TimeoutError("screenrecord did not start")
+            yield
+        finally:
+            # SIGINT lets Android write the MP4 trailer and Winscope clock track.
+            pid = shell(f"cat {remote}.pid 2>/dev/null || true")
+            if pid.isdigit() and pid in shell("pidof screenrecord || true").split():
+                shell("kill", "-2", pid)
+            try:
+                recorder.wait(timeout=18)
+            except subprocess.TimeoutExpired:
+                recorder.kill()
+                recorder.wait()
+            subprocess.run([*adb, "pull", remote + ".mp4", str(out / "screen.mp4")], timeout=30)
+
+
+def verify_pair(recorded, control):
+    if recorded.get("format") != "eg-animated-ui-capture-v1" or recorded.get("status") != "CAPTURED":
+        raise ValueError("Missing successful recorded catalog run")
+    fields = ("commit", "runId", "runAttempt", "scenario", "testClass", "testMethod", "apkSha256",
+              "api", "fingerprint", "displaySize", "density", "configuration", "fontScale",
+              "uiMode", "animationScales")
+    for field in fields:
+        if field not in recorded or recorded[field] != control[field]:
+            raise ValueError("Recorded and control runs disagree on " + field)
+    for capture in (recorded, control):
+        stats = capture["renderStats"]["inActivity"]
+        if stats["exitCode"] != 0 or not stats["hasFrameRows"] or stats["frameRows"] <= 0:
+            raise ValueError("Missing in-activity HWUI frame rows")
+
+
 def main():
-    OUT.mkdir(parents=True, exist_ok=False)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("scenario", choices=SCENARIOS, nargs="?", default="catalog")
+    parser.add_argument("--render-control", action="store_true",
+                        help="Repeat the recorded catalog measurement on a fresh AVD without a video encoder")
+    args = parser.parse_args()
+    if args.render_control and args.scenario != "catalog":
+        parser.error("--render-control requires the catalog scenario")
+    scenario = SCENARIOS[args.scenario]
+    out = CONTROL if args.render_control else RECORDED
+    out.mkdir(parents=True, exist_ok=False)
     ident = uuid.uuid4().hex
-    proof = dict(format="eg-animated-ui-capture-v1", captureId=ident,
+    proof_format = "eg-catalog-render-control-v1" if args.render_control else "eg-animated-ui-capture-v1"
+    proof = dict(format=proof_format, captureId=ident,
                  commit=run("git", "rev-parse", "HEAD"), runId=os.getenv("GITHUB_RUN_ID"),
-                 runAttempt=os.getenv("GITHUB_RUN_ATTEMPT"), testClass=CLASS, testMethod=METHOD,
+                 runAttempt=os.getenv("GITHUB_RUN_ATTEMPT"), scenario=scenario.name,
+                 testClass=scenario.test_class, testMethod=scenario.method,
                  status="NOT_EVIDENCED")
     try:
         devices = run("adb", "devices").splitlines()[1:]
@@ -47,7 +110,7 @@ def main():
         proof.update(serial=serial, api=35, fingerprint=shell("getprop", "ro.build.fingerprint"),
                      displaySize=shell("wm", "size"), density=shell("wm", "density"))
         if shell("pm", "list", "packages", PACKAGE):
-            raise ValueError("Recording requires a fresh installation")
+            raise ValueError("This measurement requires a fresh installation")
         apks = {PACKAGE: Path("app/build/outputs/apk/debug/app-debug.apk"),
                 PACKAGE + ".test": Path("app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk")}
         proof["apkSha256"] = {}
@@ -58,10 +121,6 @@ def main():
             if installed != digest(path):
                 raise ValueError("Installed APK differs from build output: " + package)
             proof["apkSha256"][package] = installed
-        help_text = shell("screenrecord --help 2>&1 || true")
-        (OUT / "screenrecord-help.txt").write_text(help_text + "\n")
-        if "--time-limit" not in help_text or "--bit-rate" not in help_text:
-            raise ValueError("Required screenrecord options unavailable on this device")
         shell("settings", "put", "system", "accelerometer_rotation", "0")
         shell("settings", "put", "system", "user_rotation", "0")
         shell("settings", "put", "system", "font_scale", "1.0")
@@ -88,10 +147,11 @@ def main():
         proof["animationScales"] = settings
         if any(value != 1.0 for value in settings.values()):
             raise ValueError("All three animation scales must be 1.0")
+
         def save_render_dump(label, command):
             # With the app not running a before/after dump may legitimately
             # have no frame rows. Keep original output and state the difference.
-            path = OUT / f"gfxinfo-{label}.txt"
+            path = out / f"gfxinfo-{label}.txt"
             try:
                 proc = subprocess.run([*adb, "shell", *command], capture_output=True, text=True, timeout=12)
                 raw = proc.stdout + proc.stderr
@@ -107,57 +167,46 @@ def main():
         gfx = proof["renderStats"] = {}
         gfx["before"] = save_render_dump("before", ["dumpsys", "gfxinfo", PACKAGE, "framestats"])
         run(*adb, "logcat", "-c")
-        remote = "/data/local/tmp/eg-visual-" + ident
-        # The command replaces its shell with screenrecord, retaining this PID.
-        start = f"echo $$ > {remote}.pid; exec screenrecord --time-limit 150 --bit-rate 6000000 {remote}.mp4"
-        with (OUT / "screenrecord.txt").open("w") as recorder_log:
-            recorder = subprocess.Popen([*adb, "shell", start], stdout=recorder_log, stderr=subprocess.STDOUT)
-            try:
-                for _ in range(50):
-                    if shell("pidof screenrecord || true"):
-                        break
-                    if recorder.poll() is not None:
-                        raise RuntimeError("screenrecord stopped before instrumentation")
-                    time.sleep(0.2)
-                else:
-                    raise TimeoutError("screenrecord did not start")
-                # Generate an initial frame before the first touch. After the
-                # tested flow, HOME adds a final frame after its last checkpoint.
+        if args.render_control and shell("pidof screenrecord || true"):
+            raise ValueError("screenrecord is already active on the control AVD")
+        try:
+            recorder = nullcontext() if args.render_control else recording(adb, shell, out, ident)
+            with recorder:
                 shell("input", "keyevent", "KEYCODE_HOME")
-                with (OUT / "instrumentation.txt").open("w") as stream:
+                with (out / "instrumentation.txt").open("w") as stream:
                     subprocess.run([*adb, "shell", "am", "instrument", "-w", "-r",
-                                    "-e", "eg_visual_runtime", "true", "-e", "class", CLASS,
+                                    "-e", "eg_visual_runtime", "true", "-e", "class", scenario.test_class,
                                     PACKAGE + ".test/de.ernaehrung.demo.SyntheticPersistenceInstrumentation"],
                                    stdout=stream, stderr=subprocess.STDOUT, check=True, timeout=125)
                 shell("input", "keyevent", "KEYCODE_HOME")
                 time.sleep(1)
-            finally:
-                # SIGINT lets Android write the MP4 trailer and Winscope clock track.
-                pid = shell(f"cat {remote}.pid 2>/dev/null || true")
-                if pid.isdigit() and pid in shell("pidof screenrecord || true").split():
-                    shell("kill", "-2", pid)
-                try:
-                    recorder.wait(timeout=18)
-                except subprocess.TimeoutExpired:
-                    recorder.kill()
-                    recorder.wait()
-                subprocess.run([*adb, "pull", remote + ".mp4", str(OUT / "screen.mp4")], timeout=30)
-                gfx["after"] = save_render_dump("after", ["dumpsys", "gfxinfo", PACKAGE, "framestats"])
-                gfx["inActivity"] = save_render_dump("in-activity", [
-                    "run-as", PACKAGE, "cat", "files/eg-visual-framestats.txt"])
-                (OUT / "events-logcat.txt").write_text(run(*adb, "logcat", "-d", "-v", "raw", "-s", "EG_VISUAL:I", "*:S") + "\n")
-                (OUT / "crash-logcat.txt").write_text(run(*adb, "logcat", "-d", "-b", "crash", "-t", "300") + "\n")
-        raw = (OUT / "instrumentation.txt").read_text()
+        finally:
+            gfx["after"] = save_render_dump("after", ["dumpsys", "gfxinfo", PACKAGE, "framestats"])
+            gfx["inActivity"] = save_render_dump("in-activity", [
+                "run-as", PACKAGE, "cat", "files/eg-visual-framestats.txt"])
+            (out / "events-logcat.txt").write_text(run(*adb, "logcat", "-d", "-v", "raw", "-s", "EG_VISUAL:I", "*:S") + "\n")
+            (out / "crash-logcat.txt").write_text(run(*adb, "logcat", "-d", "-b", "crash", "-t", "300") + "\n")
+        raw = (out / "instrumentation.txt").read_text()
         required = ["INSTRUMENTATION_CODE: -1", "OK (1 test)", "INSTRUMENTATION_STATUS_CODE: 0",
-                    "INSTRUMENTATION_STATUS: class=" + CLASS, "INSTRUMENTATION_STATUS: test=" + METHOD]
+                    "INSTRUMENTATION_STATUS: class=" + scenario.test_class, "INSTRUMENTATION_STATUS: test=" + scenario.method]
         if not all(line in raw.splitlines() for line in required):
             raise ValueError("Missing passed instrumentation result for this exact class and method")
-        proof["status"] = "CAPTURED"
+        if args.render_control:
+            recorded = json.loads((RECORDED / "capture.json").read_text())
+            verify_pair(recorded, proof)
+            read_events((RECORDED / "events-logcat.txt").read_text(), scenario)
+            ticks = read_events((out / "events-logcat.txt").read_text(), scenario)
+            csv_file(out / "events.csv", ["event", "deviceElapsedNs"], zip(scenario.events, ticks))
+            proof["pairedCaptureId"] = recorded["captureId"]
+            proof["status"] = "RENDER_CONTROL_MEASURED"
+        else:
+            proof["status"] = "CAPTURED"
     except Exception as exc:
         proof["problem"] = str(exc)
         raise
     finally:
-        (OUT / "capture.json").write_text(json.dumps(proof, indent=2) + "\n")
+        result_file = out / ("render-control.json" if args.render_control else "capture.json")
+        result_file.write_text(json.dumps(proof, indent=2) + "\n")
 
 
 if __name__ == "__main__":
