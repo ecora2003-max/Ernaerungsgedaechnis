@@ -16,6 +16,7 @@ import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -113,55 +114,66 @@ class VisualRuntimeOnDeviceTest {
         val launcherIntent = requireNotNull(target.packageManager.getLaunchIntentForPackage(target.packageName))
         mark("launch_begin")
         ActivityScenario.launch<Activity>(launcherIntent).use { scenario ->
-            visible(text("Bekannte Produkte: 0"))
-            listOf("Start", "Lager", "Scan", "Planung", "Mehr").forEach { visible(text(it)) }
-            selected("Start")
-            mark("home_ready")
-            tap(text("Mehr"), "more_tap")
-            visible(text("Deine Arbeitsbereiche"))
-            selected("Mehr")
-            mark("more_ready")
+            try {
+                visible(text("Bekannte Produkte: 0"))
+                listOf("Start", "Lager", "Scan", "Planung", "Mehr").forEach { visible(text(it)) }
+                selected("Start")
+                mark("home_ready")
+                tap(text("Mehr"), "more_tap")
+                visible(text("Deine Arbeitsbereiche"))
+                selected("Mehr")
+                mark("more_ready")
 
-            mark("scroll_down_begin")
-            scrollUntil("Trainingsjournal", forwards = true)
-            mark("scroll_down_ready")
-            mark("scroll_up_begin")
-            scrollUntil("Katalog", forwards = false)
-            mark("scroll_up_ready")
+                mark("scroll_down_begin")
+                scrollUntil("Trainingsjournal", forwards = true)
+                mark("scroll_down_ready")
+                mark("scroll_up_begin")
+                scrollUntil("Katalog", forwards = false)
+                mark("scroll_up_ready")
 
-            tap(text("Katalog"), "catalog_tap")
-            val input = By.pkg(target.packageName).clazz("android.widget.EditText")
-            visible(input)
-            selected("Lager")
-            mark("catalog_ready")
+                tap(text("Katalog"), "catalog_tap")
+                val input = By.pkg(target.packageName).clazz("android.widget.EditText")
+                visible(input)
+                selected("Lager")
+                mark("catalog_ready")
 
-            tap(input, "focus_tap")
-            visible(By.pkg(target.packageName).clazz("android.widget.EditText").focused(true))
-            checkIme(scenario, true)
-            mark("ime_ready")
-            mark("query_begin")
-            device.executeShellCommand("input text EGVISUAL4711")
-            visible(By.pkg(target.packageName).clazz("android.widget.EditText").textContains("EGVISUAL4711"))
-            mark("query_ready")
+                tap(input, "focus_tap")
+                visible(By.pkg(target.packageName).clazz("android.widget.EditText").focused(true))
+                checkIme(scenario, true)
+                mark("ime_ready")
+                mark("query_begin")
+                device.executeShellCommand("input text EGVISUAL4711")
+                visible(By.pkg(target.packageName).clazz("android.widget.EditText").textContains("EGVISUAL4711"))
+                mark("query_ready")
 
-            mark("ime_back")
-            assertTrue(device.pressBack())
-            checkIme(scenario, false)
-            visible(text("Keine passenden Produkte im lokalen Katalog."))
-            selected("Lager")
-            mark("empty_result_ready")
+                mark("ime_back")
+                device.pressBack()
+                checkIme(scenario, false)
+                visible(text("Keine passenden Produkte im lokalen Katalog."))
+                selected("Lager")
+                mark("empty_result_ready")
 
-            tap(By.pkg(target.packageName).desc("Zurück"), "app_back")
-            // Navigation restores the previous scroll offset. The menu action is
-            // visible there even if the section heading is above the viewport.
-            visible(text("Katalog"))
-            selected("Mehr")
-            mark("more_restored")
-            mark("system_back")
-            assertTrue(device.pressBack())
-            visible(text("Bekannte Produkte: 0"))
-            selected("Start")
-            mark("home_restored")
+                tap(By.pkg(target.packageName).desc("Zurück"), "app_back")
+                // Navigation restores the previous scroll offset. The menu action is
+                // visible there even if the section heading is above the viewport.
+                visible(text("Katalog"))
+                selected("Mehr")
+                mark("more_restored")
+                // UiAutomator can return false after delivering Back. Prove the result on screen.
+                mark("system_back")
+                device.pressBack()
+                visible(text("Bekannte Produkte: 0"))
+                selected("Start")
+                mark("home_restored")
+            } finally {
+                // ActivityScenario.close can dispose the application window and its frame history.
+                try {
+                    val frames = device.executeShellCommand("dumpsys gfxinfo ${target.packageName} framestats")
+                    File(target.filesDir, "eg-visual-framestats.txt").writeText(frames)
+                } catch (error: Exception) {
+                    Log.w("EG_VISUAL_DIAG", "Could not preserve window frame statistics", error)
+                }
+            }
         }
     }
 }
