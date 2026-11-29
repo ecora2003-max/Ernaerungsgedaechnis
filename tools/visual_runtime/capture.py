@@ -64,6 +64,13 @@ def main():
             raise ValueError("Required screenrecord options unavailable on this device")
         shell("settings", "put", "system", "accelerometer_rotation", "0")
         shell("settings", "put", "system", "user_rotation", "0")
+        shell("settings", "put", "system", "font_scale", "1.0")
+        shell("cmd", "uimode", "night", "no")
+        proof["systemFontScale"] = float(shell("settings", "get", "system", "font_scale"))
+        proof["systemNightMode"] = shell("cmd", "uimode", "night")
+        proof["configuration"] = shell("am", "get-config")
+        if proof["systemFontScale"] != 1.0 or not re.search(r"night mode:\s*no\b", proof["systemNightMode"], re.I):
+            raise ValueError("Expected reference font scale 1.0 and system night mode off")
         shell("input", "keyevent", "KEYCODE_WAKEUP")
         shell("wm", "dismiss-keyguard")
         shell("svc", "power", "stayon", "true")
@@ -78,6 +85,24 @@ def main():
         proof["animationScales"] = settings
         if any(value != 1.0 for value in settings.values()):
             raise ValueError("All three animation scales must be 1.0")
+        def save_render_dump(label, command):
+            # With the app not running a before/after dump may legitimately
+            # have no frame rows. Keep original output and state the difference.
+            path = OUT / f"gfxinfo-{label}.txt"
+            try:
+                proc = subprocess.run([*adb, "shell", *command], capture_output=True, text=True, timeout=12)
+                raw = proc.stdout + proc.stderr
+                code = proc.returncode
+            except subprocess.TimeoutExpired:
+                raw, code = "Timeout while collecting optional HWUI frame data\n", None
+            path.write_text(raw)
+            sizes = []
+            for block in re.findall(r"---PROFILEDATA---(.*?)---PROFILEDATA---", raw, re.S):
+                sizes.append(sum(bool(re.match(r"^[0-9]+,", line.strip())) for line in block.splitlines()))
+            return {"file": path.name, "exitCode": code, "frameRows": sum(sizes), "hasFrameRows": any(sizes)}
+
+        gfx = proof["renderStats"] = {}
+        gfx["before"] = save_render_dump("before", ["dumpsys", "gfxinfo", PACKAGE, "framestats"])
         run(*adb, "logcat", "-c")
         remote = "/data/local/tmp/eg-visual-" + ident
         # The command replaces its shell with screenrecord, retaining this PID.
@@ -114,6 +139,9 @@ def main():
                     recorder.kill()
                     recorder.wait()
                 subprocess.run([*adb, "pull", remote + ".mp4", str(OUT / "screen.mp4")], timeout=30)
+                gfx["after"] = save_render_dump("after", ["dumpsys", "gfxinfo", PACKAGE, "framestats"])
+                gfx["inActivity"] = save_render_dump("in-activity", [
+                    "run-as", PACKAGE, "cat", "files/eg-visual-framestats.txt"])
                 (OUT / "events-logcat.txt").write_text(run(*adb, "logcat", "-d", "-v", "raw", "-s", "EG_VISUAL:I", "*:S") + "\n")
                 (OUT / "crash-logcat.txt").write_text(run(*adb, "logcat", "-d", "-b", "crash", "-t", "300") + "\n")
         raw = (OUT / "instrumentation.txt").read_text()
