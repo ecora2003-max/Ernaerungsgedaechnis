@@ -51,6 +51,8 @@ jobs:
           ./gradlew --no-daemon --max-workers=2 --continue -ProbolectricSdkDir="$RUNNER_TEMP/robolectric-sdks" :app:lintDebug :nano-runtime:lintDebug :app:testDebugUnitTest :app:compileDebugAndroidTestKotlin :app:compileDebugAndroidTestJavaWithJavac
       - name: Verify process-proof shell rejection and physical-device refusal
         run: python3 -m unittest discover -s tools -p 'test_android_process_restart.py'
+      - name: Verify device test dependency preparation offline
+        run: python3 tools/test_prepare_android_test_runtime.py
       - name: Verify original Android suite evidence and case selection
         run: python3 -m unittest discover -s tools -p 'test_android_device_suite_evidence.py'
       - name: Verify complete signed-APK provenance and refusal of physical or existing installations

@@ -12,16 +12,39 @@ class BodyRawHistoryTest {
         BodyRawObservation(id, BodyMeasurementInput(BodyMetric.WEIGHT, value, date))
 
     @Test fun everyRequiredWindowUsesInclusiveCalendarDaysRatherThanElapsedHours() {
-        BodyHistoryPeriod.entries.filter { it.days != null }.forEach { period ->
-            val start = day.minusDays(period.days!!.toLong() - 1L)
+        val expectedDays = mapOf(BodyHistoryPeriod.DAYS_7 to 7, BodyHistoryPeriod.DAYS_14 to 14,
+            BodyHistoryPeriod.DAYS_28 to 28, BodyHistoryPeriod.DAYS_30 to 30, BodyHistoryPeriod.DAYS_42 to 42,
+            BodyHistoryPeriod.DAYS_90 to 90, BodyHistoryPeriod.YEAR to 365)
+        assertEquals(BodyHistoryPeriod.entries.toSet() - BodyHistoryPeriod.ALL, expectedDays.keys)
+        expectedDays.forEach { (period, days) ->
+            val start = day.minusDays(days.toLong() - 1L)
             val result = BodyRawHistory.select(listOf(point("before", start.minusDays(1).toString()),
                 point("first", start.toString()), point("last", day.toString()),
                 point("after", day.plusDays(1).toString())), period, day)
             assertEquals(start, result.start); assertEquals(day, result.end)
             assertEquals(listOf("last", "first"), result.series.single().points.map { it.id })
-            assertEquals(period.days!! - 2, result.series.single().daysWithoutKnownValue!!.size)
+            assertEquals(days - 2, result.series.single().daysWithoutKnownValue!!.size)
             assertEquals(2, result.outsideWindowCount)
         }
+    }
+
+    @Test fun rollingYearUsesTheChosenAnniversaryAcrossLeapYears() {
+        val cases = mapOf(
+            "2024-02-28" to ("2023-03-01" to 365), "2024-02-29" to ("2023-03-01" to 366),
+            "2025-02-28" to ("2024-02-29" to 366), "2025-03-01" to ("2024-03-02" to 365))
+        cases.forEach { (date, expected) ->
+            val end = LocalDate.parse(date)
+            val (first, days) = expected
+            val start = LocalDate.parse(first)
+            val readings = listOf(point("before", start.minusDays(1).toString()), point("first", first),
+                point("last", date), point("after", end.plusDays(1).toString()))
+            val window = BodyRawHistory.select(readings, BodyHistoryPeriod.YEAR, end)
+            assertEquals(start, window.start)
+            assertEquals(end, window.end)
+            assertEquals(listOf("last", "first"), window.series.single().points.map { it.id })
+            assertEquals(days - 2, window.series.single().daysWithoutKnownValue!!.size)
+        }
+        assertEquals(LocalDate.parse("2024-02-01"), BodyHistoryPeriod.DAYS_30.startOn(LocalDate.parse("2024-03-01")))
     }
 
     @Test fun originalDatesSurviveOffsetsDstOverlapAndDateOnlyMeasurements() {

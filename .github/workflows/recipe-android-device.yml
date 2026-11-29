@@ -28,6 +28,7 @@ on:
       - 'build.gradle.kts'
       - 'gradle/wrapper/**'
       - 'app/build.gradle.kts'
+      - 'tools/prepare_android_test_runtime.gradle'
       - '.github/workflows/recipe-android-device.yml'
       - 'tools/run_android_device_tests.sh'
       - 'tools/android_device_suite_evidence.py'
@@ -59,6 +60,7 @@ jobs:
             **/*.gradle.kts
             gradle.properties
             gradle/wrapper/gradle-wrapper.properties
+            tools/prepare_android_test_runtime.gradle
       - name: Set up Android SDK
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
@@ -67,10 +69,12 @@ jobs:
         run: |
           test -e /dev/kvm
           sudo chmod 666 /dev/kvm
-      - name: Compile instrumentation APKs before starting the emulator
+      - name: Prepare Android test runtime and APKs before starting the emulator
         # These are the same APKs connectedDebugAndroidTest installs. Keep the
         # heavy compiler off the emulator's boot/launcher CPU time, no upload.
-        run: ./gradlew --no-daemon --max-workers=2 :app:assembleDebug :app:assembleDebugAndroidTest
+        run: >-
+          ./gradlew --no-daemon --max-workers=2 --init-script tools/prepare_android_test_runtime.gradle
+          :app:prepareAndroidTestRuntime :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Execute shopping/recipe UI, Room restart and bundled OCR offline
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
@@ -148,6 +152,7 @@ jobs:
             **/*.gradle.kts
             gradle.properties
             gradle/wrapper/gradle-wrapper.properties
+            tools/prepare_android_test_runtime.gradle
       - name: Set up Android SDK
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
@@ -156,8 +161,10 @@ jobs:
         run: |
           test -e /dev/kvm
           sudo chmod 666 /dev/kvm
-      - name: Compile instrumentation APKs before starting the emulator
-        run: ./gradlew --no-daemon --max-workers=2 :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Prepare Android test runtime and APKs before starting the emulator
+        run: >-
+          ./gradlew --no-daemon --max-workers=2 --init-script tools/prepare_android_test_runtime.gradle
+          :app:prepareAndroidTestRuntime :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Execute actual API 26 core UI and persistent Room flows offline
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:

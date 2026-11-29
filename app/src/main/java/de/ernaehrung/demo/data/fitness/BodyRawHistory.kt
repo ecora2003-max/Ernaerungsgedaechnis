@@ -1,10 +1,17 @@
 package de.ernaehrung.demo.data.fitness
 
 import java.time.LocalDate
+import java.time.Period
+import java.time.temporal.ChronoUnit
 
-internal enum class BodyHistoryPeriod(val days: Int?, val label: String) {
-    DAYS_7(7, "7 Tage"), DAYS_14(14, "14 Tage"), DAYS_28(28, "28 Tage"),
-    DAYS_42(42, "42 Tage"), DAYS_90(90, "90 Tage"), ALL(null, "Alle")
+internal enum class BodyHistoryPeriod(private val span: Period?, val label: String) {
+    DAYS_7(Period.ofDays(7), "7 Tage"), DAYS_14(Period.ofDays(14), "14 Tage"),
+    DAYS_28(Period.ofDays(28), "28 Tage"), DAYS_30(Period.ofDays(30), "30 Tage"),
+    DAYS_42(Period.ofDays(42), "42 Tage"), DAYS_90(Period.ofDays(90), "90 Tage"),
+    YEAR(Period.ofYears(1), "1 Jahr"), ALL(null, "Alle");
+
+    /** The selected day is included; the preceding anniversary is excluded. */
+    fun startOn(referenceDate: LocalDate): LocalDate? = span?.let { referenceDate.minus(it).plusDays(1) }
 }
 
 internal data class BodyRawObservation(val id: String, val input: BodyMeasurementInput)
@@ -23,13 +30,13 @@ internal object BodyRawHistory {
     const val METHOD_VERSION = "ORIGINAL_LOCAL_DATE_V1"
 
     fun select(current: List<BodyRawObservation>, period: BodyHistoryPeriod, referenceDate: LocalDate): BodyRawWindow {
-        val start = period.days?.let { referenceDate.minusDays(it.toLong() - 1L) }
+        val start = period.startOn(referenceDate)
         val selected = current.filter {
             val date = LocalDate.parse(it.input.localDate)
             start == null || (date >= start && date <= referenceDate)
         }.sortedWith(compareByDescending<BodyRawObservation> { it.input.localDate }
             .thenByDescending { it.input.localTime }.thenBy { it.id })
-        val dates = if (start == null) null else List(requireNotNull(period.days)) { start.plusDays(it.toLong()) }
+        val dates = if (start == null) null else List(ChronoUnit.DAYS.between(start, referenceDate).toInt() + 1) { start.plusDays(it.toLong()) }
         // Known measures remain visible even when the selected window is empty.
         // Different custom names/units never become a single measure.
         val measures = current.map { row -> BodyRawMeasure(row.input.metric, row.input.name,
