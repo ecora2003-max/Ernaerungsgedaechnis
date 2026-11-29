@@ -1,6 +1,6 @@
 # Abhängigkeiten und nächste Arbeitspakete
 
-Die Kapitel des [Produktplans](product/Gesamtplanung-2026-10-30.txt) sind Anforderungen unterschiedlicher Art. Die Kapitel 28–33 enthalten unter anderem Infrastruktur, einen historischen Ausgangsstand, Ausschlüsse und offene Entscheidungen. Die Kapitelzuordnung und Prüfpfade stehen in der [Qualitätsmatrix](QUALITY_MATRIX.md). Die fachliche Abnahme der App richtet sich nach den [konkreten Prüfkriterien](ACCEPTANCE.md) und den [späteren Nutzerentscheidungen](CODEX_CONTINUATION_2026-11-16.md).
+Die Kapitel des [Produktplans](product/Gesamtplanung-2026-10-30.txt) sind Anforderungen unterschiedlicher Art. Die Kapitel 28–33 enthalten unter anderem Infrastruktur, einen historischen Ausgangsstand, Ausschlüsse und offene Entscheidungen. Die Kapitelzuordnung und Prüfpfade stehen in der [Qualitätsmatrix](QUALITY_MATRIX.md). Die fachliche Abnahme der App richtet sich nach den [konkreten Prüfkriterien](ACCEPTANCE.md) und den [aktiven Nutzerentscheidungen](../AGENTS.md).
 
 ## Was wovon abhängt
 
@@ -18,7 +18,7 @@ Die Kapitel des [Produktplans](product/Gesamtplanung-2026-10-30.txt) sind Anford
 - **P0-Angebote.** Main-Basis [PR 315](https://github.com/ecora2003-max/Ernaerungsgedaechnis/pull/315) hatte acht positive Profile bei sieben Händlern und die bestätigte Android-Zugriffsgrenze von Netto Weimar. Die [Live-Prüfung](https://github.com/ecora2003-max/Ernaerungsgedaechnis/actions/runs/45933105054) unterscheidet die einzelnen Quellen. Weitere Filialen und allgemeine Marktbestpreise brauchen eigene Belege. Bei bisher gesperrten Endpoints eine substantiell neue Quelle oder geänderte Zugangslage einzeln prüfen.
 - **P1-Rezept-KI.** [PR 316](https://github.com/ecora2003-max/Ernaerungsgedaechnis/pull/316) bündelt die konkrete Vorschau, Fehlerbehandlung und die Grenze für nationale REWE-Angebote. Die regionale REWE-Suche bleibt separat. Die bestehende Arbeit und ihre Android-Prüfungen zuerst integrieren. Externe Händlergrenzen lassen Modellintegration und unabhängige Facharbeit weiterlaufen.
 - **Fitness.** [Auftrag 253](https://github.com/ecora2003-max/Ernaerungsgedaechnis/issues/253) verlangt eigene Nachweise für neue Watch-4-Schritte und Workout über Samsung Health und Health Connect. Parallel lassen sich K03-Methodik, Quellenwechsel, Streuung und Lücken synthetisch und im Android-UI prüfen. K04 hängt zusätzlich von bestätigter Ernährung, Aktivenergie-Semantik und nachvollziehbaren Unsicherheitsgrenzen ab. Der K03-Verlauf allein ergibt keine belastbare Energiebedarfsschätzung.
-- **Spätere Anschlüsse.** Picnic und Knuspr bleiben gemäß [Anbieterauftrag](PICNIC_KNUSPR_INTEGRATION.md) langfristige Ziele; für die aktuelle Priorität gilt die [Fortsetzungsregel](CODEX_CONTINUATION_2026-11-16.md). Persönliche Zugangsdaten, reale Cloudantworten und physische Watch-Quellen werden nur in ihren eigenen Prüfungen benötigt.
+- **Spätere Anschlüsse.** Picnic und Knuspr bleiben gemäß [Anbieterauftrag](PICNIC_KNUSPR_INTEGRATION.md) langfristige Ziele; für die aktuelle Priorität gilt die [aktive Fortsetzungsregel](../AGENTS.md). Persönliche Zugangsdaten, reale Cloudantworten und physische Watch-Quellen werden nur in ihren eigenen Prüfungen benötigt.
 
 ## Neu zuordnen
 

@@ -14,7 +14,7 @@ Bei einem integrierten Meilenstein hier nur Nutzerwirkung, geprüften Head mit N
 
 ## Koordinierte Fortsetzung (29.11.2026)
 
-Die fünf spezialisierte Ultra-Arbeitsstränge liefen innerhalb einer integrierenden Sitzung. [Qualitätsmatrix](QUALITY_MATRIX.md), [Arbeitsgraph](DEVELOPMENT_WORK_GRAPH.md) und [Gedächtnis](PROJECT_MEMORY.md) sind auf dem gemeinsamen Integrationsstand vorhanden.
+Die fünf spezialisierten Ultra-Arbeitsstränge liefen innerhalb einer integrierenden Sitzung. [Qualitätsmatrix](QUALITY_MATRIX.md), [Arbeitsgraph](DEVELOPMENT_WORK_GRAPH.md) und [Gedächtnis](PROJECT_MEMORY.md) sind auf dem gemeinsamen Integrationsstand vorhanden.
 
 - #316: Host-CI am Head `5ca1653816b27f48d60a563c89a57123ef6eda6f` belegt 985 JVM-Fälle, 19 Migrationen und beide Lints; echte API35- und Händlerprüfung bestanden. API26 scheiterte zunächst vor Testausführung an Maven HTTP 429; gezielte Wiederholung [Geräte-CI](https://github.com/ecora2003-max/Ernaerungsgedaechnis/actions/runs/45937545274).
 - #317: separate Kontrolle der Gültigkeitsfrist direkt vor Cloud-Anfrage und nach Modellmetadatenprüfung; zwei synthetische Regressionen hinzugefügt. Reale Modellantworten separat offen.
