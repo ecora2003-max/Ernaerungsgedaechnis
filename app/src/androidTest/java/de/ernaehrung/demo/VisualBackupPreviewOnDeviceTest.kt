@@ -49,8 +49,7 @@ class VisualBackupPreviewOnDeviceTest {
     private fun appText(label: String) = By.pkg(target.packageName).text(label)
 
     private fun visible(selector: BySelector, timeout: Long = 10_000L): UiObject2 =
-        requireNotNull(device.wait(Until.findObject(selector), timeout)) { "Missing $selector" }
-            .also { check(!it.visibleBounds.isEmpty) { "Outside viewport: $selector" } }
+        device.awaitVisualNode(selector, timeout)
 
     private fun scrollTo(label: String): UiObject2 {
         val selector = appText(label)
@@ -202,7 +201,7 @@ class VisualBackupPreviewOnDeviceTest {
                     mark("backup_preview_ready")
 
                     tap(visible(By.pkg(target.packageName).desc("Zurück")), "backup_back")
-                    visible(appText("Daten & Sicherungen"))
+                    device.awaitVisualMenuAction(appText("Daten & Sicherungen"), 10_000L)
                     // This sibling action belongs only to the More menu, never the backup preview.
                     scrollTo("Chronik")
                     assertTrue(device.wait(Until.gone(appText("Bestätigte Sicherung übernehmen")), 10_000L))
