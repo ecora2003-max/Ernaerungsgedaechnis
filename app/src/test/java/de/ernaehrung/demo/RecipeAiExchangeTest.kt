@@ -63,6 +63,7 @@ class RecipeAiExchangeTest {
             context = context(flags, stock)))
         val data = requestData(prepared)
         val disclosed = data["stock"] as Map<*, *>
+        assertTrue((disclosed["coverage"] as String).contains("2026-11-06 (Europe/Berlin)"))
         val lines = disclosed["selectedProductLines"] as List<*>
         assertEquals(2, lines.size)
         assertNull((lines[0] as Map<*, *>)["amountMilli"])
@@ -126,17 +127,41 @@ class RecipeAiExchangeTest {
         reject { RecipeDraftManualReview.prepare(checked, emptyList(), emptyMap(), emptySet(), true, now.toInstant().toEpochMilli()) }
     }
 
-    @Test fun outgoingRecipeRequestAndContextUseTheSameTimeBoundaryAsAnImportedDraft() {
+    @Test fun stockAndShoppingContextExpireAtBerlinMidnightForPreparationSendAndReply() {
+        // Berlin reaches 7 November while the sender's UTC calendar still shows 6 November.
+        val midnight = OffsetDateTime.parse("2026-11-06T23:00:00Z")
+        val justBefore = midnight.minusNanos(1)
+        for (flags in listOf(Gate.Flags(true, false, false), Gate.Flags(false, true, false),
+                Gate.Flags(true, true, false))) {
+            val value = input(flags).copy(context = context(flags))
+            val prepared = RecipeAiExchange.prepare(value, "ai-synthetic-midnight", justBefore)
+            val reply = response(prepared)
+            RecipeAiExchange.requireSendable(prepared, prepared.inputBinding, justBefore)
+            RecipeAiExchange.inspectResponse(prepared, prepared.inputBinding, reply, justBefore)
+            reject { RecipeAiExchange.prepare(value, "ai-synthetic-midnight", midnight) }
+            reject { RecipeAiExchange.requireSendable(prepared, prepared.inputBinding, midnight) }
+            reject { RecipeAiExchange.inspectResponse(prepared, prepared.inputBinding, reply, midnight) }
+        }
+        val withoutContext = RecipeAiExchange.prepare(input(), "ai-without-context", justBefore)
+        RecipeAiExchange.requireSendable(withoutContext, withoutContext.inputBinding, midnight)
+        RecipeAiExchange.inspectResponse(withoutContext, withoutContext.inputBinding, response(withoutContext), midnight)
+    }
+
+    @Test fun a25HourBerlinDayRetainsTheIndependent24HourSnapshotLimit() {
         val flags = Gate.Flags(true, false, false)
-        val value = input(flags).copy(context = context(flags))
-        val issued = now.plusHours(1)
+        val captured = OffsetDateTime.parse("2026-10-24T22:00:00Z")
+        val stock = snapshot(Context.Source.STOCK).copy(capturedAt = captured.toInstant())
+        val local = Gate.typedContext(flags, stock.capturedAt, Gate.Evidence(stock, true), null, null)
+        val value = input(flags).copy(context = local)
+        val issued = captured.plusHours(1)
         val prepared = RecipeAiExchange.prepare(value, "ai-synthetic-timing", issued)
-        val lastValidContext = now.plusDays(1)
+        val lastValidContext = captured.plusHours(24)
         RecipeAiExchange.requireSendable(prepared, prepared.inputBinding, lastValidContext)
         RecipeAiExchange.inspectResponse(prepared, prepared.inputBinding, response(prepared), lastValidContext)
         reject { RecipeAiExchange.requireSendable(prepared, prepared.inputBinding, lastValidContext.plusNanos(1)) }
         reject { RecipeAiExchange.requireSendable(prepared, "different-request", issued) }
-        reject { RecipeAiExchange.prepare(value, "ai-synthetic-stale-context", now.plusDays(2)) }
+        reject { RecipeAiExchange.inspectResponse(prepared, prepared.inputBinding, response(prepared), lastValidContext.plusNanos(1)) }
+        reject { RecipeAiExchange.prepare(value, "ai-synthetic-stale-context", captured.plusDays(2)) }
     }
 
     @Test fun preferenceBindingPreservesNullVersusZeroAndInvalidatesChangedWishPortionsAndSelection() {

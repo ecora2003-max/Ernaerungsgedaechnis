@@ -57,6 +57,8 @@ jobs:
         run: python3 -m unittest discover -s tools -p 'test_android_device_suite_evidence.py'
       - name: Verify complete signed-APK provenance and refusal of physical or existing installations
         run: python3 -m unittest discover -s tools -p 'test_signed_apk_smoke.py'
+      - name: Rehearse synthetic Sheets catalogue migration on exported Room schema
+        run: python3 -m unittest discover -s tools/sheets_rehearsal
       - name: Verify fresh JUnit XML and migration regression counts
         run: python3 tools/check_junit_xml.py app/build/test-results/testDebugUnitTest
 

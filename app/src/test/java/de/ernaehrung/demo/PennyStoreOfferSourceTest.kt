@@ -17,6 +17,53 @@ class PennyStoreOfferSourceTest {
     private val at = Instant.parse("2026-11-17T12:00:00Z")
     private val scope = LiveOfferScope(LiveRetailer.PENNY, PennyPublicSourceFixtures.STORE, null, null, day)
     private fun reply(text: String) = OfferHttpReply(200, mapOf("content-type" to "application/json;charset=UTF-8"), text)
+
+    @Test fun conditionalAmountsStayVisibleWithoutBecomingSinglePackComparisonPrices(): Unit = runBlocking {
+        val tiles = """{"offerTiles":[
+            {"uuid":"from","title":"Varianten","price":"1.59","priceFrom":true},
+            {"uuid":"multiple","title":"Mehrkauf","price":"2.00","multiBuy":true},
+            {"uuid":"both","title":"Beide Bedingungen","price":"0.00","priceFrom":true,"multiBuy":true},
+            {"uuid":"missing","title":"Betrag fehlt","price":null,"priceFrom":true},
+            {"uuid":"regular","title":"Einzelgebinde","price":"1.59","priceFrom":false,"multiBuy":false},
+            {"uuid":"free","title":"Kostenlos","price":"0.00"}
+        ]}"""
+        val runtime = PennyPublicSourceFixtures.configuration(day).runtime(OfferHttp { request ->
+            reply(if (request.uri.path.endsWith("/market")) PennyPublicSourceFixtures.markets() else tiles)
+        }, MemoryOfferRefreshJournal()) { at }
+        val result = runtime.refresh(scope)
+        assertEquals(LiveRefreshStatus.LOADED, result.status)
+        val rows = requireNotNull(result.batch).offers.associateBy { it.sourceProductId }
+        assertEquals(6, rows.size)
+        for (id in listOf("from", "multiple", "both", "missing")) {
+            val row = rows.getValue(id)
+            assertNull(id, row.merchandiseCents)
+            assertFalse(id, row.isComparisonCandidate(scope))
+        }
+        val from = requireNotNull(rows.getValue("from").conditions)
+        assertTrue(from.contains("Ab-Preis") && from.contains("1,59 €"))
+        val multiple = requireNotNull(rows.getValue("multiple").conditions)
+        assertTrue(multiple.contains("Mehrkauf") && multiple.contains("2,00 €"))
+        val both = requireNotNull(rows.getValue("both").conditions)
+        assertTrue(both.contains("Ab-Preis") && both.contains("Mehrkauf") && both.contains("0,00 €"))
+        assertFalse(requireNotNull(rows.getValue("missing").conditions).contains("€"))
+        assertEquals(159L, rows.getValue("regular").merchandiseCents)
+        assertEquals(0L, rows.getValue("free").merchandiseCents)
+        assertTrue(rows.getValue("free").isComparisonCandidate(scope))
+    }
+
+    @Test fun malformedPriceConditionCannotSilentlyBecomeAnUnconditionalPrice() {
+        val proof = LiveStoreScopeEvidence(PennyPublicSourceFixtures.STORE, "Testmarkt", "Testadresse",
+            "test-region", day, "https://www.penny.de/.rest/market", at)
+        for (flag in listOf("priceFrom", "multiBuy")) {
+            for (value in listOf("null", "\"true\"", "0")) {
+                val raw = """{"offerTiles":[{"uuid":"sku","title":"Angebot","price":"1.23","$flag":$value}]}"""
+                val row = PennyStoreOfferSource.decodeOffers(raw, "test", at, "https://www.penny.de/", proof).single()
+                assertNull("$flag=$value", row.merchandiseCents)
+                assertFalse(row.isComparisonCandidate(scope))
+                assertTrue(requireNotNull(row.conditions).contains("1,23 €"))
+            }
+        }
+    }
     @Test fun actualMarketRegionPrecedesOneWeekQueryAndPreservesUnknownValidityMoneyAndSourceDetails(): Unit = runBlocking {
         val requests = mutableListOf<OfferHttpRequest>(); var clock = at
         val directory = PennyPublicSourceFixtures.configuration(day)

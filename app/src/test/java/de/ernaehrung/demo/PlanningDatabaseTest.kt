@@ -90,12 +90,25 @@ class PlanningDatabaseTest {
         assertEquals(600_000L, line.excluded.sumOf { it.amount })
     }
     @Test fun explicitlyReleasedStockWithoutShelfLifeCanCoverTodayButNotBePromisedForTomorrow() = runBlocking {
-        val v = product(); stock(v, "b", 300_000, null)
-        store.savePlan("p", input(direct("a", v, 100_000), direct("b", v, 100_000, "2026-10-31")))
-        val lines = report().entries.map { it.demands.single() }
-        assertEquals(100_000L, lines.first().covered)
-        assertEquals(0L, lines.last().covered)
-        assertEquals(StockExclusionReason.FUTURE_SHELF_LIFE_UNKNOWN, lines.last().excluded.single().reason)
+        val tomorrow = "2026-10-31"
+        val v = product()
+        val batch = stock(v, "b", 300_000, null)
+        store.savePlan("p", input(direct("a", v, 100_000), direct("b", v, 100_000, tomorrow)))
+        val all = report()
+        assertEquals(100_000L, all.entries.first().demands.single().covered)
+        val later = report(tomorrow, tomorrow)
+        val demand = later.entries.single().demands.single()
+        assertEquals(all.entries.last().demands.single(), demand)
+        assertEquals(0L, demand.covered)
+        assertEquals(listOf(ExcludedStock(batch, 200_000, StockExclusionReason.FUTURE_SHELF_LIFE_UNKNOWN)), demand.excluded)
+        assertEquals(100_000L, later.shopping.single().knownMissing)
+        assertEquals(300_000L, dao.balance(batch))
+
+        store.savePlan("use-rest", input(direct("c", v, 200_000)))
+        val fullyAllocated = report(tomorrow, tomorrow)
+        assertTrue(fullyAllocated.entries.single().demands.single().excluded.isEmpty())
+        assertEquals(later.shopping, fullyAllocated.shopping)
+        assertEquals(300_000L, dao.balance(batch))
     }
     @Test fun cookingNeedsIngredientsOnceAndLinkedPortionsCompeteWithoutInventingPhysicalStock() = runBlocking {
         val v = product(); stock(v, "b", 200_000)

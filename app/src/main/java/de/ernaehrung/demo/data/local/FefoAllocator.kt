@@ -25,8 +25,8 @@ internal class FefoAllocator(
     fun allocate(versionIds: Set<String>, required: Long?, date: String): Pair<List<PlannedAllocation>, List<ExcludedStock>> {
         val candidates = stocks.filter { it.batch.versionId in versionIds }.sortedWith(compareBy(
             { listOfNotNull(it.batch.useBy, it.batch.bestBefore).minOrNull() ?: "9999-12-31" }, { it.batch.id }))
-        val excluded = candidates.mapNotNull { row -> exclusion(row, date)?.let {
-            ExcludedStock(row.batch.id, row.stockAmount, it).takeIf { it.amount > 0 }
+        val excluded = candidates.mapNotNull { row -> exclusion(row, date)?.let { reason ->
+            ExcludedStock(row.batch.id, remaining.getValue(row.batch.id), reason).takeIf { it.amount > 0 }
         } }
         var needed = required ?: 0L
         val allocations = mutableListOf<PlannedAllocation>()
