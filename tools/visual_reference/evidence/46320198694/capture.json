@@ -1,0 +1,50 @@
+{
+  "format": "eg-animated-ui-capture-v1",
+  "captureId": "c3fe671efb2c4bd8ae8ded1df16950c5",
+  "commit": "b7b85b3c3efd50f6afdb9027d95897082809e970",
+  "runId": "46320198694",
+  "runAttempt": "1",
+  "scenario": "catalog",
+  "testClass": "de.ernaehrung.demo.VisualRuntimeOnDeviceTest",
+  "testMethod": "catalogSearchThroughMoreAndBack",
+  "status": "CAPTURED",
+  "serial": "emulator-5554",
+  "api": 35,
+  "fingerprint": "google/sdk_gphone64_x86_64/emu64xa:15/AE3A.240806.043/12960925:userdebug/dev-keys",
+  "displaySize": "Physical size: 1080x2400",
+  "density": "Physical density: 420",
+  "apkSha256": {
+    "de.ernaehrung.demo": "09b6a9f77f53abc2cc813f4fc163e4fbb77af0c6fa4c7e8f44e1d35eb32d5a46",
+    "de.ernaehrung.demo.test": "407c3dc2deb4fdabeb875a29e05080789cf5ab56bf7ce854c00abc1a1174db7d"
+  },
+  "systemFontScale": 1.0,
+  "systemNightMode": "Night mode: no",
+  "configuration": "config: mcc310-mnc260-en-rUS-ldltr-sw411dp-w411dp-h914dp-normal-long-notround-nowidecg-lowdr-port-notnight-420dpi-finger-keysexposed-qwerty-navhidden-nonav-2400x1080-v35\nabi: x86_64,arm64-v8a",
+  "fontScale": 1.0,
+  "uiMode": "Night mode: no",
+  "animationScales": {
+    "window_animation_scale": 1.0,
+    "transition_animation_scale": 1.0,
+    "animator_duration_scale": 1.0
+  },
+  "renderStats": {
+    "before": {
+      "file": "gfxinfo-before.txt",
+      "exitCode": 0,
+      "frameRows": 0,
+      "hasFrameRows": false
+    },
+    "after": {
+      "file": "gfxinfo-after.txt",
+      "exitCode": 0,
+      "frameRows": 0,
+      "hasFrameRows": false
+    },
+    "inActivity": {
+      "file": "gfxinfo-in-activity.txt",
+      "exitCode": 0,
+      "frameRows": 120,
+      "hasFrameRows": true
+    }
+  }
+}
