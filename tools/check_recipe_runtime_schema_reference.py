@@ -23,6 +23,7 @@ def main(schema_path, cases_path):
     validator = Draft202012Validator(schema, format_checker=checker)
     counts = {True: 0, False: 0}
     valid_message_types = set()
+    invalid_recipe_count = 0
     for line in Path(cases_path).read_text(encoding="utf-8").splitlines():
         case = json.loads(line)
         expected = case["valid"]
@@ -37,6 +38,8 @@ def main(schema_path, cases_path):
             raise ValueError(f"{case['name']}: schema verdict was {schema_valid}")
         if schema_valid:
             valid_message_types.add(message["messageType"])
+        elif isinstance(message, dict) and message.get("messageType") == "recipe.draft":
+            invalid_recipe_count += 1
         accepted = schema_valid and message["messageType"] == "recipe.draft"
         if accepted != expected:
             raise ValueError(f"{case['name']}: recipe-import verdict was {accepted}")
@@ -44,6 +47,8 @@ def main(schema_path, cases_path):
     missing_types = set(schema["properties"]["messageType"]["enum"]) - valid_message_types
     if missing_types:
         raise ValueError(f"Missing schema-valid vectors for {', '.join(sorted(missing_types))}")
+    if invalid_recipe_count == 0:
+        raise ValueError("Missing schema-invalid recipe.draft vector")
     print(f"RECIPE_RUNTIME_SCHEMA_PARITY_PASS: {sum(counts.values())} vectors "
           f"({counts[True]} recipe imports accepted / {counts[False]} rejected)")
 
