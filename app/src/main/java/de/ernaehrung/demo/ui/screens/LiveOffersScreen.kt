@@ -240,6 +240,7 @@ internal fun LiveOffersScreen(providedModel: LiveOffersViewModel? = null, onOpen
                 Field("Geladene Angebote filtern · bleibt lokal", filter, { filter = it }, modifier = Modifier.testTag("live_offer_filter"))
                 val rows = batch.offers.filter { it.title.contains(filter, ignoreCase = true) }
                 var page by remember(batch, filter) { mutableIntStateOf(0) }
+                var recipeOfferId by remember(batch, result.authorization, filter, page) { mutableStateOf<String?>(null) }
                 val pageCount = (rows.size + 24) / 25
                 Text("${rows.size} geladene Treffer · Seite ${if (rows.isEmpty()) 0 else page + 1}/$pageCount", Modifier.testTag("live_offer_page"))
                 if (pageCount > 1) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -311,6 +312,25 @@ internal fun LiveOffersScreen(providedModel: LiveOffersViewModel? = null, onOpen
                             modifier = Modifier.testTag("live_review_$rowTag")) { Text("Mit eigenem Produkt abgleichen") }
                         if (articleToReview == (offer.id to false)) OfferArticleReviewPanel(model, offer, batch.scope,
                             state.articleCatalog, !state.busy, onOpenCatalog) { articleToReview = null }
+                        if (result.status == LiveRefreshStatus.LOADED && !result.fromCache && offer.id in state.reviewedOffers) {
+                            val expanded = recipeOfferId == offer.id
+                            OutlinedButton({ recipeOfferId = if (expanded) null else offer.id }, enabled = !state.busy,
+                                modifier = Modifier.testTag("live_recipe_$rowTag")) {
+                                Text(if (expanded) "Rezeptnamen ausblenden" else "Eigene Rezepte mit diesem Artikel")
+                            }
+                            if (expanded && !state.busy) {
+                                val lookup = remember(model, offer, batch.scope) { model.recipeNamesForOffer(offer, batch.scope) }
+                                val matches = lookup.collectAsStateWithLifecycle(initialValue = null).value
+                                when {
+                                    matches == null -> Text("Rezeptzuordnung derzeit nicht bestätigt.")
+                                    matches.isEmpty() -> Text("Kein aktuelles eigenes Rezept enthält diese Produktfassung.")
+                                    else -> Column {
+                                        Text("Eigene Rezepte mit genau dieser Produktfassung")
+                                        matches.forEach { Text(it) }
+                                    }
+                                }
+                            }
+                        }
                         if (shopping != null) OutlinedButton({ model.previewShoppingNeed(offer.id, shopping) },
                             enabled = !state.busy && offer.id in state.reviewedOffers,
                             modifier = Modifier.testTag("live_need_$rowTag")) { Text("Livepreis auf bekannten Einkaufsbedarf anwenden") }
