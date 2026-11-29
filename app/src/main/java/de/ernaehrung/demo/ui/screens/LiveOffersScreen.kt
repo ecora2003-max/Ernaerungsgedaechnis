@@ -171,9 +171,9 @@ internal fun LiveOffersScreen(providedModel: LiveOffersViewModel? = null, onOpen
         Text("Eine eingegebene Kennung allein ist kein Filial- oder Liefergebietsbeleg. Kettenweite und nationale Ersatzangebote gelten nicht automatisch für diese Filiale.")
         Field("Einkaufstag JJJJ-MM-TT", purchaseOn, { purchaseOn = it }, modifier = Modifier.testTag("live_purchase_day"))
         if (searching) {
-            Field("Produktname für REWE", searchTerm, { if (it.length <= 200) searchTerm = it },
+            Field("Produktname für ${retailer.title}", searchTerm, { if (it.length <= 200) searchTerm = it },
                 modifier = Modifier.testTag("live_search_term"))
-            Text("Der eingegebene Suchbegriff wird erst mit deiner Abfrage an REWE gesendet. Die Ergebnisse zeigen beobachtete Preise dieses Markts für heute.")
+            Text("Der eingegebene Suchbegriff wird erst mit deiner Abfrage an ${retailer.title} gesendet. Die Ergebnisse zeigen beobachtete Preise dieses Markts für heute.")
         }
         Button({
             runCatching { LiveOfferScope(retailer, store.takeIf { retailer != LiveRetailer.KNUSPR && it.isNotBlank() },
@@ -186,7 +186,7 @@ internal fun LiveOffersScreen(providedModel: LiveOffersViewModel? = null, onOpen
         }, enabled = state.selectionLoaded && !state.busy && (profiles.isEmpty() || selectedProfile.isNotBlank()) &&
             (!searching || searchTerm.isNotBlank() && purchaseOn == AppCalendar.today().toString()),
             modifier = Modifier.testTag("live_offers_refresh")) {
-            Text(if (searching) "Suchbegriff an REWE senden" else "Auswahl anwenden und aktualisieren")
+            Text(if (searching) "Suchbegriff an ${retailer.title} senden" else "Auswahl anwenden und aktualisieren")
         }
         if (searching && purchaseOn != AppCalendar.today().toString()) Text("Wähle das heutige Datum, um Produktpreise abzufragen.")
         selectionError?.let { Hint(it) }
@@ -256,26 +256,30 @@ internal fun LiveOffersScreen(providedModel: LiveOffersViewModel? = null, onOpen
                     model, state, batch, shopping, onOpenCatalog,
                     articleToReview?.first?.takeIf { articleToReview?.second == true },
                     onReview = { id -> articleToReview = id?.let { it to true } })
-                if (batch.offers.size > 1) {
-                    IdPicker("Referenzangebot dieser Liste", batch.offers.map { it.id to it.title }, target) { target = it }
-                    IdPicker("Alternativangebot dieser Liste", batch.offers.map { it.id to it.title }, alternative) { alternative = it }
+                val comparable = batch.offers.filter { it.isComparisonCandidate(batch.scope) }
+                if (comparable.size > 1) {
+                    IdPicker("Referenzangebot dieser Liste", comparable.map { it.id to it.title }, target) { target = it }
+                    IdPicker("Alternativangebot dieser Liste", comparable.map { it.id to it.title }, alternative) { alternative = it }
                     OutlinedButton({ model.compare(target, alternative) }, enabled = target.isNotBlank() && alternative.isNotBlank() && !state.busy) { Text("Waren-Grundpreise geprüft vergleichen") }
                 }
                 if (rows.isEmpty()) Text("Keine passenden geladenen Angebote. Keine Aussage über das gesamte Sortiment.")
+                if (batch.offers.any { it.priceDetails?.appCents != null && it.merchandiseCents == null })
+                    Text("Reine Apppreise bleiben von Einkaufsbedarf und Warenpreisvergleich getrennt.", Modifier.testTag("live_app_price_only"))
                 rows.drop(page * 25).take(25).forEach { offer -> Panel {
+                    val rowTag = offer.sourceProductId ?: offer.id
                     Section(offer.title, when (offer.kind) { LiveOfferKind.PROMOTION -> "Aktionsangabe"; LiveOfferKind.REGULAR -> "Normalpreisangabe"; else -> "Preisart ungeklärt" })
                     fun cents(value: Long?) = value?.let { BigDecimal.valueOf(it, 2).toPlainString().replace('.', ',') + " €" } ?: "unbekannt"
                     Text("Warenpreis: ${cents(offer.merchandiseCents)} · Pfand: ${cents(offer.depositCents)} · zusammen: ${cents(offer.checkoutCents)}")
                     offer.priceDetails?.let { detail ->
                         detail.brand?.let { Text("Markenangabe der Quelle: $it") }
                         Text("Normalpreisangabe der Quelle: ${cents(detail.regularCents)}",
-                            Modifier.testTag("live_regular_${offer.sourceProductId}"))
-                        detail.previousDisplay?.let { Text("Frühere Preisangabe als Originaltext: $it · Betrag und Gültigkeit nicht unabhängig bestätigt",
-                            Modifier.testTag("live_previous_${offer.sourceProductId}")) }
+                            Modifier.testTag("live_regular_$rowTag"))
+                        detail.previousDisplay?.let { Text("Vergleichsangabe der Quelle: $it",
+                            Modifier.testTag("live_previous_$rowTag")) }
                         detail.appCents?.let { Text("Bedingter Apppreis der Quelle: ${cents(it)} · getrennt vom allgemeinen Warenpreis",
-                            Modifier.testTag("live_app_price_${offer.sourceProductId}")) }
+                            Modifier.testTag("live_app_price_$rowTag")) }
                         detail.unitPriceDisplay?.let { Text("Veröffentlichte Grundpreisangabe: $it · Packungsmenge und Mengenbasis ungeprüft",
-                            Modifier.testTag("live_unit_text_${offer.sourceProductId}")) }
+                            Modifier.testTag("live_unit_text_$rowTag")) }
                         detail.wishlistUntilLocal?.let { Text("Zusätzliche lokale Zeitangabe der Quelle: $it · Bedeutung als Angebotsende ungeprüft") }
                     }
                     Text("Menge: ${offer.quantityMilli?.let(Amounts::format) ?: "unbekannt"} ${offer.unit?.label.orEmpty()} · Basis ${offer.quantityBasis?.name ?: "unbekannt"}")
@@ -291,28 +295,30 @@ internal fun LiveOffersScreen(providedModel: LiveOffersViewModel? = null, onOpen
                     }} · ${offer.storeId ?: offer.deliveryAreaId ?: offer.regionId ?: "keine genaue Zuordnung"}")
                     if (!offer.conditionsConfirmed) Text("Diese Quellangabe allein bestätigt keine Preisbedingungen. Ein Vergleich benötigt zusätzlich einen unabhängigen Nachweis.")
                     offer.conditions?.let { Text(it) }
-                    Text("Quellenartikel ${offer.sourceProductId} · ${offer.sourceUrl}")
+                    Text(offer.sourceProductId?.let { "Quellenartikel $it · ${offer.sourceUrl}" } ?: "Quelle ${offer.sourceUrl}")
                     offer.productPageUrl?.let { page ->
                         OutlinedButton({
                             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(page))) }
                                 .onFailure { selectionError = "Originalangebot konnte nicht geöffnet werden." }
-                        }, modifier = Modifier.testTag("live_product_page_${offer.sourceProductId}")) { Text("Originalangebot öffnen") }
+                        }, modifier = Modifier.testTag("live_product_page_$rowTag")) { Text("Originalangebot öffnen") }
                     }
-                    Text(if (offer.id in state.reviewedOffers) "Artikel und Gebinde für diese Sitzung gerätegebunden bestätigt. Bei jeder Aktion erneut geprüft."
-                        else "Produktfassung und Gebinde noch nicht unabhängig bestätigt.", Modifier.testTag("live_article_status_${offer.sourceProductId}"))
-                    val scopeConfirmed = offer.matchesLocation(batch.scope)
-                    if (!scopeConfirmed) Text("Für den Filialpreisvergleich fehlt eine bestätigte Zuordnung dieser Angabe zu einer Filiale oder Region.")
-                    OutlinedButton({ articleToReview = offer.id to false }, enabled = !state.busy && scopeConfirmed,
-                        modifier = Modifier.testTag("live_review_${offer.sourceProductId}")) { Text("Mit eigenem Produkt abgleichen") }
-                    if (articleToReview == (offer.id to false)) OfferArticleReviewPanel(model, offer, batch.scope,
-                        state.articleCatalog, !state.busy, onOpenCatalog) { articleToReview = null }
-                    if (shopping != null) OutlinedButton({ model.previewShoppingNeed(offer.id, shopping) },
-                        enabled = !state.busy && offer.id in state.reviewedOffers,
-                        modifier = Modifier.testTag("live_need_${offer.sourceProductId}")) { Text("Livepreis auf bekannten Einkaufsbedarf anwenden") }
-                    OutlinedButton({ model.rememberReference(offer.id) }, enabled = !state.busy,
-                        modifier = Modifier.testTag("live_remember_${offer.id}")) { Text("Als Vergleichsreferenz wählen") }
-                    if (state.reference != null) OutlinedButton({ model.compareWithReference(offer.id) }, enabled = !state.busy,
-                        modifier = Modifier.testTag("live_reference_compare_${offer.id}")) { Text("Mit Sitzungsreferenz vergleichen") }
+                    if (offer.merchandiseCents != null) {
+                        Text(if (offer.id in state.reviewedOffers) "Artikel und Gebinde für diese Sitzung gerätegebunden bestätigt. Bei jeder Aktion erneut geprüft."
+                            else "Produktfassung und Gebinde noch nicht unabhängig bestätigt.", Modifier.testTag("live_article_status_$rowTag"))
+                        val scopeConfirmed = offer.matchesLocation(batch.scope)
+                        if (!scopeConfirmed) Text("Für den Filialpreisvergleich fehlt eine bestätigte Zuordnung dieser Angabe zu einer Filiale oder Region.")
+                        OutlinedButton({ articleToReview = offer.id to false }, enabled = !state.busy && scopeConfirmed,
+                            modifier = Modifier.testTag("live_review_$rowTag")) { Text("Mit eigenem Produkt abgleichen") }
+                        if (articleToReview == (offer.id to false)) OfferArticleReviewPanel(model, offer, batch.scope,
+                            state.articleCatalog, !state.busy, onOpenCatalog) { articleToReview = null }
+                        if (shopping != null) OutlinedButton({ model.previewShoppingNeed(offer.id, shopping) },
+                            enabled = !state.busy && offer.id in state.reviewedOffers,
+                            modifier = Modifier.testTag("live_need_$rowTag")) { Text("Livepreis auf bekannten Einkaufsbedarf anwenden") }
+                        OutlinedButton({ model.rememberReference(offer.id) }, enabled = !state.busy,
+                            modifier = Modifier.testTag("live_remember_${offer.id}")) { Text("Als Vergleichsreferenz wählen") }
+                        if (state.reference != null) OutlinedButton({ model.compareWithReference(offer.id) }, enabled = !state.busy,
+                            modifier = Modifier.testTag("live_reference_compare_${offer.id}")) { Text("Mit Sitzungsreferenz vergleichen") }
+                    }
                 } }
             }
         }

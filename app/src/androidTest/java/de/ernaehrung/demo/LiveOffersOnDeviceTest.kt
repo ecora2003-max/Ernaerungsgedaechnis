@@ -71,6 +71,10 @@ class LiveOffersOnDeviceTest {
         val health = db.healthDao().history("com.sec.android.app.shealth"); val bodies = db.bodyDao().versions()
         val secondSource = "synthetic-rewe-${UUID.randomUUID()}"
         val secondProfile = ReviewedOfferSourceFixtures.row(LiveRetailer.REWE, day, "9999002", secondSource).toMutableMap()
+        secondProfile["interactiveSearch"] = true
+        secondProfile["endpoint"] = "https://www.rewe.de/api/stationary-product-search/products"
+        val comparisonTerm = "Testware & Käse"
+        val requestedComparison = AtomicReference<URI>()
         val secondApproval = requireNotNull(OfferJson.objectValue(secondProfile["approval"]))
         secondProfile["approval"] = secondApproval + ("cachePermitted" to false)
         val config = PennyPublicSourceFixtures.configuration(day, id, secondProfile)
@@ -79,7 +83,10 @@ class LiveOffersOnDeviceTest {
         val http = OfferHttp { request -> calls.incrementAndGet(); OfferHttpReply(200, mapOf("content-type" to "application/json"),
             when (request.uri.host) {
                 "www.penny.de" -> if (request.uri.path == "/.rest/market") PennyPublicSourceFixtures.markets() else PennyPublicSourceFixtures.offers()
-                "www.rewe.de" -> """{"products":[{"id":101,"title":"Synthetic second market offer","pricing":{"current":129,"regular":189,"refund":25}}]}"""
+                "www.rewe.de" -> {
+                    requestedComparison.set(request.uri)
+                    """{"term":"$comparisonTerm","products":[{"id":101,"title":"Synthetic second market offer","pricing":{"current":129,"regular":189,"refund":25}}]}"""
+                }
                 else -> error("Unexpected synthetic retailer request")
             }) }
         var models = ViewModelStore(); lateinit var model: LiveOffersViewModel
@@ -133,7 +140,13 @@ class LiveOffersOnDeviceTest {
             check("Waren-Grundpreise geprüft vergleichen"); ready()
             compose.onNodeWithTag("live_comparison_result").assertTextEquals("Alternative hat einen geringeren Waren-Grundpreis.")
             tap("Zweiter Händler und Markt"); tap("choose_$secondSource")
+            compose.onNodeWithTag("live_load_comparison").assertIsNotEnabled()
+            assertNull(requestedComparison.get())
+            compose.onNodeWithTag("live_comparison_search_term").performScrollTo().performTextInput(comparisonTerm)
+            assertNull(requestedComparison.get())
             tap("live_load_comparison"); ready()
+            assertEquals("query=Testware+%26+K%C3%A4se&wwIdent=9999002", requestedComparison.get().rawQuery)
+            compose.onNodeWithTag("live_comparison_applied_search").assertTextEquals("Abgefragter Produktname · $comparisonTerm")
             assertEquals(LiveRetailer.PENNY, PrivateOfferSettings.forApp(context).selection()!!.scope.retailer)
             assertEquals(LiveRefreshStatus.LOADED, model.state.value.comparisonSource?.result?.status)
             assertFalse(model.state.value.comparisonSource!!.result!!.cachePermitted)
@@ -150,6 +163,7 @@ class LiveOffersOnDeviceTest {
             assertNull(model.state.value.comparisonSource); assertNull(model.state.value.comparison)
             assertTrue(model.state.value.needPreviews.isEmpty())
             assertEquals(setOf("$id:synthetic-a", "$id:synthetic-zero"), model.state.value.reviewedOffers)
+            assertFalse(File(context.noBackupFilesDir, "live-offer-controls-v1.json").readText().contains(comparisonTerm))
             assertEquals(before, dao.operationCount()); assertEquals(stock, dao.stockMovementSnapshotRows()); assertEquals(paid, dao.allPaidPrices())
             assertEquals(health, db.healthDao().history("com.sec.android.app.shealth")); assertEquals(bodies, db.bodyDao().versions())
             assertTrue(model.state.value.result!!.batch!!.offers.all { it.quantityMilli == null && it.validFrom == null })
@@ -266,8 +280,18 @@ class LiveOffersOnDeviceTest {
             compose.waitUntil(25_000) { model.state.value.result?.status == LiveRefreshStatus.LOADED }
             compose.onNodeWithText("Synthetisches Angebot DE456").assertExists()
             compose.onNodeWithText("Synthetisches Angebot DE123").assertDoesNotExist(); assertEquals(2, calls.get())
-            val controls = File(context.noBackupFilesDir, "live-offer-controls-v1.json").readText()
-            assertFalse(controls.contains("Synthetisches Angebot")); assertFalse(controls.contains("1.99"))
+            val controls = OfferJson.read(File(context.noBackupFilesDir, "live-offer-controls-v1.json").readText())
+            assertEquals(setOf("format", "selection", "attempts"), controls.keys)
+            assertEquals(mapOf("retailer" to "LIDL", "store" to "DE456", "region" to null,
+                "delivery" to null, "purchaseOn" to day.toString(), "automatic" to false), controls["selection"])
+            val attempts = requireNotNull(OfferJson.objectValue(controls["attempts"]))
+            assertTrue(attempts.keys.containsAll(setOf("$profileRun-DE123", "$profileRun-DE456")))
+            attempts.values.forEach { value ->
+                val attempt = requireNotNull(OfferJson.objectValue(value))
+                assertEquals(setOf("at", "automaticPaused"), attempt.keys)
+                assertNotNull(OfferJson.instant(attempt["at"]))
+                assertTrue(attempt["automaticPaused"] is Boolean)
+            }
             assertEquals(operations, dao.operationCount()); assertEquals(stock, dao.stockMovementSnapshotRows())
             assertEquals(paid, dao.allPaidPrices()); assertEquals(body, db.bodyDao().versions())
             assertEquals(health, db.healthDao().history("com.sec.android.app.shealth")); assertNull(network.activeNetwork)
@@ -546,9 +570,12 @@ class LiveOffersOnDeviceTest {
         try {
             compose.onNodeWithTag("workspace_tab_MORE").performClick(); tap("workspace_go_SHOPPING")
             tap("shopping_open_live_offers"); ready()
-            for (retailer in LiveRetailer.entries.filter { it != LiveRetailer.KNUSPR }) {
+            val selections = LiveRetailer.entries.filter { it != LiveRetailer.KNUSPR }.flatMap { retailer ->
+                val configured = profiles.filter { it.retailer == retailer }
+                if (configured.isEmpty()) listOf(retailer to null) else configured.map { retailer to it }
+            }
+            for ((retailer, profile) in selections) {
                 tap("Angebotsanbieter"); tap("choose_${retailer.name}"); ready()
-                val profile = profiles.singleOrNull { it.retailer == retailer }
                 if (profile != null) {
                     tap("Bestätigte Filiale oder Angebotsregion"); tap("choose_${profile.id}"); ready()
                 }

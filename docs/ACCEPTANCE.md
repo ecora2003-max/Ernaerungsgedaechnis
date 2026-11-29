@@ -7,7 +7,7 @@
 - [ ] Positive, negative, Grenz-/Unbekanntfälle und Wiederöffnung/Abbruch werden passend zur Änderung getestet. Fehlschläge nicht durch Stubdaten, weggelassene Assertierungen oder einen neuen Namen „PASS“ verdecken.
 - [ ] Code-/Test-SHA, überprüfte Teststufe und echte Einschränkungen im PR festhalten. Nicht nach jeder kleinen Dokuänderung komplette Android-Gerätesuiten wiederholen; bei Daten-/UI-/Persistenzänderungen relevante Regression ausführen.
 - [ ] Keine unbeabsichtigten FoodStore-Schreibvorgänge, keine verborgene Cloudweitergabe, keine neue Zustimmung/zahlungspflichtige Aktion und keine veröffentlichten Secrets/Bons. Room-Schema, Altdaten und Migrationen bleiben gültig.
-- [ ] Schema v1 `1.0.0-draft`/Blob `bedde4677342817fe6b883962c8dfbbd60100072` sowie Android-Mindestversion API26 unverändert, sofern ausdrücklich beschlossener und getesteter Vertrags-/Migrationswechsel vorliegt.
+- [ ] Schema v1 `1.0.0-draft`/Blob `bedde4677342817fe6b883962c8dfbbd60100072` und Android-Mindestversion API 26 erhalten. Ein ausdrücklich beschlossener Wechsel erfordert Kompatibilitäts- und gegebenenfalls Migrationstests.
 
 ## Angebots-/Preisfunktion
 - [ ] Echter Endpoint/Quelle und Anbieter, gültiges Abrufdatum, tatsächliche Markt-/Region-/Kettenzuordnung und Quelle der Preisart sind getrennt dokumentiert. Kein Kettenangebot als bewiesener Filialpreis, keine gezielte Suche als vollständiger Katalog.

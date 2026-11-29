@@ -3,6 +3,8 @@
 ## Ziel
 Eine alltagstaugliche **Android-App „Ernährungsgedächtnis“** für Produktidentität, Vorräte, Einkauf, Rezepte, Ernährungsplanung und Fitness. Eigene Daten bleiben lokal und nachvollziehbar; externe Angebote/Modelle sind optionale Dienste. Fertige nutzbare End-to-End-Funktionen sind wichtiger als zusätzliche Architekturdokumente.
 
+Der ausführliche Produktauftrag umfasst die [33 Kapitel der Gesamtplanung](product/Gesamtplanung-2026-10-30.txt). Für jede Abnahme das betroffene Kapitel und seine später konkretisierten Anforderungen heranziehen. Die 33 Demoansichten sind Navigationseinstiege und liefern keinen Kapitelabnahmenachweis. Belegte Entscheidungen und die passenden technischen Quellen stehen im [Projektgedächtnis](PROJECT_MEMORY.md).
+
 ## Nutzerfunktionen
 1. **Katalog & Erkennung:** GTIN/EAN, Händler-SKU, Bonbezeichnung, OCR, Marke/Eigenmarke/Bio/Variante/Packung; unbekannte oder mehrdeutige Matches zeigen. Historische Artikelversionen und individuell bestätigte Aliase erhalten.
 2. **Vorrat, Lager, Einkauf & Chronik:** Lagerorte und Mengen, Chargen/Haltbarkeit, Kauf, Verbrauch, Herstellung, Entsorgung, Korrektur, rückverfolgbare Historie, lokale Sicherung. Einkaufsliste und Planung sind Vorschläge, keine automatisch erfolgten Käufe.

@@ -11,8 +11,8 @@ android {
         applicationId="de.ernaehrung.demo"
         minSdk=26
         targetSdk=35
-        versionCode=12
-        versionName="0.12.0-offer-session"
+        versionCode=14
+        versionName="0.14.0"
         manifestPlaceholders["appLabel"] = "Ernährung · Demo"
         testInstrumentationRunner="de.ernaehrung.demo.SyntheticPersistenceInstrumentation"
     }
@@ -95,6 +95,12 @@ tasks.withType<Test>().configureEach {
         val directory = file(path)
         check(directory.isDirectory || directory.mkdirs()) { "Cannot create testHome: $directory" }
         systemProperty("user.home", directory.absolutePath)
+    }
+    providers.gradleProperty("robolectricSdkDir").orNull?.let { path ->
+        val directory = file(path)
+        check(directory.isDirectory) { "Robolectric SDK directory is missing: $directory" }
+        systemProperty("robolectric.offline", "true")
+        systemProperty("robolectric.dependency.dir", directory.absolutePath)
     }
     // Optional build-host proxy, never embedded into the application.
     listOf("https.proxyHost","https.proxyPort","http.proxyHost","http.proxyPort","javax.net.ssl.trustStore").forEach { key->
