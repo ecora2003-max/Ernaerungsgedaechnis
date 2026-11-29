@@ -1,6 +1,8 @@
 # Visuelle Laufzeitabnahme auf Android
 
-Diese Prüfung gilt für die tatsächlich installierte App, die aufgezeichneten Interaktionen und die verwendete Anzeigegröße. Die Bedienziele stammen aus §3 des [Produktplans](product/Gesamtplanung-2026-10-30.txt). Der normale Einstieg ist [LocalWorkspaceApp](../app/src/main/java/de/ernaehrung/demo/LocalWorkspaceApp.kt). Im aktuellen Arbeitsbereich heißt der Bestände-Tab **Lager**. Die gesondert anwählbare Designdemo zählt als anderer Einstieg.
+Diese Prüfung gilt für die tatsächlich installierte App, die aufgezeichneten Interaktionen und die verwendete Anzeigegröße. Die Bedienziele stammen aus §3 des [Produktplans](product/Gesamtplanung-2026-10-30.txt). Der normale Einstieg ist [LocalWorkspaceApp](../app/src/main/java/de/ernaehrung/demo/LocalWorkspaceApp.kt). Die gesondert anwählbare Designdemo zählt als anderer Einstieg.
+
+**Offene Benennung in Kapitel 03.** Der zweite Hauptbereich heißt im Plan §3.2 **Bestände**, in der App **Lager**. Beide Bezeichnungen meinen denselben Navigationseinstieg. Über den endgültigen Wortlaut ist gesondert zu entscheiden.
 
 ## Referenzablauf
 
