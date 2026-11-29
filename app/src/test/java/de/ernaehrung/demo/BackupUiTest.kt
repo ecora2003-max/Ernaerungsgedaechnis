@@ -89,6 +89,7 @@ class BackupUiTest {
             waitTag("backup_file_selected")
             compose.onNodeWithTag("backup_import_password").performScrollTo().performTextReplacement(password)
             tap("backup_preview"); waitTag("backup_preview_ready")
+            compose.onNodeWithTag("backup_empty_target").performScrollTo().assertIsDisplayed()
             assertEquals(0, target.foodDao().operationCount())
             text("Genau diese geprüfte Sicherung ausdrücklich wiederherstellen")
             compose.onNodeWithTag("backup_restore").performScrollTo().assertIsNotEnabled()
@@ -111,6 +112,40 @@ class BackupUiTest {
             assertEquals(count, target.foodDao().operationCount())
             assertEquals(1, target.foodDao().allVersions().size)
         } finally { source.close(); file.delete() }
+    }
+
+    @Test fun destinationChangeInvalidatesPreviewBeforeRestoreAndNewCheckReportsConflict() = runBlocking {
+        val context = compose.activity.applicationContext
+        val (source, archive) = source()
+        val target = Room.inMemoryDatabaseBuilder(context, FoodDatabase::class.java).build()
+        try {
+            val store = FoodStore(target)
+            val encryptedBackup = BackupEncryption().seal(BackupArchiveCodec.encode(archive), password.toCharArray())
+            val documents = object : BackupDocuments {
+                override fun read(uri: Uri) = encryptedBackup.copyOf()
+                override fun write(uri: Uri, encrypted: ByteArray) = error("Preview must never export")
+            }
+            val model = BackupViewModel(store, documents, context.packageName)
+            val uri = Uri.parse("content://test/backup")
+            fun preview() {
+                compose.runOnUiThread { model.preview(uri, password.toCharArray()) }
+                compose.waitUntil(25_000) { compose.waitForIdle(); !model.state.value.busy }
+            }
+            preview()
+            val reviewed = requireNotNull(model.state.value.preview)
+            assertEquals(BackupDestination.EMPTY, reviewed.target.destination)
+            assertEquals(0, target.foodDao().operationCount())
+            val own = store.rememberProduct("new-local-entry", ProductInput("Synthetischer Zielbestand"))
+            compose.runOnUiThread { model.restore(reviewed.digest, true, true) }
+            compose.waitUntil(25_000) { compose.waitForIdle(); !model.state.value.busy }
+            assertNull(model.state.value.preview)
+            assertTrue(model.state.value.error.orEmpty().contains("erneut prüfen"))
+            preview()
+            assertEquals(BackupDestination.CONFLICT, model.state.value.preview?.target?.destination)
+            compose.runOnUiThread { model.restore(reviewed.digest, true, true) }
+            assertEquals(1, target.foodDao().operationCount())
+            assertEquals(own, target.foodDao().allVersions().single().id)
+        } finally { source.close(); target.close() }
     }
 
     @Test fun anExportCallbackMustBelongToTheLiveRequestAndCannotResumeAfterItsViewModelWasCleared() = runBlocking {

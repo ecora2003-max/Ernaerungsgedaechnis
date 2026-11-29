@@ -4,7 +4,7 @@ import android.content.Context
 import androidx.lifecycle.*
 import androidx.test.core.app.ApplicationProvider
 import de.ernaehrung.demo.data.integration.*
-import de.ernaehrung.demo.data.local.AppCalendar
+import de.ernaehrung.demo.data.local.*
 import de.ernaehrung.demo.data.offers.*
 import de.ernaehrung.demo.ui.LiveOffersViewModel
 import java.net.URI
@@ -12,6 +12,8 @@ import java.time.Instant
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.test.*
 import org.junit.*
 import org.junit.Assert.*
@@ -73,6 +75,45 @@ class LiveOffersAuthorizationViewModelTest {
             LivePermissionRegistry { when (it) { first -> firstGrant; second -> secondGrant; else -> null } }) { clock }
     }
     @After fun close() { models.clear(); Dispatchers.resetMain() }
+
+    @Test fun recipeEditAfterSourceReplacementCannotPublishNewTitlesBeforeTheNextOfferTick(): Unit = runBlocking {
+        val store = FoodStore(FoodDatabase.localSandbox(context))
+        val versionId = store.rememberProduct("recipe-link-product", ProductInput("Eigener Reis",
+            packageAmount = 500_000, quality = Quality.CONFIRMED))
+        val recipe = RecipeInput("Erster lokaler Titel", 1000, listOf(RecipeItemInput(versionId, 100_000)), "Kochen")
+        store.saveRecipe("recipe-link-first", recipe)
+        val vm = ViewModelProvider(models, object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST") override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                LiveOffersViewModel(context, runtime, proofVerifier = OfferArticleProofVerifier { proof, _ ->
+                    proof.signature == "synthetic-proof"
+                }) as T
+        })[LiveOffersViewModel::class.java]
+        idle(vm)
+        load(vm, first)
+        val offer = requireNotNull(vm.state.value.result?.batch).offers.single { it.sourceProductId == "a" }
+        val challenge = CompletableDeferred<LiveArticleReviewSession.Challenge>()
+        vm.prepareArticleReview(offer.id, LiveArticleReviewDraft(versionId, "Reis", 500, 1,
+            "NET", null, day, day, emptyMap(), true, true, true)) { challenge.complete(it) }
+        val confirmed = withTimeout(10_000) { challenge.await() }
+        vm.acceptArticleReview(confirmed.id, OfferArticleProof(confirmed.id, confirmed.digest, confirmed.nonce,
+            Instant.now().toEpochMilli(), "synthetic-proof"))
+        idle(vm)
+        assertTrue(offer.id in vm.state.value.reviewedOffers)
+        val emissions = Channel<List<String>?>(Channel.UNLIMITED)
+        val collector = launch { vm.recipeNamesForOffer(offer, first).collect { emissions.send(it) } }
+        try {
+            withTimeout(10_000) {
+                assertNull(emissions.receive())
+                assertEquals(listOf(recipe.name), emissions.receive())
+            }
+            firstGrant = firstGrant.copy(evidenceRef = "replacement-without-ui-event")
+            store.saveRecipe("recipe-link-second", recipe.copy(name = "Zweiter lokaler Titel"))
+            assertNull(withTimeout(10_000) { emissions.receive() })
+            assertEquals(1, reads.get())
+        } finally {
+            collector.cancelAndJoin()
+        }
+    }
 
     @Test fun failedReadCannotBeReenabledByAnAutomaticToggleUntilAnExplicitSuccessfulRetry(): Unit = runBlocking {
         var failing = true
