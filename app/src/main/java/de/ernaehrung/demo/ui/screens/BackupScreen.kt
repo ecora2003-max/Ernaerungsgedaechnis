@@ -102,20 +102,27 @@ internal fun BackupScreen(providedModel: BackupViewModel? = null, onFileWritten:
         state.preview?.let { preview ->
             val archive = preview.archive
             Text("Geprüfte Sicherung vom ${Instant.ofEpochMilli(archive.createdAt)}", Modifier.testTag("backup_preview_ready"))
-            if (preview.olderSchema) Text("Ältere Sicherung: Alle Originaldaten bleiben erhalten. Für neu hinzugekommene Lagerkapazitätsprüfungen werden keine Angaben erfunden.", Modifier.testTag("backup_older_schema"))
+            if (preview.target.olderSchema) Text("Ältere Sicherung (Datenbankversion ${archive.databaseVersion}). Für später hinzugekommene Daten werden keine Werte ergänzt.", Modifier.testTag("backup_older_schema"))
             fun rows(name: String) = archive.tables.find { it.name == name }?.rows?.size ?: 0
             Text("${rows("products")} Produkte · ${rows("batches")} historische Chargen · ${rows("consumption_events")} Verzehrereignisse · ${rows("purchase_events")} Kaufereignisse")
             Text(if (archive.fitnessIncluded) "Gesundheits-/Fitnesshistorie eingeschlossen" else "Gesundheits-/Fitnesshistorie ausgeschlossen")
             Text("Alle ursprünglichen IDs, Versionen, unbekannten Werte und Buchungsbezüge bleiben erhalten. Die Übernahme erzeugt keine zusätzlichen Käufe, Verzehre oder Bestandsbewegungen.")
-            if (archive.fitnessIncluded) Check("Enthaltene Gesundheits-/Fitnesshistorie ausdrücklich lokal wiederherstellen", restoreFitnessConfirmed) {
-                if (!state.busy) restoreFitnessConfirmed = it
+            when (preview.target.destination) {
+                BackupDestination.ALREADY_ACCOUNTED_FOR -> Text("Diese Sicherung ist hier bereits berücksichtigt. Spätere lokale Änderungen bleiben erhalten.", Modifier.testTag("backup_already_accounted"))
+                BackupDestination.CONFLICT -> Text("Der lokale Bestand enthält abweichende Daten. Eine Übernahme würde ihn verändern und ist hier gesperrt.", Modifier.testTag("backup_target_conflict"))
+                BackupDestination.EMPTY -> {
+                    Text("Der lokale Zielbestand ist leer.", Modifier.testTag("backup_empty_target"))
+                    if (archive.fitnessIncluded) Check("Enthaltene Gesundheits-/Fitnesshistorie ausdrücklich lokal wiederherstellen", restoreFitnessConfirmed) {
+                        if (!state.busy) restoreFitnessConfirmed = it
+                    }
+                    Check("Genau diese geprüfte Sicherung ausdrücklich wiederherstellen", restoreConfirmed) {
+                        if (!state.busy) restoreConfirmed = it
+                    }
+                    OutlinedButton({ model.restore(preview.digest, restoreConfirmed, restoreFitnessConfirmed) },
+                        enabled = !state.busy && restoreConfirmed && (!archive.fitnessIncluded || restoreFitnessConfirmed),
+                        modifier = Modifier.testTag("backup_restore")) { Text("Bestätigte Sicherung übernehmen") }
+                }
             }
-            Check("Genau diese geprüfte Sicherung ausdrücklich wiederherstellen", restoreConfirmed) {
-                if (!state.busy) restoreConfirmed = it
-            }
-            OutlinedButton({ model.restore(preview.digest, restoreConfirmed, restoreFitnessConfirmed) },
-                enabled = !state.busy && restoreConfirmed && (!archive.fitnessIncluded || restoreFitnessConfirmed),
-                modifier = Modifier.testTag("backup_restore")) { Text("Bestätigte Sicherung übernehmen") }
         }
     }
 }

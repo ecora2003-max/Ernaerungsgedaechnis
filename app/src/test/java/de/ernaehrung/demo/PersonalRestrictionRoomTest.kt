@@ -152,7 +152,7 @@ class PersonalRestrictionRoomTest {
         val target = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(),FoodDatabase::class.java).build()
         try {
             val destination = FoodStore(target) { at }
-            assertTrue(destination.validateBackupForPreview(old15,"de.ernaehrung.demo"))
+            assertTrue(destination.validateBackupForPreview(old15,"de.ernaehrung.demo",digest).olderSchema)
             destination.restoreBackup("old15",old15,digest,"de.ernaehrung.demo",true)
             assertTrue(destination.readPersonalRestrictions().history.isEmpty())
             val fresh = requireNotNull(destination.proposePersonalRestrictions("fresh",PersonalRestrictionInput(null,"DIET:VEGAN","Neue eigene Vorgabe"),true).versionId)

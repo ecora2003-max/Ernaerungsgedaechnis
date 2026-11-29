@@ -13,7 +13,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
 internal data class BackupExportRequest(val id: String, val suggestedName: String)
-internal data class BackupPreview(val archive: BackupArchive, val digest: String, val olderSchema: Boolean = false)
+internal data class BackupPreview(val archive: BackupArchive, val digest: String, val target: BackupTargetCheck)
 internal data class BackupUiState(val busy: Boolean = false, val exportRequest: BackupExportRequest? = null,
     val preview: BackupPreview? = null, val result: String? = null, val error: String? = null)
 
@@ -82,17 +82,17 @@ internal class BackupViewModel(private val store: FoodStore, private val documen
         work = viewModelScope.launch {
             try {
                 val envelope = withContext(Dispatchers.IO) { documents.read(uri) }
-                val preview = withContext(Dispatchers.Default) {
+                val (archive, digest) = withContext(Dispatchers.Default) {
                     val plain = BackupEncryption().open(envelope, password)
                     try {
                         val archive = BackupArchiveCodec.decode(plain)
                         require(archive.applicationId == applicationId)
-                        BackupPreview(archive, BackupArchiveCodec.digest(plain))
+                        archive to BackupArchiveCodec.digest(plain)
                     } finally { plain.fill(0) }
                 }
-                val olderSchema = withContext(Dispatchers.IO) { store.validateBackupForPreview(preview.archive, applicationId) }
+                val target = withContext(Dispatchers.IO) { store.validateBackupForPreview(archive, applicationId, digest) }
                 ensureActive(); check(generation == attempt)
-                mutable.value = BackupUiState(preview = preview.copy(olderSchema = olderSchema))
+                mutable.value = BackupUiState(preview = BackupPreview(archive, digest, target))
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { mutable.value = BackupUiState(error = "Datei oder Passwort konnte nicht geprüft werden, oder diese Sicherung passt nicht zur App-Variante. Keine Daten wurden übernommen.") }
             finally { password.fill('\u0000') }
@@ -101,6 +101,7 @@ internal class BackupViewModel(private val store: FoodStore, private val documen
     fun restore(digest: String, confirmed: Boolean, fitnessConfirmed: Boolean) {
         if (mutable.value.busy) return
         val preview = mutable.value.preview ?: return
+        if (preview.target.destination != BackupDestination.EMPTY) return
         if (preview.digest != digest || !confirmed || (preview.archive.fitnessIncluded && !fitnessConfirmed)) {
             mutable.value = mutable.value.copy(error = "Den genauen geprüften Umfang ausdrücklich bestätigen."); return
         }
@@ -108,11 +109,12 @@ internal class BackupViewModel(private val store: FoodStore, private val documen
         val key = UUID.randomUUID().toString()
         work = viewModelScope.launch {
             try {
-                val result = withContext(Dispatchers.IO) { store.restoreBackup(key, preview.archive, digest, applicationId, true) }
+                val result = withContext(Dispatchers.IO) { store.restoreBackup(key, preview.archive, digest, applicationId, true, preview.target.destination) }
                 mutable.value = BackupUiState(result = if (result.status == BackupRestoreStatus.RESTORED)
                     "Sicherung vollständig wiederhergestellt. Gesundheitsübernahme bleibt ausgeschaltet."
                     else "Diese Daten sind bereits vorhanden. Bestehende und spätere Änderungen bleiben erhalten.")
             } catch (cancelled: CancellationException) { throw cancelled }
+            catch (changed: BackupDestinationChanged) { mutable.value = BackupUiState(error = changed.message) }
             catch (failure: IllegalArgumentException) { mutable.value = mutable.value.copy(busy = false, error = failure.message ?: "Sicherung kann hier nicht sicher übernommen werden.") }
             catch (_: Exception) { mutable.value = mutable.value.copy(busy = false, error = "Wiederherstellung abgebrochen. Es wurden keine teilweise übernommenen Daten gespeichert.") }
         }

@@ -5,6 +5,10 @@ import androidx.room.withTransaction
 import androidx.sqlite.db.SupportSQLiteDatabase
 import de.ernaehrung.demo.data.backup.*
 
+internal enum class BackupDestination { EMPTY, ALREADY_ACCOUNTED_FOR, CONFLICT }
+internal data class BackupTargetCheck(val olderSchema: Boolean, val destination: BackupDestination)
+internal class BackupDestinationChanged : IllegalArgumentException("Der lokale Datenbestand hat sich geändert. Bitte die Datei erneut prüfen.")
+
 internal enum class BackupRestoreStatus { RESTORED, ALREADY_PRESENT }
 internal data class BackupRestoreResult(val status: BackupRestoreStatus, val digest: String, val rows: Int)
 
@@ -85,15 +89,30 @@ internal class FoodBackupStore(private val db: FoodDatabase, private val now: ()
         BackupArchive(applicationId, now(), sql.version, identity(sql), fitnessIncluded, tables).also { validate(it, schema) }
     }
 
-    suspend fun validateForPreview(archive: BackupArchive, applicationId: String) = db.withTransaction {
-        val sql = db.openHelper.writableDatabase
+    suspend fun validateForPreview(archive: BackupArchive, applicationId: String, fileDigest: String) = db.withTransaction {
         require(archive.applicationId == applicationId) { "Sicherung gehört zu einer anderen App-Variante." }
-        compatibleArchive(archive, sql, schema(sql))
-        archive.databaseVersion != sql.version
+        val sql = db.openHelper.readableDatabase
+        val schema = schema(sql)
+        val compatible = compatibleArchive(archive, sql, schema)
+        BackupTargetCheck(archive.databaseVersion != sql.version,
+            destination(sql, schema, compatible, restoreFingerprint(applicationId, fileDigest)))
+    }
+
+    private fun restoreFingerprint(applicationId: String, digest: String) =
+        WriteRules.fingerprint("LOCAL_BACKUP_RESTORE_V1", applicationId, digest)
+
+    private suspend fun destination(sql: SupportSQLiteDatabase, schema: Map<String, List<Column>>,
+        archive: BackupArchive, fingerprint: String): BackupDestination {
+        if (dao.backupRestoration(fingerprint) != null || archive.tables.all { it.rows.isEmpty() })
+            return BackupDestination.ALREADY_ACCOUNTED_FOR
+        val populated = schema.keys.any { table -> sql.query("SELECT 1 FROM `${table}` LIMIT 1").use { it.moveToFirst() } }
+        if (!populated) return BackupDestination.EMPTY
+        return if (archive.tables.all { alreadyPresent(sql, it, schema.getValue(it.name)) })
+            BackupDestination.ALREADY_ACCOUNTED_FOR else BackupDestination.CONFLICT
     }
 
     suspend fun restore(key: String, candidate: BackupArchive, expectedDigest: String,
-        applicationId: String, confirmed: Boolean): BackupRestoreResult {
+        applicationId: String, confirmed: Boolean, reviewedDestination: BackupDestination? = null): BackupRestoreResult {
         require(confirmed) { "Diese genaue Sicherung ausdrücklich zur Wiederherstellung bestätigen." }
         // Serialize once to freeze caller-owned collections before dispatch/transaction.
         val frozen = BackupArchiveCodec.encode(candidate)
@@ -101,7 +120,7 @@ internal class FoodBackupStore(private val db: FoodDatabase, private val now: ()
         require(digest == expectedDigest) { "Sicherungsprüfung geändert. Datei erneut prüfen und bestätigen." }
         val original = BackupArchiveCodec.decode(frozen)
         frozen.fill(0)
-        val hash = WriteRules.fingerprint("LOCAL_BACKUP_RESTORE_V1", applicationId, digest)
+        val hash = restoreFingerprint(applicationId, digest)
         return db.withTransaction {
             val sql = db.openHelper.writableDatabase
             val schema = schema(sql)
@@ -110,13 +129,13 @@ internal class FoodBackupStore(private val db: FoodDatabase, private val now: ()
             // Only pinned, additive schema bridges may add empty new domains.
             val archive = compatibleArchive(original, sql, schema)
             WriteRules.replay(dao, key, hash)?.let { return@withTransaction BackupRestoreResult(BackupRestoreStatus.ALREADY_PRESENT, digest, 0) }
-            if (dao.backupRestoration(hash) != null)
-                return@withTransaction BackupRestoreResult(BackupRestoreStatus.ALREADY_PRESENT, digest, 0)
-            // An unchanged existing copy (or a superset with later additions) also needs no writes.
-            if (archive.tables.all { alreadyPresent(sql, it, schema.getValue(it.name)) })
-                return@withTransaction BackupRestoreResult(BackupRestoreStatus.ALREADY_PRESENT, digest, 0)
-            require(schema.keys.none { table -> sql.query("SELECT 1 FROM `${table}` LIMIT 1").use { it.moveToFirst() } }) {
-                "Vorhandene lokale Daten bleiben erhalten. Eine abweichende Sicherung kann hier nur in einen leeren Datenbestand übernommen werden." }
+            val current = destination(sql, schema, archive, hash)
+            if (reviewedDestination != null && current != reviewedDestination) throw BackupDestinationChanged()
+            when (current) {
+                BackupDestination.ALREADY_ACCOUNTED_FOR -> return@withTransaction BackupRestoreResult(BackupRestoreStatus.ALREADY_PRESENT, digest, 0)
+                BackupDestination.CONFLICT -> throw IllegalArgumentException("Vorhandene lokale Daten bleiben erhalten. Eine abweichende Sicherung kann hier nur in einen leeren Datenbestand übernommen werden.")
+                BackupDestination.EMPTY -> Unit
+            }
             require(key.isNotBlank()) { "Vorgangskennung fehlt." }
             // Keep all FKs enabled. Defer their checks until all original cross/self references exist.
             sql.execSQL("PRAGMA defer_foreign_keys=ON")
