@@ -82,6 +82,56 @@ class RecipeDraftEncryptedImportCheckpointTest {
         }
     }
 
+    @Test fun aReadMayFinishAtTheInclusiveExpiryBoundaryButNeverAfterIt() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val issued = 10_000L
+        val expires = issued + PrivateRecipeDraftEncryptedImportCheckpoint.MAX_AGE_MS
+        var time = issued
+        var timeAtKey = issued
+        val store = PrivateRecipeDraftEncryptedImportCheckpoint(context, { time }, {
+            time = timeAtKey
+            keyA
+        })
+        val file = File(context.noBackupFilesDir, "recipe-draft-encrypted-import-v1")
+        try {
+            store.save(json)
+            time = expires - 1
+            timeAtKey = expires
+            assertEquals(json, store.load())
+            timeAtKey = expires + 1
+            assertNull(store.load())
+            assertFalse(file.exists())
+            time = issued
+            timeAtKey = issued
+            assertNull(store.load())
+        } finally { store.discard() }
+    }
+
+    @Test fun rollbackDuringDecryptionCannotRevealOrDestroyAFutureCheckpoint() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val issued = 10_000L
+        var time = issued
+        var timeAtKey = issued
+        val store = PrivateRecipeDraftEncryptedImportCheckpoint(context, { time }, {
+            time = timeAtKey
+            keyA
+        })
+        try {
+            store.save(json)
+            time = issued + 10
+            timeAtKey = issued - 1
+            assertNull(store.load())
+            time = issued
+            timeAtKey = issued
+            assertEquals(json, store.load())
+
+            // Once authentic expiry has been observed, a clock correction inside the read cannot revive it.
+            time = issued + PrivateRecipeDraftEncryptedImportCheckpoint.MAX_AGE_MS + 1
+            assertNull(store.load())
+            assertNull(store.load())
+        } finally { store.discard() }
+    }
+
     @Test fun forgedExpiredTimestampCannotDeleteAuthenticatedDraft() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val store = PrivateRecipeDraftEncryptedImportCheckpoint(

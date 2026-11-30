@@ -12,10 +12,23 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import de.ernaehrung.demo.data.fitness.FitnessTimestampInput
+import de.ernaehrung.demo.data.fitness.FitnessTimestampRules
 import de.ernaehrung.demo.data.local.*
 import de.ernaehrung.demo.ui.*
 import java.math.BigDecimal
 import java.math.RoundingMode
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneId
+
+private val mealZone = ZoneId.of("Europe/Berlin")
+
+internal fun mealOccurrence(date: String, time: String, offset: String?, now: Instant): Long? {
+    require(time.isBlank() || time.matches(Regex("[0-9]{2}:[0-9]{2}"))) { "Verzehrzeit als HH:MM eingeben." }
+    val input = FitnessTimestampInput(date, time.takeIf { it.isNotBlank() }, mealZone.id, offset)
+    return FitnessTimestampRules.normalize(input, now).utc?.let { Instant.parse(it).toEpochMilli() }
+}
 
 @Composable
 internal fun NutritionScreen(state: LocalDataState, blocked: Boolean, operationId: String, model: LocalDataViewModel) {
@@ -36,7 +49,14 @@ internal fun NutritionScreen(state: LocalDataState, blocked: Boolean, operationI
             Text(dayStatusLabel(report.status), Modifier.testTag("day_status"))
             Text("${report.meals.size} aktive Verzehre", Modifier.testTag("active_meal_count"))
             if (report.meals.isEmpty()) Text("Keine Verzehre gespeichert. Es werden keine fehlenden Angaben als Kalorien-Nullwerte ausgegeben.")
-            else NutrientLines(report.totals, "day")
+            else {
+                val qualityCounts = report.meals.groupingBy { it.event.quality }.eachCount()
+                val qualities = Quality.entries.mapNotNull { quality -> qualityCounts[quality]?.let { "${quality.label} ($it)" } }
+                Text("Erfassungsqualität der Mahlzeiten · ${qualities.joinToString(", ")}", Modifier.testTag("day_meal_quality"))
+                val untimed = report.meals.count { it.event.occurredAt == null }
+                Text("Mahlzeiten ohne Uhrzeit: $untimed", Modifier.testTag("day_meal_time"))
+                NutrientLines(report.totals, "day")
+            }
         }
         if (report.meals.isNotEmpty()) {
             Fold("Weitere Tagesnährwerte & Datenqualität") { NutrientLines(report.totals, "day_extra", extra = true); QualityNotes(report.totals) }
@@ -54,6 +74,10 @@ internal fun NutritionScreen(state: LocalDataState, blocked: Boolean, operationI
             Panel(Modifier.testTag("meal_${meal.event.id}")) {
                 Section(meal.event.meal, "${meal.productName} · Version ${meal.revision ?: "unbekannt"}")
                 KV("Menge", meal.event.amount?.let { "${Amounts.format(it)} ${meal.unit.label}" } ?: "Unbekannt")
+                val localTime = meal.event.occurredAt?.let { Instant.ofEpochMilli(it).atZone(mealZone) }
+                KV("Verzehrzeit (Berlin)", localTime?.let { "${it.toLocalTime()} (UTC${it.offset.id})" } ?: "Unbekannt")
+                KV("Erfassungsquelle", meal.event.source.label)
+                KV("Erfassungsqualität", meal.event.quality.label)
                 meal.event.note?.takeIf { it.isNotBlank() }?.let { Text(it) }
                 NutrientLines(meal.nutrition, "meal_${meal.event.id}")
                 Action("Eintrag stornieren", true, "storno_meal_${meal.event.id}") { reverseId = meal.event.operationId }
@@ -106,6 +130,9 @@ private fun LocalMealEditor(state: LocalDataState, date: String, blocked: Boolea
     var name by rememberSaveable { mutableStateOf("") }
     var amount by rememberSaveable { mutableStateOf("") }
     var note by rememberSaveable { mutableStateOf("") }
+    var time by rememberSaveable(key) { mutableStateOf("") }
+    var quality by rememberSaveable(key) { mutableStateOf(Quality.UNKNOWN) }
+    var offset by rememberSaveable(key, date, time) { mutableStateOf<String?>(null) }
     var confirmed by remember(key,date) { mutableStateOf(false) }
     Fold("Tatsächlichen Verzehr erfassen") {
         WrappingChoices(listOf("Ohne Lagerbezug", "Aus Charge", "Bestand nach FEFO"), mode, "meal_source_") {
@@ -128,6 +155,22 @@ private fun LocalMealEditor(state: LocalDataState, date: String, blocked: Boolea
         Field("Mahlzeit / Beschreibung", name, { name = it; confirmed = false })
         Field("Gegessene Menge in ${version?.baseUnit?.label ?: "Basiseinheit"}", amount, { amount = it; confirmed = false })
         Field("Verzehrnotiz · optional", note, { note = it; confirmed = false })
+        Fold("Verzehrzeit und Erfassungsqualität") {
+            Field("Verzehrzeit (Berlin) HH:MM · optional", time, { time = it; confirmed = false },
+                modifier = Modifier.testTag("meal_time_input"))
+            val offsets = remember(date, time) {
+                runCatching { mealZone.rules.getValidOffsets(LocalDateTime.parse("${date}T$time")) }.getOrDefault(emptyList())
+            }
+            if (offsets.size > 1) {
+                Text("Diese Uhrzeit kommt zweimal vor. Welcher UTC-Versatz gilt?")
+                WrappingChoices(offsets.map { it.id }, offset.orEmpty(), "meal_offset_") { offset = it; confirmed = false }
+            }
+            Text("Qualität der Verzehrangabe")
+            WrappingChoices(Quality.entries.map { it.label }, quality.label, "meal_quality_") { label ->
+                quality = Quality.entries.first { it.label == label }
+                confirmed = false
+            }
+        }
         val asOf = AppCalendar.today().toString()
         val preview = if (mode == "Bestand nach FEFO") remember(state.versions, state.batches, state.locations, versionId, amount, date, asOf) {
             MealStockPreviews.build(state.versions, state.batches, state.locations, versionId,
@@ -154,7 +197,7 @@ private fun LocalMealEditor(state: LocalDataState, date: String, blocked: Boolea
         // This approval is deliberately live-only: any proposal/form change or
         // Activity recreation requires a fresh gesture, even if stock later
         // returns to a previously displayed combination.
-        var stockApproved by remember(preview?.digest, mode, version?.id, amount, date, name, note) { mutableStateOf(false) }
+        var stockApproved by remember(key, preview?.digest, mode, version?.id, amount, date, name, note, time, offset, quality) { mutableStateOf(false) }
         val gestureMatches = if (preview == null) confirmed else preview.complete && stockApproved
         if (preview == null || preview.complete) Check("Tatsächlich gegessen · lokal speichern", gestureMatches) {
             if (preview == null) confirmed = it else stockApproved = it
@@ -163,6 +206,9 @@ private fun LocalMealEditor(state: LocalDataState, date: String, blocked: Boolea
             val selected = version; val selectedBatch = batch; val modeValue = mode; val quantity = amount
             val title = name; val notes = note.takeIf { it.isNotBlank() }; val accept = gestureMatches
             val selectedPreview = preview
+            val eventTime = time
+            val eventOffset = offset
+            val eventQuality = quality
             model.save(key) {
                 requireNotNull(selected) { "Artikelversion wählen." }
                 val parsed = quantity.takeIf { it.isNotBlank() }?.let(Amounts::parse)
@@ -175,7 +221,9 @@ private fun LocalMealEditor(state: LocalDataState, date: String, blocked: Boolea
                     }
                     else -> emptyList()
                 }
-                consume(key, ConsumptionInput(selected.id, date, title, parsed, allocations, note = notes), accept)
+                val occurredAt = mealOccurrence(date, eventTime, eventOffset, Instant.now())
+                consume(key, ConsumptionInput(selected.id, date, title, parsed, allocations,
+                    occurredAt = occurredAt, quality = eventQuality, note = notes), accept)
             }
         }
     }

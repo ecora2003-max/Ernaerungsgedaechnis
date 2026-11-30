@@ -1,11 +1,17 @@
 """Rehearse synthetic catalogue, recipe and storage projections on a disposable Room 20 schema."""
 
+import argparse
 import json
 import math
 import sqlite3
 from contextlib import closing
 from datetime import date
 from pathlib import Path
+
+if __package__:
+    from .source_event_links import check_source_event_links, example_event_sheets
+else:
+    from source_event_links import check_source_event_links, example_event_sheets
 
 HERE = Path(__file__).resolve().parent
 SCHEMA = HERE.parents[1] / "app/schemas/de.ernaehrung.demo.data.local.FoodDatabase/20.json"
@@ -41,14 +47,18 @@ def load_fixture():
     return json.loads((HERE / "fixture.json").read_text(encoding="utf-8"), object_pairs_hook=reject_duplicate_fields)
 
 
+def load_source_headers():
+    return json.loads((HERE / "source_headers.json").read_text(encoding="utf-8"),
+                      object_pairs_hook=reject_duplicate_fields)
+
+
 def adapt_storage_source(fixture):
     """Adapt only synthetic cells under the exact reviewed Lager header, without interpreting its other fields."""
     if set(fixture) != {"format", "schema_version", "sheets"} or fixture["format"] != "EG synthetic rehearsal 2":
         raise ValueError("Expected synthetic rehearsal format 2")
     sheets = fixture["sheets"]
     payload = sheets.get("Lager") if isinstance(sheets, dict) else None
-    headers = json.loads((HERE / "source_headers.json").read_text(encoding="utf-8"),
-                         object_pairs_hook=reject_duplicate_fields)["Lager"]
+    headers = load_source_headers()["Lager"]
     if (not isinstance(payload, dict) or set(payload) != {"headers", "rows"}
             or payload["headers"] != headers or not isinstance(payload["rows"], list)):
         raise ValueError("Expected exact ordered Lager headers and a synthetic row list")
@@ -290,7 +300,16 @@ def rehearse(db, fixture):
     """Use only the disposable, empty target created by main or the tests."""
     source_format = fixture.get("format")
     header_evidence = {}
-    if source_format == "EG synthetic rehearsal 2":
+    source_counts = {}
+    if source_format == "EG synthetic rehearsal 3":
+        source_sheets = fixture.get("sheets")
+        header_evidence["source_event_links"] = check_source_event_links(source_sheets, load_source_headers())
+        names = ("Vorgaenge", "Bonpositionen")
+        source_counts = {name: len(source_sheets[name]["rows"]) for name in names}
+        # Their keys were checked in the source only. Stage no corresponding Room operations or purchases.
+        fixture = {**fixture, "format": "EG synthetic rehearsal 2",
+                   "sheets": {**source_sheets, **{name: [] for name in names}}}
+    if fixture.get("format") == "EG synthetic rehearsal 2":
         fixture, storage_report = adapt_storage_source(fixture)
         header_evidence["source_lager"] = storage_report
     validate_inventory(fixture)
@@ -319,15 +338,24 @@ def rehearse(db, fixture):
             raise RuntimeError("Rollback failed to restore the initial database")
     return {
         "format": source_format, "source_schema": fixture["schema_version"], "room_schema": 20, **header_evidence,
-        "sheets": {sheet: {"rows": len(sheets[sheet]), "mapped": sheet in FIELDS} for sheet in SHEETS},
+        "sheets": {sheet: {"rows": source_counts.get(sheet, len(sheets[sheet])), "mapped": sheet in FIELDS}
+                   for sheet in SHEETS},
         **report, "replay_writes": 0, "rollback_verified": True,
     }
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source-event-links", action="store_true",
+                        help="also check fixed synthetic source event and receipt-position references")
+    options = parser.parse_args()
+    fixture = load_fixture()
+    if options.source_event_links:
+        fixture["format"] = "EG synthetic rehearsal 3"
+        fixture["sheets"].update(example_event_sheets(load_source_headers()))
     with closing(sqlite3.connect(":memory:")) as db:
         create_schema(db)
-        print(json.dumps(rehearse(db, load_fixture()), ensure_ascii=False, indent=2))
+        print(json.dumps(rehearse(db, fixture), ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

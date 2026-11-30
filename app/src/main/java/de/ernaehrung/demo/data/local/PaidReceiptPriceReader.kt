@@ -39,6 +39,18 @@ data class PaidPricePreview(
     val eligible: Boolean get() = observationId != null && rejectionReason == null
 }
 
+/** Apply the same original-line evidence to new reviews and previously recorded prices. */
+internal fun ReceiptLineEntity.paidPriceSourceRejection(): String? {
+    val raw = originalText ?: return null
+    if (raw.length > 4_096) return "UNCLASSIFIABLE_LINE"
+    val proposal = ProductReceiptClassifier.propose(raw)
+    return when (proposal.kind) {
+        ProductReceiptClassifier.Kind.NON_FOOD, ProductReceiptClassifier.Kind.DEPOSIT,
+        ProductReceiptClassifier.Kind.DISCOUNT, ProductReceiptClassifier.Kind.RETURN -> "NON_FOOD_DISCOUNT_DEPOSIT_OR_RETURN"
+        else -> if ("payment_or_total_row" in proposal.warnings) "PAYMENT_OR_TOTAL_ROW" else null
+    }
+}
+
 /** Bridges existing confirmed FoodStore receipts to the pinned, offline, tested product-data kernel. */
 internal class PaidReceiptPriceReader(private val db: FoodDatabase) {
     private val dao = db.foodDao()
@@ -64,15 +76,7 @@ internal class PaidReceiptPriceReader(private val db: FoodDatabase) {
         val version = dao.version(versionId) ?: return@withTransaction rejected("PRODUCT_VERSION_MISSING")
         if (input.allocatedDiscountCents == null) return@withTransaction rejected("DISCOUNT_ACCOUNTING_UNKNOWN")
         if (receipt.totalCents == null) return@withTransaction rejected("UNKNOWN_PAID_RECEIPT_TOTAL")
-        // Explicit FOOD confirmation cannot turn obviously nonfood, discount, deposit or return evidence into merchandise.
-        val kind = line.originalText?.takeIf { it.length <= 4_096 }?.let {
-            runCatching { ProductReceiptClassifier.propose(it).kind }.getOrNull()
-        }
-        if (kind in setOf(ProductReceiptClassifier.Kind.NON_FOOD, ProductReceiptClassifier.Kind.DEPOSIT,
-                ProductReceiptClassifier.Kind.DISCOUNT, ProductReceiptClassifier.Kind.RETURN))
-            return@withTransaction rejected("NON_FOOD_DISCOUNT_DEPOSIT_OR_RETURN")
-        if (line.originalText != null && line.originalText.length > 4_096)
-            return@withTransaction rejected("UNCLASSIFIABLE_LINE")
+        line.paidPriceSourceRejection()?.let { return@withTransaction rejected(it) }
         val confirmedAt = Instant.ofEpochMilli(operation.recordedAt).atOffset(ZoneOffset.UTC).toString()
         val receiptFields: Map<String, Any?> = mapOf(
             "purchaseConfirmed" to true, "purchaseReversed" to false,

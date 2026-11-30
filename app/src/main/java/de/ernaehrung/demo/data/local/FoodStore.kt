@@ -748,7 +748,12 @@ class FoodStore(private val db: FoodDatabase, private val now: () -> Long = Syst
         observationId
     }
     /** Private historical evidence only, not current retailer offers. */
-    suspend fun activeHistoricalPaidPrices(): List<PaidPriceObservationEntity> = db.withTransaction { dao.activePaidPrices() }
+    suspend fun activeHistoricalPaidPrices(): List<PaidPriceObservationEntity> = db.withTransaction {
+        dao.activePaidPrices().filter { row ->
+            val line = dao.receiptLine(row.receiptLineId) ?: return@filter false
+            line.paidPriceSourceRejection() == null
+        }
+    }
     suspend fun historicalPaidPriceAudit(): List<PaidPriceObservationEntity> = db.withTransaction { dao.allPaidPrices() }
     /** Past-only private evidence, never a current price or an implicit shopping choice. */
     suspend fun historicalPaidComparison(scope: HistoricalPaidComparisonScope): HistoricalPaidComparison =

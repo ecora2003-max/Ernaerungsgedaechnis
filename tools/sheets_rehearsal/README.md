@@ -4,6 +4,7 @@ Aufruf vom Repository-Stamm mit Python 3 und der Standardbibliothek.
 
 ```sh
 python3 tools/sheets_rehearsal/rehearse.py
+python3 tools/sheets_rehearsal/rehearse.py --source-event-links
 python3 -m unittest discover -s tools/sheets_rehearsal
 ```
 
@@ -17,8 +18,13 @@ python3 -m unittest discover -s tools/sheets_rehearsal
 | Rezepte | Rezeptidentität, historische Fassungen, Ertrag, Zubereitung und bekannte oder unbekannte Zeitangaben werden ohne Produktion oder Buchung abgebildet. |
 | Zutaten | Jede Zeile bindet die genaue Rezept- und Produktversion, Position, Einheit, bekannte positive Menge oder unbekannten Wert. Spätere Produktversionen und verwaiste Referenzen werden abgelehnt. Produkt-/Rezepthistorien verlangen lückenlose Revisionen und stabile Produktbasiseinheiten; Rezeptfolgefassungen werden nicht rückdatiert. |
 | Lager | `Lager_ID` und `Name` werden unverändert einem unbestätigten Ort zugeordnet. Der Bericht nennt für jede der acht übrigen Spalten die Zahl belegter Zellen. Bei belegtem `Status` oder `Konflikt` bricht die Probe ab, weil die Wertebedeutung ungeklärt ist. Bestätigungen, Kapazität, Temperatur und Lagerprüfungen werden nicht aus Restfeldern abgeleitet. |
-| Übrige 17 Blätter | Nur im Inventar enthalten. Bei befüllten Zeilen bricht die Probe ab. |
+| Vorgaenge, Bonpositionen | Format 3 prüft die Referenzen innerhalb synthetischer Quelldaten. Beide Blätter erscheinen im Bericht mit ihrer ursprünglichen Zeilenzahl und `mapped: false`. |
+| Übrige 15 Blätter | Nur im Inventar enthalten. Bei befüllten Zeilen bricht die Probe ab. |
 
 Die Probe vergleicht Quell- und Zielanzahlen, Fremdschlüssel, bekannte Cent-Summe, Zahl der fehlenden Preise und jede historische Zutatenzeile. Beim zweiten Durchlauf müssen alle projizierten Felder identisch sein und die Zahl der SQLite-Schreibvorgänge darf sich nicht erhöhen. Jede Änderung außerhalb der acht Zieltabellen führt zum Fehler. Auch im Erfolgsfall macht die Probe die gesamte Projektion rückgängig und vergleicht anschließend alle Tabellen mit dem Ausgangsstand.
+
+Mit `--source-event-links` führt der Befehl Format 3 mit einem festen Beispiel aus. Zwei Bonpositionen verweisen auf denselben der zwei Quellvorgänge. Die Spaltenfolgen beider Blätter stammen aus dem [geprüften Quellkopf](source_headers.json). Der Bericht enthält dessen vollständigen SHA-256-Fingerabdruck, Anzahlen der verknüpften Positionen und Vorgänge sowie je übriger Spalte die Zahl belegter Testzellen. Schlüsselwerte und Freitext verbleiben in der Eingabe.
+
+Die synthetischen Regeln verlangen je Blatt eindeutige Textschlüssel und für jede `Bonpositionen.Vorgang_ID` ein Gegenstück in `Vorgaenge.Vorgang_ID`. Die Reihenfolge der Zeilen ist beliebig. Fehlende oder doppelte Schlüssel und verwaiste Verweise brechen die Probe vor der ersten Datenbankschreiboperation ab. Dasselbe gilt für befüllte Vorgangsfelder `Typ`, `Status`, `Wirksam`, `Duplikat`, `Bezug_ID` sowie Positionsfelder `Zuordnung_Status`, `Buchungsstatus`, `Belegdatum_Status`, `Konflikt`, `Bewegung_ID`. Die tatsächliche Semantik dieser Felder ist offen. Für die beiden Quellblätter entstehen keine Room-Buchungen. Formate 1 und 2 weisen weiterhin befüllte Vorgangs- und Bonpositionsblätter zurück.
 
 Der bisherige Probelauf mit Format 1 bleibt für ältere synthetische Eingaben verfügbar und erhält keinen Nachweis für die Lager-Kopfzeile. Offen bleiben Wertetypen und Schlüsselregeln der Quelle, der Abgleich der fachlichen Daten sowie eine separat bestätigte Produktivübernahme mit geprüftem Rückweg. Die Probe überträgt keine Daten an Sheets oder an eine App-Datenbank.

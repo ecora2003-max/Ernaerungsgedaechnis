@@ -105,6 +105,29 @@ class RecipeDraftEncryptedEvidenceCheckpointTest {
         }
     }
 
+    @Test fun formFinishingDecryptionAfterExpiryIsDiscardedOnlyWithTheCorrectKey() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val issued = 100_000L
+        val expires = issued + 24L * 60 * 60 * 1000
+        val writer = PrivateRecipeDraftEncryptedEvidenceCheckpoint(context, { issued }, { keyA })
+        val file = File(context.noBackupFilesDir, "recipe-draft-encrypted-evidence-v1")
+        var time = expires
+        var key = keyB
+        val reader = PrivateRecipeDraftEncryptedEvidenceCheckpoint(context, { time }, {
+            time = expires + 1
+            key
+        })
+        try {
+            writer.save(form)
+            assertNull(reader.load())
+            assertTrue(file.exists())
+            time = expires
+            key = keyA
+            assertNull(reader.load())
+            assertFalse(file.exists())
+        } finally { writer.discard() }
+    }
+
     @Test fun malformedOrOversizedUnconfirmedFormNeverReplacesValidCheckpoint() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val store = PrivateRecipeDraftEncryptedEvidenceCheckpoint(context, { 1_000L }, { keyA })
