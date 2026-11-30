@@ -73,6 +73,11 @@ private fun ReceiptReviewEditor(report: ReceiptReview, data: LocalDataState, blo
     var distinct by rememberSaveable { mutableStateOf(false) }
     var discard by rememberSaveable { mutableStateOf(false) }
     var reason by rememberSaveable { mutableStateOf("") }
+    fun clearLineIdentity(index: Int) {
+        versions = versions.toMutableList().apply { this[index] = "" }
+        manualVersions = manualVersions.toMutableList().apply { this[index] = false }
+        confirmed = false
+    }
     Panel {
         Section("Bonvorschläge prüfen", "Entwurf ${report.draft.scan.operationId.take(8)} · ${captureLabel(report.draft.scan.method)}")
         report.parsed.warnings.forEach { Hint(it) }
@@ -101,23 +106,29 @@ private fun ReceiptReviewEditor(report: ReceiptReview, data: LocalDataState, blo
                 val sourceLine = current.value.parsed.lines.getOrNull(index)
                 Text(when {
                     sourceLine == null || match == null -> "Manuell ergänzte Position"
-                    originals[index] != sourceLine.originalText || names[index] != sourceLine.name ||
-                        AliasText.merchant(merchant) != AliasText.merchant(current.value.parsed.merchant) ->
+                    originals[index] != sourceLine.originalText || names[index] != sourceLine.name ->
+                        if (manualVersions[index] && versions[index].isNotEmpty()) "Produktversion zur korrigierten Position manuell gewählt"
+                        else "Aliasgrundlage geändert · Produktzuordnung neu prüfen"
+                    AliasText.merchant(merchant) != AliasText.merchant(current.value.parsed.merchant) ->
                         "Aliasgrundlage geändert · Produktzuordnung neu prüfen"
                     match.reusableVersionId != null && versions[index].isEmpty() && !manualVersions[index] ->
                         "Produktzuordnung erneut prüfen"
                     else -> matchLabel(match.status)
                 })
                 Field("Gelesener Originaltext ${index + 1} · optional", originals[index], { text ->
-                    originals = originals.toMutableList().apply { this[index] = text }; confirmed = false
-                    if (sourceLine?.printedUnitPrice != null) unitPrices = unitPrices.toMutableList().apply {
-                        this[index] = sourceLine.printedUnitPrice.cents.asPriceInput()
+                    if (text != originals[index]) {
+                        originals = originals.toMutableList().apply { this[index] = text }
+                        clearLineIdentity(index)
+                        if (sourceLine?.printedUnitPrice != null) unitPrices = unitPrices.toMutableList().apply {
+                            this[index] = sourceLine.printedUnitPrice.cents.asPriceInput()
+                        }
                     }
-                    if (!manualVersions[index]) versions = versions.toMutableList().apply { this[index] = "" }
                 })
                 Field("Geprüfte Positionsbezeichnung ${index + 1}", names[index], { text ->
-                    names = names.toMutableList().apply { this[index] = text }; confirmed = false
-                    if (!manualVersions[index]) versions = versions.toMutableList().apply { this[index] = "" }
+                    if (text != names[index]) {
+                        names = names.toMutableList().apply { this[index] = text }
+                        clearLineIdentity(index)
+                    }
                 })
                 Field("Geprüfter Positionsbetrag ${index + 1} in EUR · optional", prices[index], { text -> prices = prices.toMutableList().apply { this[index] = text }; confirmed = false })
                 val printed = sourceLine?.takeIf { it.originalText == originals[index] }?.printedUnitPrice
@@ -143,7 +154,7 @@ private fun ReceiptReviewEditor(report: ReceiptReview, data: LocalDataState, blo
                 }
                 val oldMatch = current.value.matches.getOrNull(index)?.reusableVersionId
                 if (manualVersions[index] && oldMatch != null && versions[index] != oldMatch) Text("Automatischen Aliasvorschlag manuell geändert. Neue dauerhafte Aliasentscheidung getrennt unter Aliase bestätigen.")
-                current.value.parsed.lines.getOrNull(index)?.quantityText?.let { Text("Gedruckte Mengenangabe: $it · Lagerbasis bleibt ungeklärt") }
+                sourceLine?.takeIf { it.originalText == originals[index] }?.quantityText?.let { Text("Gedruckte Mengenangabe: $it · Lagerbasis bleibt ungeklärt") }
                 Text("Die Produktzuordnung erzeugt hier keinen Lagerzugang. Nutzbare Menge, Einheit, Haltbarkeit und Ort später unter Käufe prüfen.")
             }
         }

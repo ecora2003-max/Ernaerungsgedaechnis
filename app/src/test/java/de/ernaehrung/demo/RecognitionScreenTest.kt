@@ -403,6 +403,73 @@ class RecognitionScreenTest {
         }
     }
 
+    private val correctedScan = "TESTMARKT\n30.10.2026\nTOFU 200 g 1,99 A\nHAFER 400 g 2,00 B\nSUMME 3,99"
+    private val riceLine = "REIS 500 g 1,99 A"
+    private val firstPicker = "Produktvorschlag der Bonposition 1"
+
+    private fun openReceiptWithManuallyChosenTofu(): Pair<LocalDataViewModel, String> {
+        val store = FoodStore(db) { clock }
+        val tofu = runBlocking {
+            val tofu = store.rememberProduct("tofu", ProductInput("Testtofu"))
+            val oats = store.rememberProduct("hafer", ProductInput("Testhafer"))
+            store.rememberProduct("reis", ProductInput("Testreis"))
+            store.saveAlias("hafer-alias", AliasInput(oats, "HAFER 400 g", "TESTMARKT", AliasKind.RECEIPT,
+                reason = "Zweite Packung geprüft"), confirmed = true)
+            store.saveReceiptScan("twofoods", correctedScan, "MANUAL_TEXT")
+            tofu
+        }
+        val model = mount()
+        tap("Bon & OCR"); tap("Bonentwurf prüfen twofoods")
+        rule.waitUntil(15_000) { rule.waitForIdle(); model.receiptReview.value.review != null }
+        tap("Bonposition 1 prüfen")
+        choose(firstPicker, tofu)
+        rule.onNodeWithText("Gedruckte Mengenangabe: 200 g · Lagerbasis bleibt ungeklärt").assertExists()
+        return model to tofu
+    }
+
+    @Test fun replacingReceiptIdentityAfterManualSelectionSavesOnlyTheUnchangedOtherProduct() {
+        val (model, tofu) = openReceiptWithManuallyChosenTofu()
+        val oats = requireNotNull(model.receiptReview.value.review?.matches?.get(1)?.reusableVersionId)
+        field("Gelesener Originaltext 1 · optional", riceLine)
+        field("Geprüfte Positionsbezeichnung 1", "Reis")
+        field("Grund / Herkunft der Bonbestätigung", "Erste Warenzeile am Testbon korrigiert")
+        tap("Bonangaben geprüft und diesen Einkauf tatsächlich bezahlt · kein Lagerzugang")
+        tap("Geprüften Bon als bezahlten Einkauf übernehmen"); saved(model)
+        runBlocking {
+            val dao = db.foodDao()
+            val receipt = dao.receipts().single()
+            val rows = dao.receiptLines(receipt.id)
+            val corrected = rows.single { it.originalText == riceLine }
+            assertEquals("Reis", corrected.interpretedName)
+            assertNull("Corrected rice line still records the previously chosen tofu ($tofu)", corrected.versionId)
+            assertEquals(199L, corrected.totalCents)
+            assertEquals(oats, rows.single { it.originalText == "HAFER 400 g 2,00 B" }.versionId)
+            assertEquals(399L, receipt.totalCents)
+            assertEquals(correctedScan, dao.receiptScan("twofoods")?.rawText)
+            assertEquals(1, dao.purchases().size)
+            assertTrue(dao.stockMovementSnapshotRows().isEmpty() && dao.allPaidPrices().isEmpty())
+        }
+    }
+
+    @Test fun changedReceiptSourceDropsOldPrintedQuantityAndOnlyFreshChoiceSurvivesPriceEditing() {
+        val (model, tofu) = openReceiptWithManuallyChosenTofu()
+        field("Gelesener Originaltext 1 · optional", riceLine)
+        rule.onNodeWithText("Gedruckte Mengenangabe: 200 g · Lagerbasis bleibt ungeklärt").assertDoesNotExist()
+        rule.onNodeWithTag(firstPicker).assertTextContains("Produktversion ungeklärt")
+        val rice = model.state.value.versions.single { it.name == "Testreis" }
+        choose(firstPicker, tofu)
+        field("Geprüfte Positionsbezeichnung 1", "Geprüfter Reis")
+        rule.onNodeWithTag(firstPicker).assertTextContains("Produktversion ungeklärt")
+        choose(firstPicker, rice.id)
+        rule.onNodeWithText("Produktversion zur korrigierten Position manuell gewählt").assertExists()
+        field("Geprüfter Positionsbetrag 1 in EUR · optional", "2,01")
+        rule.onNodeWithTag(firstPicker).assertTextContains("Testreis · v1 · ${rice.id.take(8)}")
+        runBlocking {
+            assertEquals(correctedScan, db.foodDao().receiptScan("twofoods")?.rawText)
+            assertTrue(db.foodDao().purchases().isEmpty())
+        }
+    }
+
     @Test @Config(qualifiers = "w320dp-h640dp-mdpi")
     fun multilineReceiptReviewUsesMerchantAliasKeepsUnresolvedLineAndWritesOnlyEditedConfirmedPayment() {
         val version = runBlocking {
