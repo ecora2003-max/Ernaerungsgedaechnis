@@ -31,6 +31,88 @@ class FefoMealUiTest {
     @get:Rule val rule = createAndroidComposeRule<MainActivity>()
     private fun tap(text: String) = rule.onNodeWithText(text).performScrollTo().performClick()
 
+    private fun openEditor(models: ViewModelStore, store: FoodStore): LocalDataViewModel {
+        val model = ViewModelProvider(models, object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T = LocalDataViewModel(store) as T
+        })[LocalDataViewModel::class.java]
+        rule.runOnUiThread { rule.activity.setContent { DemoTheme {
+            Column(Modifier.verticalScroll(rememberScrollState())) { LocalDataContent(model, "Ernährung") }
+        } } }
+        return model
+    }
+
+    @Test fun preciseMealTimeReplacesTheDateOnlyProposalAndRequiresNewConsent() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(rule.activity.applicationContext, FoodDatabase::class.java).build()
+        val models = ViewModelStore()
+        try {
+            val day = AppCalendar.today().minusDays(1)
+            fun at(hour: Int) = day.atTime(hour, 0).atZone(java.time.ZoneId.of("Europe/Berlin")).toInstant().toEpochMilli()
+            var clock = at(8)
+            val store = FoodStore(db) { clock }
+            val version = store.rememberProduct("timed-product", ProductInput("Reis"))
+            val location = store.addLocation("timed-location", "Speisekammer", true)
+            val older = store.receive("older", BatchInput(version, location, 100_000, day.toString(),
+                useBy = day.plusDays(2).toString(), release = ReleaseStatus.RELEASED), true)
+            val reserve = store.receive("reserve", BatchInput(version, location, 100_000, day.toString(),
+                useBy = day.plusDays(4).toString(), release = ReleaseStatus.RELEASED), true)
+            clock = at(11)
+            val late = store.receive("late", BatchInput(version, location, 100_000, day.toString(),
+                useBy = day.plusDays(1).toString(), release = ReleaseStatus.RELEASED), true)
+            store.reviewBatch("new-expiry", BatchReviewInput(older, null, day.toString(), null,
+                day.plusDays(5).toString(), null, null, ReleaseStatus.RELEASED, "Geprüft", "Spätere Prüfung", true), true)
+            store.reviewStorageLocation("new-name", StorageLocationReviewInput(location, null, null,
+                "Keller", true, "Spätere Umbenennung"), true)
+            clock = at(13)
+            val model = openEditor(models, store)
+            model.showDay(day.toString())
+            rule.waitUntil(25_000) {
+                rule.onAllNodesWithTag("nutrition_applied_day_$day").fetchSemanticsNodes().isNotEmpty() &&
+                    model.state.value.batches.size == 3
+            }
+            tap("Tatsächlichen Verzehr erfassen")
+            tap("Bestand nach FEFO")
+            rule.onNodeWithTag("Verzehr-Artikelversion").performScrollTo().performClick()
+            rule.onNodeWithTag("choose_$version").performScrollTo().performClick()
+            rule.onNodeWithText("Mahlzeit / Beschreibung").performScrollTo().performTextReplacement("Frühstück")
+            rule.onNodeWithText("Gegessene Menge in g").performScrollTo().performTextReplacement("25")
+            rule.onNodeWithTag("meal_fefo_$late").assertTextContains("25 g", substring = true)
+            tap("Tatsächlich gegessen · lokal speichern")
+            tap("Verzehrzeit und Erfassungsqualität")
+            val time = rule.onNodeWithTag("meal_time_input")
+            time.performScrollTo().performTextReplacement("09:00")
+            rule.waitUntil(25_000) { rule.onAllNodesWithTag("meal_fefo_$older").fetchSemanticsNodes().size == 1 }
+            rule.onNodeWithTag("meal_fefo_$older").assertTextContains("Speisekammer", substring = true)
+            rule.onNodeWithText("Verbrauchsdatum: ${day.plusDays(2)} · MHD: unbekannt").assertExists()
+            rule.onNodeWithTag("meal_fefo_$late").assertDoesNotExist()
+            rule.onNodeWithTag("meal_fefo_limit_$late").assertTextContains("Zugang erst nach der Verzehrzeit", substring = true)
+            rule.onNodeWithText("Tatsächlich gegessen · lokal speichern").assertIsOff()
+            tap("Tatsächlich gegessen · lokal speichern")
+            time.performScrollTo().performTextReplacement("25:99")
+            rule.onNodeWithText("Tatsächlich gegessen · lokal speichern").assertDoesNotExist()
+            rule.onNodeWithText("Verzehr lokal buchen").assertIsNotEnabled()
+            assertEquals(0, db.foodDao().consumptionCount())
+            time.performScrollTo().performTextReplacement("09:00")
+            rule.waitUntil(25_000) { rule.onAllNodesWithTag("meal_fefo_$older").fetchSemanticsNodes().size == 1 }
+            rule.onNodeWithText("Tatsächlich gegessen · lokal speichern").assertIsOff()
+            tap("Tatsächlich gegessen · lokal speichern")
+            rule.onNodeWithText("Tatsächlich gegessen · lokal speichern").assertIsOn()
+            rule.onNodeWithTag("Verzehr lokal buchen").performScrollTo().assertIsEnabled().performClick()
+            rule.waitUntil(25_000) { rule.waitForIdle(); model.saveState.value.message != null }
+            assertTrue(model.saveState.value.message, model.saveState.value.succeeded)
+            rule.waitUntil(25_000) {
+                runCatching { rule.onNodeWithTag("active_meal_count").assertTextContains("1 aktive", substring = true); true }.getOrDefault(false)
+            }
+            assertEquals(at(9), db.foodDao().activeMeals(day.toString()).single().occurredAt)
+            assertEquals(75_000L, db.foodDao().balance(older))
+            assertEquals(100_000L, db.foodDao().balance(late))
+            assertEquals(100_000L, db.foodDao().balance(reserve))
+        } finally {
+            rule.runOnUiThread { models.clear() }
+            db.close()
+        }
+    }
+
     @Test fun changedFefoProposalNeedsFreshConsentThenOneMealConsumesAllAllocationsAtomically() = runBlocking {
         val db = Room.inMemoryDatabaseBuilder(rule.activity.applicationContext, FoodDatabase::class.java).build()
         val models = ViewModelStore()
@@ -44,13 +126,7 @@ class FefoMealUiTest {
                 day.toString(), useBy = day.plusDays(1).toString(), release = ReleaseStatus.RELEASED), true)
             val later = store.receive("fefo-later", BatchInput(version, location, 60_000L,
                 day.toString(), useBy = day.plusDays(3).toString(), release = ReleaseStatus.RELEASED), true)
-            val model = ViewModelProvider(models, object : ViewModelProvider.Factory {
-                @Suppress("UNCHECKED_CAST")
-                override fun <T : ViewModel> create(modelClass: Class<T>): T = LocalDataViewModel(store) as T
-            })[LocalDataViewModel::class.java]
-            rule.runOnUiThread { rule.activity.setContent { DemoTheme {
-                Column(Modifier.verticalScroll(rememberScrollState())) { LocalDataContent(model, "Ernährung") }
-            } } }
+            val model = openEditor(models, store)
             rule.waitUntil(25_000) {
                 // The independently loaded day panel changes the layout above
                 // this fold. Click only after that actual report and the stock

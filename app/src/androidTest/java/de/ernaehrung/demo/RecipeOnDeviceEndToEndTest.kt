@@ -8,9 +8,13 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
@@ -24,7 +28,12 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.isPopup
+import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.viewModelScope
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -34,6 +43,8 @@ import de.ernaehrung.demo.data.integration.RecipeOfflineDraftGenerator
 import de.ernaehrung.demo.data.local.*
 import de.ernaehrung.demo.ui.DemoTheme
 import de.ernaehrung.demo.ui.screens.RecipeDraftImportPanel
+import de.ernaehrung.demo.ui.screens.LocalDataContent
+import de.ernaehrung.demo.ui.LocalDataViewModel
 import java.io.File
 import java.security.KeyStore
 import java.security.KeyPairGenerator
@@ -48,8 +59,11 @@ import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.job
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Rule
@@ -100,6 +114,79 @@ class RecipeOnDeviceEndToEndTest {
         compose.onNodeWithTag("recipe_draft_manual_review").assertIsNotEnabled()
         compose.onNodeWithTag("recipe_draft_save_confirmed").assertDoesNotExist()
         compose.runOnIdle { assertEquals(0, reviews) }
+    }
+
+    @Test fun weighedPiecePreviewShowsCurrentVersionAndConversionBeforeConsent() = runBlocking {
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Room.inMemoryDatabaseBuilder(target, FoodDatabase::class.java).build()
+        val store = FoodStore(db)
+        val model = LocalDataViewModel(store)
+        var focus: FocusManager? = null
+        fun finishEditing() = finishDeviceTextEditing(compose) { focus?.clearFocus(force = true) }
+        fun tap(tag: String) {
+            compose.waitUntil(25_000) { compose.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().size == 1 }
+            compose.onNodeWithTag(tag).performScrollTo().performClick()
+        }
+        try {
+            val product = ProductInput("Apfel", packageAmount = 500_000L, source = Source.USER, quality = Quality.CONFIRMED)
+            val original = store.rememberProduct("piece-product", product)
+            val productId = requireNotNull(db.foodDao().version(original)).productId
+            val version = store.rememberProduct("piece-revision", product.copy(name = "Apfel geprüft"),
+                productId, "Neue Produktfassung", original)
+            val baseline = db.foodDao().operationCount()
+            compose.runOnUiThread { compose.activity.setContent { DemoTheme {
+                focus = LocalFocusManager.current
+                Column(Modifier.systemBarsPadding().imePadding().verticalScroll(rememberScrollState())) {
+                    LocalDataContent(model, "Küche")
+                }
+            } } }
+            val raw = """
+                {"contractVersion":"1.0.0-draft","messageType":"recipe.draft",
+                 "meta":{"producer":"synthetic","traceId":"native-pieces","createdAt":"${OffsetDateTime.now()}"},
+                 "payload":{"draftId":"native-pieces","title":"Apfelstücke","portionCount":2,
+                   "ingredients":[{"label":"Apfel","foodTypeId":"apple","sourceStatus":"CONFIRMED",
+                     "quantity":{"amount":3,"unit":"piece","basis":"PIECE","confirmed":true}}],
+                   "steps":["Waschen"],"flags":{"considerStock":false,"considerShopping":false,"considerOffers":false},
+                   "warnings":[],"status":"DRAFT"}}
+            """.trimIndent()
+            compose.waitUntil(25_000) { compose.onAllNodes(hasText("Rezeptvorschläge und JSON-Import")).fetchSemanticsNodes().size == 1 }
+            compose.onNodeWithText("Rezeptvorschläge und JSON-Import").performScrollTo().performClick()
+            compose.onNodeWithTag("recipe_draft_json").performScrollTo().performTextReplacement(raw)
+            finishEditing()
+            tap("recipe_draft_json_inspect")
+            val weight = "recipe_draft_piece_mass_apple"
+            compose.waitUntil(25_000) { compose.onAllNodes(hasTestTag(weight)).fetchSemanticsNodes().size == 1 }
+            compose.onNodeWithTag(weight).assertIsNotEnabled()
+            compose.onNodeWithText("Unabhängig geprüfte Katalogversion").performScrollTo().performClick()
+            compose.onNode(hasText("Apfel geprüft · v2 · $version") and hasAnyAncestor(isPopup())).performClick()
+            tap("recipe_draft_basis_apple_PIECE")
+            tap("recipe_draft_state_apple_RAW")
+            fun review() { tap("recipe_draft_manual_review_checkbox"); tap("recipe_draft_manual_review") }
+            review()
+            val missing = "Das gewogene Gewicht je Stück fehlt für die geprüfte Produktversion."
+            compose.waitUntil(25_000) { compose.onAllNodes(hasText(missing)).fetchSemanticsNodes().size == 1 }
+            compose.onNodeWithText(missing).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithTag("recipe_draft_consent_confirm").assertDoesNotExist()
+            compose.onNodeWithTag(weight).performScrollTo().performTextReplacement("37,125")
+            finishEditing()
+            review()
+            val note = "Mengenbasis · RAW / PIECE · 3 Stück × 37,125 g/Stück (bestätigt)"
+            compose.waitUntil(25_000) { compose.onAllNodes(hasText(note)).fetchSemanticsNodes().size == 1 }
+            compose.onNodeWithText("Artikelversion $version · Menge in bestätigter Basiseinheit: 111,375")
+                .performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText(note).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithTag("recipe_draft_consent_checkbox").assertIsOff()
+            compose.onNodeWithTag("recipe_draft_consent_confirm").assertIsNotEnabled()
+            assertEquals(RecipeDraftHostGate.Status.READY_FOR_EXPLICIT_SAVE, model.recipeDraftConsentState.value.review?.status)
+            assertNull(model.recipeDraftConsentState.value.recordedDigest)
+            assertEquals(baseline, db.foodDao().operationCount())
+            assertTrue(db.foodDao().observeRecipes().first().isEmpty())
+            assertTrue(db.foodDao().stockMovementSnapshotRows().isEmpty())
+        } finally {
+            compose.runOnUiThread { compose.activity.setContent {} }
+            model.viewModelScope.coroutineContext.job.cancelAndJoin()
+            db.close()
+        }
     }
 
     @Test fun offlineDraftToAttestedRoomSaveProductionSeparateConsumptionAndRestart() = runBlocking {
@@ -369,6 +456,7 @@ class RecipeOnDeviceEndToEndTest {
         }
         class HeldRead(val alias: String) {
             val reads = AtomicInteger()
+            val readError = AtomicReference<Exception?>()
             val mainKeyAccesses = AtomicInteger()
             val decrypted = CountDownLatch(1)
             val release = CountDownLatch(1)
@@ -381,7 +469,12 @@ class RecipeOnDeviceEndToEndTest {
             // Hold the result only after real AndroidKeyStore decryption has released the file lock.
             fun <T : Any> read(load: () -> T?): T {
                 val first = reads.incrementAndGet() == 1
-                val value = checkNotNull(load()) { "Seeded ciphertext did not decrypt" }
+                val value = try {
+                    checkNotNull(load()) { "Seeded ciphertext did not decrypt" }
+                } catch (exception: Exception) {
+                    readError.compareAndSet(null, exception)
+                    throw exception
+                }
                 if (first) {
                     decrypted.countDown()
                     try {
@@ -391,6 +484,18 @@ class RecipeOnDeviceEndToEndTest {
                     } finally { returned.countDown() }
                 }
                 return value
+            }
+
+            fun awaitDecryption(kind: String) {
+                // The click schedules a LaunchedEffect. Advancing the test clock lets its frame start the IO read.
+                try {
+                    compose.waitUntil(25_000) { decrypted.count == 0L || readError.get() != null }
+                } catch (timeout: ComposeTimeoutException) {
+                    throw AssertionError("$kind restore did not decrypt (reader entries=${reads.get()}, " +
+                        "main-thread key accesses=${mainKeyAccesses.get()})", timeout)
+                }
+                readError.get()?.let { throw AssertionError("$kind restore failed before decryption", it) }
+                assertEquals("$kind ciphertext was not decrypted", 0L, decrypted.count)
             }
         }
         val jsonRead = HeldRead("eg.recipe.device.restore.json.$unique")
@@ -411,7 +516,7 @@ class RecipeOnDeviceEndToEndTest {
             recordedAt = 1L, changeReason = "synthetic device fixture"
         )
         val catalog = mutableStateOf(listOf(product("rice", 1), product("tomato", 1)))
-        fun tap(tag: String) = compose.onNodeWithTag(tag).performScrollTo().performClick()
+        fun tap(tag: String) = compose.onNodeWithTag(tag).performScrollTo().assertIsDisplayed().performClick()
         fun waitText(tag: String, value: String) = compose.waitUntil(25_000) {
             compose.onAllNodes(hasTestTag(tag) and hasText(value, substring = true)).fetchSemanticsNodes().size == 1
         }
@@ -430,7 +535,7 @@ class RecipeOnDeviceEndToEndTest {
             assertTrue(File(directory, "recipe-draft-encrypted-evidence-v1").isFile)
             compose.runOnUiThread {
                 compose.activity.setContent { DemoTheme {
-                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Column(Modifier.systemBarsPadding().verticalScroll(rememberScrollState())) {
                         RecipeDraftImportPanel(catalog.value, checkpointStore = jsonReader,
                             evidenceCheckpointStore = evidenceReader, onInvalidate = {}, onDiscardPending = {},
                             onReview = { _, _, _, _ -> fail("A restore must not initiate review") })
@@ -441,7 +546,7 @@ class RecipeOnDeviceEndToEndTest {
             assertEquals(0, jsonRead.reads.get())
             assertEquals(0, evidenceRead.reads.get())
             tap("recipe_draft_encrypted_restore")
-            assertTrue(jsonRead.decrypted.await(25, TimeUnit.SECONDS))
+            jsonRead.awaitDecryption("JSON")
             assertEquals(0, jsonRead.mainKeyAccesses.get())
             compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
             compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
@@ -463,7 +568,7 @@ class RecipeOnDeviceEndToEndTest {
             }
             assertEquals(0, evidenceRead.reads.get())
             tap("recipe_draft_evidence_restore")
-            assertTrue(evidenceRead.decrypted.await(25, TimeUnit.SECONDS))
+            evidenceRead.awaitDecryption("Evidence")
             assertEquals(0, evidenceRead.mainKeyAccesses.get())
             compose.runOnUiThread { catalog.value = catalog.value + product("rice", 2) }
             compose.onNodeWithTag("recipe_draft_evidence_restore").assertIsEnabled()

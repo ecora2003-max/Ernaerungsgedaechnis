@@ -16,6 +16,7 @@ import de.ernaehrung.demo.data.fitness.FitnessTimestampInput
 import de.ernaehrung.demo.data.fitness.FitnessTimestampRules
 import de.ernaehrung.demo.data.local.*
 import de.ernaehrung.demo.ui.*
+import kotlinx.coroutines.CancellationException
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.Instant
@@ -178,16 +179,26 @@ private fun LocalMealEditor(state: LocalDataState, date: String, blocked: Boolea
             }
         }
         val asOf = AppCalendar.today().toString()
-        val preview = if (mode == "Bestand nach FEFO") remember(state.versions, state.batches, state.locations, versionId, amount, date, asOf) {
+        val timedFefo = mode == "Bestand nach FEFO" && time.isNotBlank()
+        var refresh by remember { mutableIntStateOf(0) }
+        val preview = if (timedFefo) {
+            key(key, model, versionId, amount, date, time, offset, asOf, refresh,
+                state.versions, state.batches, state.locations, state.movements, state.operations) {
+                timedMealPreview(model, versionId, amount, date, time, offset)
+            }
+        } else if (mode == "Bestand nach FEFO") remember(state.versions, state.batches, state.locations, versionId, amount, date, asOf) {
             MealStockPreviews.build(state.versions, state.batches, state.locations, versionId,
                 amount.takeIf(String::isNotBlank)?.let { runCatching { Amounts.parse(it) }.getOrNull() }, date, asOf)
         } else null
         preview?.let { proposal ->
             Panel {
-                Section("Vorgeschlagene Chargenentnahmen", "Frühestes Haltbarkeitsdatum zuerst · noch keine Buchung")
+                Section("Vorgeschlagene Chargenentnahmen", if (timedFefo)
+                    "Chargenstand zur Verzehrzeit · frühestes Haltbarkeitsdatum zuerst · noch keine Buchung"
+                    else "Frühestes Haltbarkeitsdatum zuerst · noch keine Buchung")
                 proposal.issue?.let { Text(it) }
                 proposal.allocations.forEach { allocation ->
-                    val row = state.batches.single { it.batch.id == allocation.batchId }
+                    val rows = if (timedFefo) proposal.reviewedBatches else state.batches
+                    val row = rows.single { it.batch.id == allocation.batchId }
                     Text("${Amounts.format(allocation.amount)} ${row.unit.label} · ${row.locationName} · ${row.batch.id}",
                         Modifier.testTag("meal_fefo_${allocation.batchId}"))
                     Text("Verbrauchsdatum: ${row.batch.useBy ?: "unbekannt"} · MHD: ${row.batch.bestBefore ?: "unbekannt"}")
@@ -197,13 +208,20 @@ private fun LocalMealEditor(state: LocalDataState, date: String, blocked: Boolea
                         Modifier.testTag("meal_fefo_missing"))
                 }
                 proposal.excluded.forEach { excluded -> Text("${excluded.batchId}: ${excluded.reason.label}") }
+                if (timedFefo) {
+                    proposal.timeLimits.forEach { limit ->
+                        Text("${limit.batchId}: ${limit.reason}. Für diese Buchung verwendbar: ${Amounts.format(limit.available)} ${version?.baseUnit?.label.orEmpty()}",
+                            Modifier.testTag("meal_fefo_limit_${limit.batchId}"))
+                    }
+                    Action("Chargen zur Verzehrzeit erneut prüfen", true) { refresh++ }
+                }
                 Text("Alle angezeigten Entnahmen werden erst nach Bestätigung gemeinsam geprüft und gebucht. Änderungen am Vorschlag erfordern eine neue Bestätigung.")
             }
         }
         // This approval is deliberately live-only: any proposal/form change or
         // Activity recreation requires a fresh gesture, even if stock later
         // returns to a previously displayed combination.
-        var stockApproved by remember(key, preview?.digest, mode, version?.id, amount, date, name, note, time, offset, quality) { mutableStateOf(false) }
+        var stockApproved by remember(key, preview?.digest, mode, version?.id, amount, date, name, note, time, offset, quality, refresh) { mutableStateOf(false) }
         val gestureMatches = if (preview == null) confirmed else preview.complete && stockApproved
         if (preview == null || preview.complete) Check("Tatsächlich gegessen · lokal speichern", gestureMatches) {
             if (preview == null) confirmed = it else stockApproved = it
@@ -215,6 +233,7 @@ private fun LocalMealEditor(state: LocalDataState, date: String, blocked: Boolea
             val eventTime = time
             val eventOffset = offset
             val eventQuality = quality
+            if (timedFefo) stockApproved = false
             model.save(key) {
                 requireNotNull(selected) { "Artikelversion wählen." }
                 val parsed = quantity.takeIf { it.isNotBlank() }?.let(Amounts::parse)
@@ -228,11 +247,31 @@ private fun LocalMealEditor(state: LocalDataState, date: String, blocked: Boolea
                     else -> emptyList()
                 }
                 val occurredAt = mealOccurrence(date, eventTime, eventOffset, Instant.now())
-                consume(key, ConsumptionInput(selected.id, date, title, parsed, allocations,
-                    occurredAt = occurredAt, quality = eventQuality, note = notes), accept)
+                val input = ConsumptionInput(selected.id, date, title, parsed, allocations,
+                    occurredAt = occurredAt, quality = eventQuality, note = notes)
+                if (timedFefo) consumeReviewedTimedMeal(key, input, requireNotNull(selectedPreview?.digest), accept)
+                else consume(key, input, accept)
             }
         }
     }
+}
+
+@Composable
+private fun timedMealPreview(model: LocalDataViewModel, versionId: String, amount: String, date: String,
+    time: String, offset: String?): MealStockPreview {
+    val preview by produceState(MealStockPreview(issue = "Chargen zur Verzehrzeit werden geprüft.")) {
+        value = try {
+            require(versionId.isNotBlank()) { "Für den Bestandsvorschlag eine Artikelversion auswählen." }
+            require(amount.isNotBlank()) { "Für eine Lagerentnahme die tatsächlich gegessene Menge eingeben." }
+            val occurredAt = requireNotNull(mealOccurrence(date, time, offset, Instant.now()))
+            model.previewTimedMealStock(versionId, Amounts.parse(amount), date, occurredAt)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            MealStockPreview(issue = error.message ?: "Chargen zur Verzehrzeit konnten nicht geprüft werden.")
+        }
+    }
+    return preview
 }
 
 @Composable

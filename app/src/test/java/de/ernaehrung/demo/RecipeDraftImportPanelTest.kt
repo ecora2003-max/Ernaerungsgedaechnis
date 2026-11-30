@@ -577,17 +577,83 @@ class RecipeDraftImportPanelTest {
         rule.runOnIdle { assertEquals(0, reviews) }
     }
 
+    private fun version(id: String, name: String) = ProductVersionEntity(
+        id = id, productId = id.substringBefore("-v"), revision = 1,
+        name = name, brand = null, category = null, barcode = null,
+        baseUnit = BaseUnit.GRAM, packageAmount = null,
+        nutritionBasis = 100_000L, energyKcal = null, proteinGrams = null,
+        fatGrams = null, carbsGrams = null, source = Source.USER,
+        sourceDetail = null, quality = Quality.CONFIRMED,
+        recordedAt = System.currentTimeMillis() - 60_000L,
+        changeReason = "independent manual evidence fixture"
+    )
+
+    @Test fun weighedPieceMassIsEnteredForOneVersionAndStateAndDoesNotSurviveFormRestore() {
+        val catalog = listOf(version("first-v1", "Apfel A"), version("second-v1", "Apfel B"))
+        val checkpoint = object : RecipeDraftEncryptedEvidenceCheckpoint {
+            var saved: RecipeDraftEvidenceForm? = null
+            override fun save(form: RecipeDraftEvidenceForm) { saved = form }
+            override fun load() = saved
+            override fun discard() { saved = null }
+        }
+        val observed = mutableListOf<Long?>()
+        rule.runOnUiThread { rule.activity.setContent { DemoTheme {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                RecipeDraftImportPanel(catalog, evidenceCheckpointStore = checkpoint,
+                    onInvalidate = {}, onDiscardPending = {}, onReview = { _, _, confirmations, _ ->
+                        observed += confirmations.getValue("apple").pieceMassMilliGrams
+                    })
+            }
+        } } }
+        val json = """
+            {"contractVersion":"1.0.0-draft","messageType":"recipe.draft",
+             "meta":{"producer":"synthetic","traceId":"piece-ui","createdAt":"${OffsetDateTime.now()}"},
+             "payload":{"draftId":"pieces","title":"Äpfel","portionCount":2,
+               "ingredients":[{"label":"Apfel","foodTypeId":"apple","sourceStatus":"CONFIRMED",
+                 "quantity":{"amount":3,"unit":"piece","basis":"PIECE","confirmed":true}}],
+               "steps":["Waschen"],"flags":{"considerStock":false,"considerShopping":false,"considerOffers":false},
+               "warnings":[],"status":"DRAFT"}}
+        """.trimIndent()
+        rule.onNodeWithText("Rezeptvorschläge und JSON-Import").performClick()
+        rule.onNodeWithTag("recipe_draft_json").performTextInput(json)
+        val tag = "recipe_draft_piece_mass_apple"
+        inspectAndWait(tag)
+        val mass = rule.onNodeWithTag(tag)
+        mass.assertIsNotEnabled()
+        fun choose(label: String) {
+            rule.onNodeWithText("Unabhängig geprüfte Katalogversion").performScrollTo().performClick()
+            rule.onNode(hasText(label) and hasAnyAncestor(isPopup())).performClick()
+            tap("recipe_draft_basis_apple_PIECE")
+            tap("recipe_draft_state_apple_RAW")
+        }
+        fun submit() { tap("recipe_draft_manual_review_checkbox"); tap("recipe_draft_manual_review") }
+        fun assertEmpty() = mass.assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
+        choose("Apfel A · v1 · first-v1")
+        mass.performScrollTo().performTextReplacement("37,125")
+        submit()
+        rule.runOnIdle { assertEquals(listOf(37_125L), observed) }
+        tap("recipe_draft_state_apple_COOKED")
+        assertEmpty()
+        mass.performScrollTo().performTextReplacement("40")
+        choose("Apfel B · v1 · second-v1")
+        assertEmpty()
+        mass.performScrollTo().performTextReplacement("9".repeat(1024))
+        assertEmpty()
+        rule.onNodeWithTag("recipe_draft_import_error").assertTextContains("Stückgewicht zu lang", substring = true)
+        mass.performScrollTo().performTextReplacement("0")
+        submit()
+        rule.onNodeWithTag("recipe_draft_import_error").assertTextContains("Stückgewicht prüfen", substring = true)
+        rule.runOnIdle { assertEquals(1, observed.size) }
+        mass.performScrollTo().performTextReplacement("41,25")
+        tap("recipe_draft_evidence_save")
+        tap("recipe_draft_evidence_restore")
+        rule.waitUntil(10_000) { rule.onAllNodes(hasTestTag(tag) and SemanticsMatcher.expectValue(
+            SemanticsProperties.EditableText, AnnotatedString(""))).fetchSemanticsNodes().isNotEmpty() }
+        submit()
+        rule.runOnIdle { assertEquals(listOf(37_125L, null), observed) }
+    }
+
     @Test fun allergenAndDietReviewBelongsToTheExactSelectedProductVersion() {
-        fun version(id: String, name: String) = ProductVersionEntity(
-            id = id, productId = id.substringBefore("-v"), revision = 1,
-            name = name, brand = null, category = null, barcode = null,
-            baseUnit = BaseUnit.GRAM, packageAmount = null,
-            nutritionBasis = 100_000L, energyKcal = null, proteinGrams = null,
-            fatGrams = null, carbsGrams = null, source = Source.USER,
-            sourceDetail = null, quality = Quality.CONFIRMED,
-            recordedAt = System.currentTimeMillis() - 60_000L,
-            changeReason = "independent manual evidence fixture"
-        )
         val catalog = listOf(
             version("rice-v1", "Reis geprüft"),
             version("beans-v1", "Bohnen geprüft"),

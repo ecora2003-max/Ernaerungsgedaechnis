@@ -1,5 +1,6 @@
 package de.ernaehrung.demo.data.integration
 
+import de.ernaehrung.demo.data.local.Amounts
 import de.ernaehrung.demo.data.local.BaseUnit
 import de.ernaehrung.demo.data.local.RecipeInput
 import de.ernaehrung.demo.data.local.RecipeItemInput
@@ -303,8 +304,12 @@ internal object RecipeDraftHostGate {
                     val milli = try { Math.multiplyExact(amount, factor) }
                     catch (_: ArithmeticException) { null }
                     if (milli == null || milli !in 1..MAX_MILLI) blockers += "AMOUNT_OVERFLOW"
-                    else items += RecipeItemInput(confirmedVersionId, milli,
-                        "${line.state.name} / ${line.basis.name}")
+                    else {
+                        val basisNote = "${line.state.name} / ${line.basis.name}"
+                        val note = if (line.unit == UnitCode.PIECE)
+                            "$basisNote · $amount Stück × ${Amounts.format(factor)} g/Stück (bestätigt)" else basisNote
+                        items += RecipeItemInput(confirmedVersionId, milli, note)
+                    }
                 }
             }
         }

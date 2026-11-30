@@ -327,6 +327,8 @@ class LocalDataViewModel internal constructor(
     val saveState = saving.asStateFlow()
     fun newOperation() { if (!saving.value.busy) saving.value = SaveState() }
     suspend fun operationDetails(id: String) = store.operationDetails(id)
+    internal suspend fun previewTimedMealStock(versionId: String, amount: Long, date: String, occurredAt: Long) =
+        store.previewTimedMealStock(versionId, amount, date, occurredAt)
 
     fun save(operationId: String, action: suspend FoodStore.() -> String) {
         if (saving.value.busy || saving.value.succeeded) return

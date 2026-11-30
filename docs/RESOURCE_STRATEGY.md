@@ -145,3 +145,16 @@ Die vorhandene Linux-Phasenmessung um die bestehenden API26-/API35-Build- und Su
 
 26 lokale historische GitHub-Originalkopien (#323 fünf, #326 neun, #327 zwölf ZIPs; zusammen 277.824.725 B) wurden **erneut** vollständig aus bereits privaten Drive-Ordnern zurückgelesen: jeder Byteblock und SHA-256 identisch. Vor Freigabe bestätigten alle fünf Spezialisten und Hauptagent keine aktive lokale Abhängigkeit. Direkt vor Entfernen erneut Pfad, Größe, Dateiblöcke, SHA, device/inode/nlink und Prozessargumente/FDs/Memory Maps geprüft (0 Referenzen). Keine aktiven #329-Originale, Metadaten/Referenzframes oder ID-JSONs entfernt. `/tmp` frei 2.129.010.688 → 2.406.891.520 B, +277.880.832 B exakt; hostweites MemAvailable +284.295.168 B (Momentaufnahmen). Alle 26 privaten Originale und Indizes anschließend unverändert vorhanden. Private Pfad-/Messliste im kontrollierten Sitzungsstand; öffentliche Dokumentation enthält keine Drive-Datei-IDs. Kein globaler Cache, Git-Blob oder produktive Datei gelöscht.
 
+**Weitere reversibel entlastete Worktrees:** Nach zentraler Besitzer-/Slotabstimmung `eg-stock-cause` und `eg-governance` jeweils sechs historische APK-Dateien/401.893.516 B exakt gegen Git-Blobs geprüft, nur isolierte Sparse-Arbeitskopien angepasst. Messung je +401.801.216 B auf Workspace, gesamt +803.602.432 B. Alle übrigen geänderten/ungeänderten Pfade und Configs erhalten. `eg-ime-scroll` bereits sparse, unverändert; kompletter Integrator vollständig.
+
+### Unabhängiger Telemetrie-Audit ohne Extraktion
+
+`tools/check_runner_resource_observation.py` recomputiert die veröffentlichten Ressourcenaggregate aus den Originalsamples, prüft Original-ZIP-SHA, exakt ein JSON-Mitglied, Repo/Commit/Run/Attempt/Phase und Szenario oder Workload; bei gemeinsamer Visual-APK-Produktion auch Artifact-ID/Manifest-SHA/Producer-Attempt. Keine zusätzlichen Video-/APK-Kopien. Format/Clock, Werte, Anzahl, Status und Exit werden geprüft; `SAMPLED` ist kein App-PASS. Fünf gezielte Hosttests einschließlich manipulierter IDs/Aggregatwerte, fehlender Visual-APK-Identität und rückläufigem CPU-Gesamtzähler. Am tatsächlich publizierten [#329 Katalog-Ressourcenarchiv 15339158070](https://github.com/ecora2003-max/Ernaerungsgedaechnis/actions/runs/46333897373/artifacts/15339158070), SHA256 `452e95ba661bcf89141ea80d25dcf89774c69a3b5c325c209642d785016aa612`, alle drei JSONs ohne Extraktion rückgerechnet:
+
+| Phase | Dauer | Host CPU | Min MemAvailable | Exit |
+| --- | ---: | ---: | ---: | ---: |
+| Aufnahme | 54,638 s | 80,752 % | 11.275.534.336 B | 0 |
+| Nachanalyse | 2,001 s | 59,184 % | 15.358.226.432 B | 0 |
+| Ohne Aufnahme (Profilprüfung rot) | 50,736 s | 80,083 % | 11.576.565.760 B | 1 |
+
+Unterschiedliches Rohprofil und fehlgeschlagenes Kontrollgate: Zahlen sind getrennte Ressourcenbeobachtungen, **kein** gültiger Video-Overhead-Vergleich. Neuer API35-Paarnachweis erforderlich.

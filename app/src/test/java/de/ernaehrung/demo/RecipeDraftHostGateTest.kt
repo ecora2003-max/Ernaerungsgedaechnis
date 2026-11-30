@@ -238,7 +238,13 @@ class RecipeDraftHostGateTest {
         assertEquals(Gate.Status.REVIEW_REQUIRED, missing.status)
         val ready = Gate.review(draft(lines = listOf(piece)), request(),
             mapOf("rice" to host.copy(confirmedPieceMassMilliGrams = 125_000L)))
-        assertEquals(375_000L, ready.input!!.ingredients.single().amount)
+        val ingredient = ready.input!!.ingredients.single()
+        assertEquals(375_000L, ingredient.amount)
+        assertEquals("RAW / PIECE · 3 Stück × 125 g/Stück (bestätigt)", ingredient.note)
+        val excessive = Gate.review(draft(lines = listOf(piece)), request(),
+            mapOf("rice" to host.copy(confirmedPieceMassMilliGrams = Long.MAX_VALUE)))
+        assertTrue("AMOUNT_OVERFLOW" in excessive.blockers)
+        assertNull(excessive.input)
     }
 
     @Test fun overflowZeroUnknownAndDuplicateVersionFailClosed() {

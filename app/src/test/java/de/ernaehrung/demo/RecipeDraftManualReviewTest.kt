@@ -83,6 +83,33 @@ class RecipeDraftManualReviewTest {
         assertNotNull(reviewed.input)
     }
 
+    @Test fun pieceConversionRequiresASeparateMassForTheExactProductVersionAndPreparation() {
+        val raw = json(status = "CONFIRMED").replace("\"amount\":200,\"unit\":\"g\",\"basis\":\"NET\"",
+            "\"amount\":3,\"unit\":\"piece\",\"basis\":\"PIECE\"")
+        val draft = imported(raw)
+        val base = Manual.Choice("v1", Gate.Basis.PIECE, Gate.State.RAW)
+        val rows = listOf(catalog().copy(packageAmount = 500_000L))
+        fun review(mass: Manual.MeasuredPieceMass?): Gate.Review {
+            val checked = Manual.prepare(draft, rows, mapOf("rice" to base.copy(measuredPieceMass = mass)),
+                emptySet(), true, nowMillis)
+            val facts = RecipeCatalogEvidence.resolve(draft.draft.lines, rows, checked.confirmations, nowMillis)
+            return RecipeDraftV1Import.review(raw, checked.request, facts, checked.reviewedStates, now)
+        }
+        val missing = review(null)
+        assertTrue("UNCONFIRMED_PIECE_SIZE" in missing.gaps)
+        assertNull(missing.input)
+        val mass = Manual.MeasuredPieceMass("v1", Gate.State.RAW, 37_125L)
+        val ingredient = review(mass).input!!.ingredients.single()
+        assertEquals(111_375L, ingredient.amount)
+        assertEquals("RAW / PIECE · 3 Stück × 37,125 g/Stück (bestätigt)", ingredient.note)
+        for (invalid in listOf(mass.copy(versionId = "v2"), mass.copy(state = Gate.State.COOKED),
+            mass.copy(milliGrams = 0), mass.copy(milliGrams = -1), mass.copy(milliGrams = Long.MAX_VALUE))) {
+            rejects { review(invalid) }
+        }
+        rejects { Manual.prepare(imported(), rows, mapOf("rice" to base.copy(basis = Gate.Basis.NET,
+            measuredPieceMass = mass)), emptySet(), true, nowMillis) }
+    }
+
     @Test fun generatorClaimsNeverReplaceExplicitUserReview() {
         val modelClaim = imported(json(status = "CONFIRMED"))
         rejects { Manual.prepare(modelClaim, listOf(catalog()), emptyMap(),

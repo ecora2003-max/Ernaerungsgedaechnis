@@ -10,7 +10,8 @@ internal data class MealStockPreview(
     val missing: Long? = null,
     val issue: String? = null,
     val digest: String? = null,
-    val timeLimits: List<MealStockTimeLimit> = emptyList()
+    val timeLimits: List<MealStockTimeLimit> = emptyList(),
+    val reviewedBatches: List<BatchRow> = emptyList()
 ) {
     val complete get() = issue == null && missing == 0L && allocations.isNotEmpty() && digest != null
 }
@@ -133,5 +134,10 @@ internal suspend fun timedMealStockPreview(dao: FoodDao, versionId: String, amou
     }
     val preview = MealStockPreviews.build(listOf(version), available, oldLocations, versionId, amount, date, date)
     val digest = WriteRules.fingerprint("TIMED_MEAL_STOCK_V1", occurredAt, current.digest, historical.digest, preview.digest, provenance)
-    return preview.copy(excluded = excluded, digest = digest, timeLimits = limits)
+    val allocatedIds = preview.allocations.mapTo(mutableSetOf()) { it.batchId }
+    val historicalLocations = oldLocations.associateBy { it.id }
+    return preview.copy(excluded = excluded, digest = digest, timeLimits = limits,
+        reviewedBatches = available.filter { it.batch.id in allocatedIds }.map { row ->
+            row.copy(locationName = historicalLocations.getValue(row.batch.locationId).name)
+        })
 }

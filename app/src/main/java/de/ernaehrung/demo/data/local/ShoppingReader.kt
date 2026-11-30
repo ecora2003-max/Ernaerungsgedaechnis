@@ -22,9 +22,10 @@ internal class ShoppingReader(private val db: FoodDatabase, private val now: () 
         listOf(scope.startsOn, scope.endsOn, scope.purchaseOn).forEach(WriteRules::date)
         require(ChronoUnit.DAYS.between(LocalDate.parse(scope.startsOn), LocalDate.parse(scope.endsOn)) in 0..55) { "Einkaufsausschnitt zwischen einem und 56 Tagen wählen." }
         // Purchase-date and planning cutoffs must share one Berlin-local day.
-        val today = Instant.ofEpochMilli(now()).atZone(ZoneId.of("Europe/Berlin")).toLocalDate().toString()
+        val capturedAt = now()
+        val today = Instant.ofEpochMilli(capturedAt).atZone(ZoneId.of("Europe/Berlin")).toLocalDate().toString()
         require(scope.purchaseOn >= today) { "Einkaufsplanung mit heutigem Bestand nicht auf einen vergangenen Einkaufstag rückdatieren." }
-        val planning = PlanningReader(db, now).report(scope.startsOn, scope.endsOn)
+        val planning = PlanningReader(db) { capturedAt }.report(scope.startsOn, scope.endsOn)
         val prices = dao.prices(); val budgets = dao.budgets()
         val replacedPrices = prices.mapNotNull { it.supersedesId }.toSet()
         val replacedBudgets = budgets.mapNotNull { it.supersedesId }.toSet()
@@ -70,7 +71,7 @@ internal class ShoppingReader(private val db: FoodDatabase, private val now: () 
         val through = selectedBudget?.endsOn?.let { minOf(it, today) }
         val expenses = if (limit != null && through != null && selectedBudget.startsOn <= through &&
             ChronoUnit.DAYS.between(LocalDate.parse(selectedBudget.startsOn), LocalDate.parse(through)) <= 365)
-            ExpenseReader(db, now).report(ExpenseScope(selectedBudget.startsOn, through)) else null
+            ExpenseReader(db) { capturedAt }.report(ExpenseScope(selectedBudget.startsOn, through)) else null
         val remaining = if (limit != null && expenses?.totalCents != null) limit - expenses.totalCents else null
         val knownPaid = expenses?.knownSubtotalCents
         ShoppingReport(scope, today, items, prices, budgets, subtotal, total, incomplete,

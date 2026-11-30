@@ -1,5 +1,6 @@
 package de.ernaehrung.demo.ui.screens
 
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,6 +21,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -31,6 +33,8 @@ import de.ernaehrung.demo.data.integration.RecipeOfflineAllergenEvidence
 import de.ernaehrung.demo.data.integration.RecipeDraftManualReview
 import de.ernaehrung.demo.data.integration.RecipeDraftV1Import
 import de.ernaehrung.demo.data.integration.RecipeDraftHostGate as Gate
+import de.ernaehrung.demo.data.local.Amounts
+import de.ernaehrung.demo.data.local.BaseUnit
 import de.ernaehrung.demo.data.local.ProductVersionEntity
 import de.ernaehrung.demo.data.local.RecipeDraftEvidenceForm
 import de.ernaehrung.demo.data.local.RecipeDraftEncryptedEvidenceCheckpoint
@@ -142,6 +146,7 @@ internal fun RecipeDraftImportPanel(
     var versionIds by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var bases by remember { mutableStateOf<Map<String, Gate.Basis>>(emptyMap()) }
     var states by remember { mutableStateOf<Map<String, Gate.State>>(emptyMap()) }
+    var pieceMassText by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var allergenAnswers by remember { mutableStateOf<Map<Pair<String, String>, Boolean?>>(emptyMap()) }
     var dietAnswers by remember { mutableStateOf<Map<Pair<String, String>, Boolean?>>(emptyMap()) }
     var restrictionsText by remember { mutableStateOf("") }
@@ -154,6 +159,12 @@ internal fun RecipeDraftImportPanel(
         reviewed = false
         onInvalidate()
     }
+    fun clearProductChoices() {
+        versionIds = emptyMap()
+        bases = emptyMap()
+        states = emptyMap()
+        pieceMassText = emptyMap()
+    }
     fun invalidateGeneratedDraft() {
         // A new serving count or exclusion must not retain an old JSON
         // preview, evidence checkpoint or pending FoodStore consent.
@@ -163,7 +174,7 @@ internal fun RecipeDraftImportPanel(
         json = ""
         imported = null
         reviewed = false
-        versionIds = emptyMap(); bases = emptyMap(); states = emptyMap()
+        clearProductChoices()
         allergenAnswers = emptyMap(); dietAnswers = emptyMap(); restrictionsText = ""
         rankingHint = null
         error = null
@@ -235,7 +246,7 @@ internal fun RecipeDraftImportPanel(
             rankingReviewed = false
             rankingHint = null
             imported = null
-            versionIds = emptyMap(); bases = emptyMap(); states = emptyMap()
+            clearProductChoices()
             allergenAnswers = emptyMap(); dietAnswers = emptyMap(); restrictionsText = ""; reviewed = false
             evidenceCheckpoint.discard()
         }
@@ -288,7 +299,7 @@ internal fun RecipeDraftImportPanel(
                 checkpoint.discard()
                 evidenceCheckpoint.discard()
                 invalidate()
-                versionIds = emptyMap(); bases = emptyMap(); states = emptyMap()
+                clearProductChoices()
                 allergenAnswers = emptyMap(); dietAnswers = emptyMap()
                 restrictionsText = offlineRestrictionsText
                 json = raw; imported = inspected; error = null
@@ -329,7 +340,7 @@ internal fun RecipeDraftImportPanel(
                     invalidate()
                     json = saved
                     imported = null
-                    versionIds = emptyMap(); bases = emptyMap(); states = emptyMap()
+                    clearProductChoices()
                     allergenAnswers = emptyMap(); dietAnswers = emptyMap(); restrictionsText = ""; reviewed = false
                     error = "JSON wiederhergestellt. Alle Nachweise neu prüfen und erneut ausdrücklich bestätigen."
                 }
@@ -368,7 +379,7 @@ internal fun RecipeDraftImportPanel(
                 json = ""
                 imported = null
                 error = null
-                versionIds = emptyMap(); bases = emptyMap(); states = emptyMap()
+                clearProductChoices()
                 allergenAnswers = emptyMap(); dietAnswers = emptyMap(); restrictionsText = ""
                 checkpoint.discard()
                 evidenceCheckpoint.discard()
@@ -393,7 +404,7 @@ internal fun RecipeDraftImportPanel(
                     invalidate()
                     imported = null
                     error = null
-                    versionIds = emptyMap(); bases = emptyMap(); states = emptyMap()
+                    clearProductChoices()
                     allergenAnswers = emptyMap(); dietAnswers = emptyMap(); restrictionsText = ""
                     json = next
                 }
@@ -570,7 +581,7 @@ internal fun RecipeDraftImportPanel(
                     checkpoint.discard()
                     evidenceCheckpoint.discard()
                     invalidate()
-                    versionIds = emptyMap(); bases = emptyMap(); states = emptyMap()
+                    clearProductChoices()
                     allergenAnswers = emptyMap(); dietAnswers = emptyMap(); restrictionsText = offlineRestrictionsText; reviewed = false
                     json = generated
                     imported = checked
@@ -663,6 +674,7 @@ internal fun RecipeDraftImportPanel(
                         error = "Kein gültiges Formular für genau diesen JSON-Entwurf vorhanden."
                     } else {
                         val ids = draft.lines.map { it.foodTypeId }.toSet()
+                        pieceMassText = emptyMap()
                         versionIds = saved.versionIds
                         bases = saved.bases.mapNotNull { (food, basis) ->
                             val line = draft.lines.singleOrNull { it.foodTypeId == food }
@@ -725,6 +737,7 @@ internal fun RecipeDraftImportPanel(
                             // silently follow a different catalog selection.
                             bases = bases - line.foodTypeId
                             states = states - line.foodTypeId
+                            pieceMassText = pieceMassText - line.foodTypeId
                             allergenAnswers = allergenAnswers.filterKeys { it.first != line.foodTypeId }
                             dietAnswers = dietAnswers.filterKeys { it.first != line.foodTypeId }
                         }
@@ -736,6 +749,7 @@ internal fun RecipeDraftImportPanel(
                         "recipe_draft_basis_${line.foodTypeId}_") { selected ->
                         evidenceCheckpoint.discard()
                         invalidate()
+                        if (selected != bases[line.foodTypeId]?.name) pieceMassText = pieceMassText - line.foodTypeId
                         bases = if (selected == "Ungeprüft") bases - line.foodTypeId
                         else bases + (line.foodTypeId to line.basis)
                     }
@@ -745,8 +759,34 @@ internal fun RecipeDraftImportPanel(
                         "recipe_draft_state_${line.foodTypeId}_") { selected ->
                         evidenceCheckpoint.discard()
                         invalidate()
+                        if (selected != states[line.foodTypeId]?.name) pieceMassText = pieceMassText - line.foodTypeId
                         states = if (selected == "Ungeprüft") states - line.foodTypeId
                         else states + (line.foodTypeId to Gate.State.valueOf(selected))
+                    }
+                    if (line.unit == Gate.UnitCode.PIECE) {
+                        val food = line.foodTypeId
+                        val text = pieceMassText[food].orEmpty()
+                        val gramVersion = eligible.any { it.id == versionIds[food] && it.baseUnit == BaseUnit.GRAM }
+                        val invalid = text.isNotEmpty() && runCatching { Amounts.parse(text) }.isFailure
+                        OutlinedTextField(
+                            value = text, onValueChange = { next ->
+                                evidenceCheckpoint.discard()
+                                invalidate()
+                                if (next.length > 32) {
+                                    pieceMassText = pieceMassText - food
+                                    error = "Stückgewicht zu lang. Bitte die gewogene Grammzahl erneut eingeben."
+                                } else {
+                                    pieceMassText = pieceMassText + (food to next)
+                                }
+                            },
+                            enabled = gramVersion && bases[food] == Gate.Basis.PIECE && states[food] != null,
+                            label = { Text("Gewogenes Gewicht je Stück (g)") },
+                            supportingText = { Text(if (invalid) "Positive Grammzahl mit höchstens drei Nachkommastellen eingeben."
+                                else "Für die gewählte Produktversion und den geprüften Zustand wiegen. Bei unbekanntem Gewicht leer lassen. Nach dem Laden erneut eingeben.") },
+                            singleLine = true, isError = invalid,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.fillMaxWidth().testTag("recipe_draft_piece_mass_$food")
+                        )
                     }
                     allergens.forEach { allergen ->
                         val key = line.foodTypeId to allergen
@@ -813,6 +853,12 @@ internal fun RecipeDraftImportPanel(
                                 },
                                 diets.associateWith { diet ->
                                     dietAnswers[line.foodTypeId to diet]
+                                },
+                                measuredPieceMass = pieceMassText[line.foodTypeId]?.takeIf(String::isNotEmpty)?.let { raw ->
+                                    val mass = runCatching { Amounts.parse(raw) }.getOrNull()
+                                        ?: throw IllegalArgumentException("invalid measured piece mass")
+                                    RecipeDraftManualReview.MeasuredPieceMass(versionIds.getValue(line.foodTypeId),
+                                        requireNotNull(states[line.foodTypeId]), mass)
                                 }
                             )
                         }
@@ -836,6 +882,8 @@ internal fun RecipeDraftImportPanel(
                                 "Allergenprüfung unvollständig. Jeden erfassten Ausschluss für jede Zutat separat beantworten."
                             "all confirmed diets need explicit per-line answers (unknown allowed)" ->
                                 "Ernährungsform unvollständig geprüft. Jede Vorgabe für jede Produktversion separat beantworten."
+                            "invalid measured piece mass", "piece mass must match the reviewed version and state" ->
+                                "Stückgewicht prüfen. Die gewogene Grammzahl muss zur gewählten Produktversion und zum Zustand passen."
                             "duplicate product version" ->
                                 "Dieselbe Produktversion wurde mehreren unterschiedlichen Zutaten zugeordnet. Zuordnung korrigieren."
                             "manual review of stale draft", "manual review predates draft creation" ->

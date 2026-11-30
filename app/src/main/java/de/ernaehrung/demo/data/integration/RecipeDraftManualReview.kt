@@ -1,5 +1,6 @@
 package de.ernaehrung.demo.data.integration
 
+import de.ernaehrung.demo.data.local.Amounts
 import de.ernaehrung.demo.data.local.BaseUnit
 import de.ernaehrung.demo.data.local.ProductVersionEntity
 import de.ernaehrung.demo.data.local.Quality
@@ -20,13 +21,16 @@ internal object RecipeDraftManualReview {
             known.filter { it.revision == highest }.singleOrNull()?.id
         }
 
+    data class MeasuredPieceMass(val versionId: String, val state: Gate.State, val milliGrams: Long)
+
     data class Choice(
         val versionId: String,
         val basis: Gate.Basis?,
         val state: Gate.State?,
         /** null means unknown; false requires an explicit negative user review. */
         val allergens: Map<String, Boolean?> = emptyMap(),
-        val diets: Map<String, Boolean?> = emptyMap()
+        val diets: Map<String, Boolean?> = emptyMap(),
+        val measuredPieceMass: MeasuredPieceMass? = null
     )
     data class Prepared(
         val request: Gate.Request,
@@ -116,10 +120,16 @@ internal object RecipeDraftManualReview {
                 "all confirmed diets need explicit per-line answers (unknown allowed)"
             }
             val state = requireNotNull(choice.state)
+            val measured = choice.measuredPieceMass
+            require(measured == null || (line.unit == Gate.UnitCode.PIECE &&
+                measured.versionId == version.id && measured.state == state &&
+                measured.milliGrams in 1..Amounts.MAX)) {
+                "piece mass must match the reviewed version and state"
+            }
             confirmations[line.foodTypeId] = RecipeCatalogEvidence.ConfirmedLine(
                 line.foodTypeId, version.id, version.revision, version.recordedAt,
                 nowMillis, version.baseUnit, choice.basis, state, choice.allergens.toMap(),
-                diets = choice.diets.toMap()
+                pieceMassMilliGrams = measured?.milliGrams, diets = choice.diets.toMap()
             )
             reviewedStates[line.foodTypeId] = state
         }

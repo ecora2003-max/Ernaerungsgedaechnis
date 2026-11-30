@@ -47,6 +47,7 @@ internal fun RecipeDraftConsentReview(
         if (!ready) {
             Text("Nicht freigegeben: aktuelle geprüfte Rezeptvorschau erforderlich.")
             (review.blockers + review.gaps).sorted().forEach { issue -> Text(when (issue) {
+                "UNCONFIRMED_PIECE_SIZE" -> "Das gewogene Gewicht je Stück fehlt für die geprüfte Produktversion."
                 "DIET_STATUS_UNKNOWN" -> "Ernährungsform noch unbekannt: jede gewählte Produktversion unabhängig prüfen."
                 "CONFIRMED_DIET_CONFLICT", "REFERENCE_DIET_CONFLICT" -> "Mindestens eine Zutat ist für die bestätigte Ernährungsform ungeeignet."
                 "FOREIGN_DIET_EVIDENCE" -> "Die Ernährungsform-Prüfung gehört nicht zu den aktuellen Vorgaben. Erneut prüfen."
@@ -59,6 +60,7 @@ internal fun RecipeDraftConsentReview(
         Text("Soll-Portionen: ${Amounts.format(recipe.yieldPortions)}")
         recipe.ingredients.forEach { ingredient ->
             Text("Artikelversion ${ingredient.versionId} · Menge in bestätigter Basiseinheit: ${ingredient.amount?.let(Amounts::format) ?: "unbekannt"}")
+            ingredient.note?.takeIf(String::isNotBlank)?.let { Text("Mengenbasis · $it") }
         }
         Text(recipe.steps)
         review.referenceReport?.let { report ->

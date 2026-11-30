@@ -2,10 +2,76 @@
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 from xml.etree import ElementTree as ET
+
+from run_android_backup_reinstall import APP, TEST, device_hash, packages
+
+
+SUITE_APKS = {APP: ("subjectApkSha256", "apk/debug/app-debug.apk"),
+             TEST: ("testApkSha256", "apk/androidTest/debug/app-debug-androidTest.apk")}
+DEVICE_ERRORS = (OSError, RuntimeError, ValueError, subprocess.SubprocessError)
+
+
+class SuiteDevice:
+    def __init__(self, serial, sdk, expected=None):
+        lines = subprocess.check_output(["adb", "devices", "-l"], text=True, timeout=6).strip().splitlines()
+        rows = [line.strip() for line in lines[1:] if line.strip()]
+        if not re.fullmatch(r"emulator-[0-9]+", serial) or sdk not in ("26", "35") or len(rows) != 1:
+            raise ValueError("Expected the selected disposable API 26/35 emulator only")
+        device = re.fullmatch(re.escape(serial) + r"\s+device\s+.*\btransport_id:([1-9][0-9]*)", rows[0])
+        if not device:
+            raise ValueError("Missing emulator transport identity")
+        self.transport = device[1]
+        self.identity = {"serial": serial, "sdk": sdk, "transportId": self.transport}
+        if expected is not None and self.identity != expected:
+            raise ValueError("Selected emulator changed after suite preflight")
+        if (self.command("shell", "getprop", "ro.kernel.qemu", timeout=5) != "1"
+                or self.command("shell", "getprop", "ro.build.version.sdk", timeout=5) != sdk):
+            raise ValueError("Expected the selected disposable API 26/35 emulator")
+
+    def command(self, *args, timeout=20):
+        # -t cannot silently redirect cleanup to a replacement device that acquired
+        # the same emulator serial after a disconnect.
+        return subprocess.check_output(["adb", "-t", self.transport, *args], text=True, timeout=timeout).strip()
+
+
+def begin(adb, marker):
+    inventory = packages(adb)
+    if "android" not in inventory or inventory.intersection(SUITE_APKS):
+        raise ValueError("Expected both suite APKs absent, including retained data")
+    marker.write_text(json.dumps(adb.identity))
+
+
+def inspect_suite_apks(adb, proof):
+    observed = proof["installedApks"] = {}
+    for package, (field, relative) in SUITE_APKS.items():
+        entry = observed[package] = {"status": "UNAVAILABLE", "buildPath": relative}
+        try:
+            path = adb.command("shell", "pm", "path", package, timeout=6)
+            if not re.fullmatch(r"package:/data/app/[A-Za-z0-9_./+=~-]+/base\.apk", path):
+                raise ValueError("Expected exactly one installed base APK")
+            entry["installedPath"] = path.removeprefix("package:")
+            entry["installedSha256"] = device_hash(adb, entry["installedPath"])
+            if field in proof:
+                entry["status"] = "MATCHED" if entry["installedSha256"] == proof[field] else "MISMATCH"
+        except DEVICE_ERRORS as error:
+            entry["problem"] = str(error)
+    return all(entry["status"] == "MATCHED" for entry in observed.values())
+
+
+def restore_fresh_emulator(adb):
+    # Restore AGP's usual post-suite removal only for the two fresh, verified test installs.
+    # Their suite data must not enter the subsequent process-restart installation.
+    for package in (TEST, APP):
+        if adb.command("uninstall", package, timeout=20) != "Success":
+            raise ValueError("Could not remove verified suite package " + package)
+    remaining = packages(adb)
+    if "android" not in remaining or remaining.intersection(SUITE_APKS):
+        raise ValueError("Verified suite packages or retained data still present")
 
 
 def sha256(path):
@@ -41,11 +107,12 @@ def read_cases(report_dir, started):
 
 # Mandatory acceptance regressions must be present even when a partial
 # report still exceeds the historical suite-size lower bound.
-MIN_DEFAULT_API35_CASES = 73
+MIN_DEFAULT_API35_CASES = 74
 REQUIRED_API35_CASES = {
     "de.ernaehrung.demo.RecognitionOnDeviceTest#bundledMlKitSeparatesPrintedCountPriceAndTotalOnOneMerchandiseLine",
     "de.ernaehrung.demo.BodyMeasurementOnDeviceTest#waterPercentPresetPreservesOtherDraftsAndSavesOnlyExplicitOriginals",
     "de.ernaehrung.demo.RecipeOnDeviceEndToEndTest#explicitCheckpointReadsRespectActivityStopAndCurrentProductVersions",
+    "de.ernaehrung.demo.RecipeOnDeviceEndToEndTest#weighedPiecePreviewShowsCurrentVersionAndConversionBeforeConsent",
     "de.ernaehrung.demo.MultiBatchProductionOnDeviceTest#plannedYieldRemainsSeparateFromActualProductionAndConfirmedContainerCapacity",
     "de.ernaehrung.demo.ActualEventApprovalOnDeviceTest#packReceiptsRequireTheReviewedSizeOfTheSelectedVersion",
     "de.ernaehrung.demo.BodyMeasurementOnDeviceTest#measurementProtocolFollowsTheSelectedMetricAndMethodInTheManualForm",
@@ -59,6 +126,21 @@ REQUIRED_API35_CASES = {
 
 
 def main():
+    if sys.argv[1] == "--begin":
+        sdk, serial, start_marker = sys.argv[2:]
+        try:
+            adb = SuiteDevice(serial, sdk)
+            begin(adb, Path(start_marker))
+        except DEVICE_ERRORS as error:
+            destination = Path("app/build/outputs/device-diagnostics/instrumentation-suite.json")
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text(json.dumps({"format": "android-instrumentation-v1", "status": "PREFLIGHT_FAILED",
+                                               "actualSdk": int(sdk), "serial": serial, "gradleExit": None,
+                                               "problem": str(error)}, indent=2) + "\n")
+            print(str(error), file=sys.stderr)
+            return 1
+        print(adb.transport)
+        return 0
     result, actual_sdk, serial, start_marker = sys.argv[1:]
     output = Path("app/build/outputs")
     selection = os.environ.get("EG_ANDROID_TEST_CLASS", "")
@@ -73,9 +155,25 @@ def main():
         "gradleExit": int(result),
         "status": "NO_TEST_RESULTS",
     }
+    marker = Path(start_marker)
+    matched = False
+    for field, relative in SUITE_APKS.values():
+        try:
+            proof[field] = sha256(output / relative)
+        except OSError as error:
+            proof.setdefault("buildApkProblems", {})[relative] = str(error)
     try:
-        proof["subjectApkSha256"] = sha256(output / "apk/debug/app-debug.apk")
-        proof["testApkSha256"] = sha256(output / "apk/androidTest/debug/app-debug-androidTest.apk")
+        identity = json.loads(marker.read_text())
+        if not isinstance(identity, dict):
+            raise ValueError("Missing original emulator preflight")
+        adb = SuiteDevice(serial, actual_sdk, expected=identity)
+        proof["adbTransportId"] = adb.transport
+        proof["packagesAbsentBeforeGradle"] = list(SUITE_APKS)
+        matched = inspect_suite_apks(adb, proof)
+    except DEVICE_ERRORS as error:
+        proof["installedApkProblem"] = str(error)
+    proof["installedApksMatched"] = matched
+    try:
         reports, cases = read_cases(output / "androidTest-results/connected", Path(start_marker))
         proof["junitReports"] = reports
         proof["caseOutcomes"] = cases
@@ -93,7 +191,12 @@ def main():
                 raise ValueError("Original results do not match selected classes/methods")
             passed = all(outcome == "passed" for outcome in cases.values())
             proof["status"] = "PASS" if result == "0" and passed else "FAILED"
-    except (ET.ParseError, KeyError, OSError, ValueError) as error:
+            if proof["status"] == "PASS":
+                if not matched:
+                    raise ValueError("Suite APK bytes could not be verified on this emulator")
+                restore_fresh_emulator(adb)
+                proof["verifiedSuiteInstallsRemoved"] = True
+    except (ET.ParseError, KeyError, *DEVICE_ERRORS) as error:
         proof.update(status="INVALID_EVIDENCE", problem=str(error))
     destination = output / "device-diagnostics/instrumentation-suite.json"
     destination.parent.mkdir(parents=True, exist_ok=True)

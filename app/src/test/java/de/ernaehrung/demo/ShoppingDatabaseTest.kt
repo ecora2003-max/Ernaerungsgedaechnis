@@ -43,6 +43,32 @@ class ShoppingDatabaseTest {
         try { action(); fail("Expected rejected write") } catch (_: IllegalArgumentException) { }
     }
 
+    @Test fun shoppingReportKeepsItsPurchaseDayDemandAndBudgetWhenBerlinMidnightPasses() = runBlocking {
+        val v = product()
+        store.savePlan("plan", plan(v))
+        val offer = store.savePrice("price", price(v))
+        mark("choose", v, offer)
+        val budget = store.saveBudget("budget", BudgetInput("Tagesbudget", day, day, 500, true, "Geprüft"))
+        val expenses = store.expenseReport(ExpenseScope(day, day))
+        store.setExpenseStatus("reconciled", ExpenseStatusInput(expenses.scope, true, expenses.snapshot,
+            "Ausgaben vollständig geprüft"), true)
+        val budgetScope = scope.copy(budgetId = budget)
+        val operations = dao.operationCount()
+        val lastMillisecond = Instant.parse("2026-10-30T22:59:59.999Z").toEpochMilli()
+        var reads = 0
+        val steppingStore = FoodStore(db) { if (reads++ == 0) lastMillisecond else lastMillisecond + 1 }
+        val result = steppingStore.shoppingReport(budgetScope)
+        assertEquals(day, result.asOf)
+        assertEquals("The requested day's two packs still cost 398 cents", 398L, result.estimatedTotalCents)
+        assertEquals(350_000L, result.items.single().need.knownMissing)
+        assertEquals(day, result.budget.expensesThroughOn)
+        assertEquals(102L, result.budget.afterPlannedCents)
+        assertEquals(1, reads)
+        assertEquals(operations, dao.operationCount())
+        // A genuinely new report after midnight must still reject yesterday's purchase date.
+        rejects { steppingStore.shoppingReport(budgetScope) }
+    }
+
     @Test fun chosenWholePacksRoundKnownShortageAndCheckingCreatesNoPurchaseExpenseOrStock() = runBlocking {
         val v = product(); store.savePlan("plan", plan(v)); val offer = store.savePrice("price", price(v))
         assertNull(report().items.single().exactPackCount) // no silent offer selection

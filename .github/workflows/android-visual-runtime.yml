@@ -24,6 +24,8 @@ on:
       - 'tools/test_resource_evidence.py'
       - 'tools/runner_resource_observation.py'
       - 'tools/test_runner_resource_observation.py'
+      - 'tools/check_runner_resource_observation.py'
+      - 'tools/test_check_runner_resource_observation.py'
       - 'tools/visual_runtime/**'
       - 'tools/visual_reference/**'
       - 'app/src/main/**'
@@ -73,6 +75,7 @@ jobs:
           python3 -m unittest discover -s tools -p 'test_visual_apk_provenance.py'
           python3 -m unittest discover -s tools -p 'test_resource_evidence.py'
           python3 -m unittest discover -s tools -p 'test_runner_resource_observation.py'
+          python3 -m unittest discover -s tools -p 'test_check_runner_resource_observation.py'
           if ! command -v ffmpeg || ! command -v ffprobe; then sudo apt-get update && sudo apt-get install -y ffmpeg; fi
           python3 -m unittest discover -s tools/visual_runtime -p 'test_*.py'
           if ! /usr/bin/python3 -c 'from PIL import Image'; then sudo apt-get update && sudo apt-get install -y python3-pil; fi
