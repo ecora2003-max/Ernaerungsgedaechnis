@@ -1,4 +1,6 @@
 import json
+import os
+import subprocess
 from pathlib import Path
 import shutil
 import tempfile
@@ -117,6 +119,23 @@ class VisualApkTest(unittest.TestCase):
                 apk.bind_capture(proof, path)
             self.assertFalse(json.loads(path.with_name("apk-consumer.json").read_text())["installedPairVerified"])
 
+    def test_exact_paired_recording_shell_works_in_emulator_runner_posix_sh(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/android-visual-runtime.yml").read_text()
+        stanza = workflow.split("          # Emulator-runner executes each script line", 1)[1]
+        folded = stanza.split("          script: >-\n", 1)[1].split("      - name:", 1)[0]
+        command = " ".join(line.strip() for line in folded.splitlines() if line.strip())
+        # Exercise the actual expanded POSIX shell; the replacement only prints
+        # the arguments the real Python capture would receive.
+        prefix = 'python3 tools/runner_resource_observation.py capture "$RUNNER_TEMP/runner-resource/capture.json" -- python3 tools/visual_runtime/capture.py'
+        self.assertIn(prefix, command)
+        command = command.replace(prefix, "printf '%s\\n'")
+        for scene, paired, expected in (("catalog", "true", ["catalog", "--paired-recording"]),
+                                        ("catalog", "false", ["catalog"]),
+                                        ("backup", "false", ["backup"])):
+            output = subprocess.run(["sh", "-c", command], text=True, check=True, capture_output=True,
+                env={**os.environ, "EG_VISUAL_SCENARIO": scene, "EG_VISUAL_PAIRED": paired}).stdout
+            self.assertEqual(expected, output.splitlines())
+
     def test_workflow_builds_once_and_scenarios_use_producer_outputs(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/android-visual-runtime.yml").read_text()
         build, consumer_jobs = workflow.split("  visual-api35:\n")
@@ -131,8 +150,8 @@ class VisualApkTest(unittest.TestCase):
         self.assertEqual(2, consumers.count("disable-animations: false"))
         self.assertIn('capture.py catalog --render-control', consumers)
         self.assertIn("EG_VISUAL_PAIRED: ${{ matrix.scenario == 'catalog' && (inputs.render_control || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[render-control]'))) }}", consumers)
-        self.assertIn('if [[ "$EG_VISUAL_PAIRED" == true ]]; then flags+=(--paired-recording); fi', consumers)
-        self.assertIn('capture.py "$EG_VISUAL_SCENARIO" "${flags[@]}"', consumers)
+        self.assertIn('if [ "$EG_VISUAL_PAIRED" = true ]; then set -- "$@" --paired-recording; fi', consumers)
+        self.assertIn('capture.py "$@"', consumers)
         self.assertIn("retention-days: 7", build)
         self.assertIn("permissions:\n  contents: read\n", build)
         self.assertNotIn("github-token:", consumers)

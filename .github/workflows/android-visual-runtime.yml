@@ -182,9 +182,9 @@ jobs:
           # Emulator-runner executes each script line in a separate shell; fold
           # this flag construction and invocation into one shell command.
           script: >-
-            flags=();
-            if [[ "$EG_VISUAL_PAIRED" == true ]]; then flags+=(--paired-recording); fi;
-            python3 tools/runner_resource_observation.py capture "$RUNNER_TEMP/runner-resource/capture.json" -- python3 tools/visual_runtime/capture.py "$EG_VISUAL_SCENARIO" "${flags[@]}"
+            set -- "$EG_VISUAL_SCENARIO";
+            if [ "$EG_VISUAL_PAIRED" = true ]; then set -- "$@" --paired-recording; fi;
+            python3 tools/runner_resource_observation.py capture "$RUNNER_TEMP/runner-resource/capture.json" -- python3 tools/visual_runtime/capture.py "$@"
       - name: Bind recorded installation hashes to the shared build
         if: ${{ !cancelled() && steps.verified.outcome == 'success' && (steps.recording.outcome == 'success' || steps.recording.outcome == 'failure') }}
         run: python3 tools/visual_apk_provenance.py bind "$RUNNER_TEMP/visual-apk-input.json" app/build/outputs/visual-runtime/capture.json
