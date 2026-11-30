@@ -132,7 +132,20 @@ reason_inspect unknown_reason_ready candidate_inspect candidate_ready choice_tap
 summary_scroll_begin saved_total_restored""".split()),
     ("budget_preview_compare_scroll_begin", "budget_preview_summary_scroll_begin"),
 )
+DATA_QUALITY_HANDOFF = Scenario(
+    "data-quality-handoff", "de.ernaehrung.demo.VisualDataQualityHandoffOnDeviceTest",
+    "followCurrentProductIssueAndHistoricalDayWithoutSavingTheDraft",
+    tuple("""quality_launch_begin quality_home_ready quality_menu_tap quality_menu_ready quality_menu_scroll_begin
+quality_entry_ready quality_open quality_product_count_ready quality_issue_inspect
+quality_product_issue_ready quality_catalog_tap quality_catalog_filtered quality_version_inspect
+quality_current_version_ready quality_editor_inspect quality_editor_restored quality_editor_tap
+quality_picker_ready quality_product_choose quality_product_selected quality_draft_focus quality_ime_ready
+quality_draft_edit quality_draft_ready quality_discard_back quality_issue_restored quality_days_tap
+quality_day_issue_ready quality_day_open quality_day_ready quality_coverage_inspect
+quality_historical_values_ready quality_return_back quality_day_issue_restored""".split()),
+    ("quality_menu_scroll_begin",),
+)
 SCENARIOS = {scenario.name: scenario for scenario in (
     CATALOG, BACKUP, FITNESS, CATALOG_IME_SCROLL, BODY_CORRECTION, WORKOUT_HISTORY,
-    PLANNING_SHOPPING, RECEIPT_REVIEW, RECIPE_CHECKPOINT, NUTRITION_DIARY, SHOPPING_BUDGET_UNRESOLVED,
+    PLANNING_SHOPPING, RECEIPT_REVIEW, RECIPE_CHECKPOINT, NUTRITION_DIARY, SHOPPING_BUDGET_UNRESOLVED, DATA_QUALITY_HANDOFF,
 )}
