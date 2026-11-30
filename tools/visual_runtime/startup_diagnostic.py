@@ -379,6 +379,7 @@ def catalog_trace(adb, shell, out):
 
 
 TRACE_LIMIT = 4 * 1024 * 1024
+# AndroidLogId calls the MAIN log buffer LID_DEFAULT (0), and SYSTEM is LID_SYSTEM (3).
 COLD_CONFIG = """
 buffers { size_kb: 4096 fill_policy: RING_BUFFER }
 duration_ms: 10000
@@ -391,7 +392,7 @@ data_sources { config { name: "linux.ftrace" ftrace_config {
 } } }
 data_sources { config { name: "linux.process_stats" process_stats_config { scan_all_processes_on_start: true } } }
 data_sources { config { name: "android.log" android_log_config {
-  log_ids: LID_MAIN log_ids: LID_SYSTEM filter_tags: "EG_COLD_TRACE" filter_tags: "ActivityTaskManager"
+  log_ids: LID_DEFAULT log_ids: LID_SYSTEM filter_tags: "EG_COLD_TRACE" filter_tags: "ActivityTaskManager"
 } } }
 """.strip() + "\n"
 

@@ -3,10 +3,15 @@ package de.ernaehrung.demo
 import android.graphics.Bitmap
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.lifecycle.viewModelScope
@@ -29,6 +34,7 @@ import de.ernaehrung.demo.ui.screens.LocalDataContent
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
+import java.util.UUID
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -38,6 +44,94 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class RecognitionOnDeviceTest {
     @get:Rule val compose = createEmptyComposeRule()
+
+    @Test fun correctingAManuallySelectedReceiptLineKeepsTheOtherAliasAndThePaidAmountAfterRoomReopen() = runBlocking {
+        prepareUnlockedTestDevice()
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "corrected-receipt-${UUID.randomUUID()}.db"
+        val db = Room.databaseBuilder(target, FoodDatabase::class.java, name).build()
+        val store = FoodStore(db)
+        val model = LocalDataViewModel(store)
+        val raw = "TESTMARKT\n30.10.2026\nTOFU 200 g 1,99 A\nHAFER 400 g 2,00 B\nSUMME 3,99"
+        val rice = "REIS 500 g 1,99 A"
+        var focus: FocusManager? = null
+        var keyboard: SoftwareKeyboardController? = null
+        fun tap(label: String) {
+            compose.onNodeWithText(label).performScrollTo().assertIsDisplayed().performClick()
+        }
+        fun edit(label: String, value: String) {
+            compose.onNodeWithText(label).performScrollTo().performTextReplacement(value)
+            compose.runOnUiThread { keyboard?.hide(); focus?.clearFocus(force = true) }
+            compose.waitForIdle()
+        }
+        try {
+            val tofu = store.rememberProduct("tofu", ProductInput("Testtofu"))
+            val oats = store.rememberProduct("oats", ProductInput("Testhafer"))
+            store.saveAlias("oats-alias", AliasInput(oats, "HAFER 400 g", "TESTMARKT", AliasKind.RECEIPT,
+                reason = "Diese Packung geprüft"), confirmed = true)
+            val scan = store.saveReceiptScan("twofoods", raw, "MANUAL_TEXT")
+            val firstPicker = "Produktvorschlag der Bonposition 1"
+            val before = db.foodDao().operationCount()
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity -> activity.setContent { DemoTheme {
+                    focus = LocalFocusManager.current
+                    keyboard = LocalSoftwareKeyboardController.current
+                    Column(Modifier.systemBarsPadding().imePadding().verticalScroll(rememberScrollState())) {
+                        LocalDataContent(model, "Erkennung", "Bon & OCR")
+                    }
+                } } }
+                compose.waitUntil(25_000) { model.recognition.value.data?.scans?.any { it.scan.operationId == scan } == true }
+                tap("Bonentwurf prüfen $scan")
+                compose.waitUntil(25_000) { model.receiptReview.value.review?.matches?.getOrNull(1)?.reusableVersionId == oats }
+                tap("Bonposition 1 prüfen")
+                compose.onNodeWithTag(firstPicker).performScrollTo().performClick()
+                compose.onNodeWithTag("choose_$tofu").performScrollTo().performClick()
+                compose.onNodeWithTag(firstPicker).assertTextContains("Testtofu · v1 · ${tofu.take(8)}")
+                compose.onNodeWithText("Gedruckte Mengenangabe: 200 g · Lagerbasis bleibt ungeklärt").assertExists()
+                edit("Gelesener Originaltext 1 · optional", rice)
+                edit("Geprüfte Positionsbezeichnung 1", "Reis")
+                compose.onNodeWithTag(firstPicker).assertTextContains("Produktversion ungeklärt")
+                compose.onNodeWithText("Gedruckte Mengenangabe: 200 g · Lagerbasis bleibt ungeklärt").assertDoesNotExist()
+                tap("Bonposition 2 prüfen")
+                compose.onNodeWithTag("Produktvorschlag der Bonposition 2")
+                    .assertTextContains("Testhafer · v1 · ${oats.take(8)}")
+                assertEquals(before, db.foodDao().operationCount())
+                assertTrue(db.foodDao().purchases().isEmpty())
+                edit("Grund / Herkunft der Bonbestätigung", "Erste Zeile am Testbon korrigiert")
+                tap("Bonangaben geprüft und diesen Einkauf tatsächlich bezahlt · kein Lagerzugang")
+                tap("Geprüften Bon als bezahlten Einkauf übernehmen")
+                compose.waitUntil(25_000) { !model.saveState.value.busy && model.saveState.value.message != null }
+                assertTrue(model.saveState.value.message, model.saveState.value.succeeded)
+            }
+            model.viewModelScope.coroutineContext.job.cancelAndJoin()
+            db.close()
+            val reopened = Room.databaseBuilder(target, FoodDatabase::class.java, name).build()
+            try {
+                val dao = reopened.foodDao()
+                val sale = dao.purchases().single()
+                val receipt = requireNotNull(dao.receipt(sale.receiptId))
+                val lines = dao.receiptLines(receipt.id)
+                assertEquals(399L, receipt.totalCents)
+                assertEquals(2, lines.size)
+                val corrected = lines.single { it.originalText == rice }
+                assertEquals("Reis", corrected.interpretedName)
+                assertNull(corrected.versionId)
+                assertEquals(199L, corrected.totalCents)
+                val other = lines.single { it.originalText == "HAFER 400 g 2,00 B" }
+                assertEquals(oats, other.versionId)
+                assertEquals(200L, other.totalCents)
+                assertEquals(oats, dao.aliases().single().versionId)
+                assertEquals(raw, dao.receiptScan(scan)?.rawText)
+                assertEquals(receipt.id, dao.scanResolution(scan)?.receiptId)
+                assertTrue(dao.stockMovementSnapshotRows().isEmpty() && dao.allPaidPrices().isEmpty())
+            } finally { reopened.close() }
+        } finally {
+            model.viewModelScope.coroutineContext.job.cancelAndJoin()
+            db.close()
+            target.deleteDatabase(name)
+        }
+        Unit
+    }
 
     @Test fun bundledMlKitReadsSyntheticReceiptOnDeviceWithoutCloudOcr() = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()

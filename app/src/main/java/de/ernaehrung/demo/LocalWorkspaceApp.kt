@@ -41,6 +41,7 @@ import de.ernaehrung.demo.ui.screens.PersonalRestrictionScreen
 import de.ernaehrung.demo.ui.screens.NutritionGoalScreen
 import de.ernaehrung.demo.ui.screens.LiveOffersScreen
 import de.ernaehrung.demo.data.local.DataQualityTarget
+import de.ernaehrung.demo.data.local.RecipeIngredientTarget
 
 private enum class WorkspacePage(val title: String, val section: String? = null) {
     HOME("Start"), STOCK("Lager", "Lager"), SCAN("Scan", "Erkennung"),
@@ -57,6 +58,7 @@ private enum class WorkspacePage(val title: String, val section: String? = null)
 }
 
 private const val WORKOUT_SOURCE_ROUTE = "WORKOUT_SOURCE/{source}/{record}/{revision}/{fingerprint}"
+private const val KITCHEN_ROUTE = "KITCHEN?version={version}&position={position}"
 
 /** The default application uses one real Room-backed model across all sections.
  * The immutable design tour remains an explicit opt-in, outside this data flow.
@@ -67,7 +69,8 @@ fun LocalWorkspaceApp() {
     val model = rememberLocalDataViewModel()
     val nav = rememberNavController()
     val entry by nav.currentBackStackEntryAsState()
-    val current = WorkspacePage.entries.firstOrNull { it.name == entry?.destination?.route?.substringBefore('/') } ?: WorkspacePage.HOME
+    val pageName = entry?.destination?.route?.substringBefore('/')?.substringBefore('?')
+    val current = WorkspacePage.entries.firstOrNull { it.name == pageName } ?: WorkspacePage.HOME
     var demo by rememberSaveable { mutableStateOf(false) }
     var catalogFilter by rememberSaveable { mutableStateOf("") }
     val recognitionMode = rememberSaveable { mutableStateOf("Barcode & Produkt") }
@@ -116,12 +119,22 @@ fun LocalWorkspaceApp() {
     }) { padding ->
         NavHost(nav, startDestination = WorkspacePage.HOME.name, modifier = Modifier.padding(padding)) {
             WorkspacePage.entries.forEach { page ->
-                val route = if (page == WorkspacePage.WORKOUT_SOURCE) WORKOUT_SOURCE_ROUTE else page.name
-                val arguments = if (page == WorkspacePage.WORKOUT_SOURCE) listOf(
+                val route = when (page) {
+                    WorkspacePage.WORKOUT_SOURCE -> WORKOUT_SOURCE_ROUTE
+                    WorkspacePage.KITCHEN -> KITCHEN_ROUTE
+                    else -> page.name
+                }
+                val arguments = when (page) {
+                    WorkspacePage.KITCHEN -> listOf(
+                        navArgument("version") { type = NavType.StringType; nullable = true; defaultValue = null },
+                        navArgument("position") { type = NavType.IntType; defaultValue = -1 })
+                    WorkspacePage.WORKOUT_SOURCE -> listOf(
                     navArgument("source") { type = NavType.StringType },
                     navArgument("record") { type = NavType.StringType },
                     navArgument("revision") { type = NavType.LongType },
-                    navArgument("fingerprint") { type = NavType.StringType }) else emptyList()
+                    navArgument("fingerprint") { type = NavType.StringType })
+                    else -> emptyList()
+                }
                 composable(route, arguments = arguments) { destination ->
                 Column(Modifier.fillMaxSize().testTag("workspace_page_${page.name}")
                     .verticalScroll(rememberScrollState()).background(Warm).padding(18.dp),
@@ -138,7 +151,10 @@ fun LocalWorkspaceApp() {
                             recognitionModeState = recognitionMode,onOpenPlanning = { go(WorkspacePage.PLAN) },
                             onOpenShopping = { go(WorkspacePage.SHOPPING) },
                             onOpenStockHistory = { selectedHistoryBatch = it; go(WorkspacePage.HISTORY) },
-                            initialHistoryBatchId = selectedHistoryBatch)
+                            initialHistoryBatchId = selectedHistoryBatch,
+                            initialIngredient = destination.arguments?.getString("version")?.let { version ->
+                                RecipeIngredientTarget(version, requireNotNull(destination.arguments).getInt("position"))
+                            })
                     } else if (page == WorkspacePage.FITNESS) {
                         val daily by model.daily.collectAsStateWithLifecycle()
                         val requestedDay by model.selectedDay.collectAsStateWithLifecycle()
@@ -198,7 +214,10 @@ fun LocalWorkspaceApp() {
                                 DataQualityTarget.NUTRITION -> {
                                     issue.argument?.let(model::showDay); go(WorkspacePage.NUTRITION)
                                 }
-                                DataQualityTarget.KITCHEN -> go(WorkspacePage.KITCHEN)
+                                DataQualityTarget.KITCHEN -> {
+                                    val target = requireNotNull(issue.ingredient)
+                                    nav.navigate("KITCHEN?version=${Uri.encode(target.recipeVersionId)}&position=${target.position}")
+                                }
                             }
                         }
                     } else if (page == WorkspacePage.MORE) {

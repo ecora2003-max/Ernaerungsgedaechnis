@@ -47,7 +47,9 @@ internal data class RecipeDraftContextUiState(
     val context: RecipeTypedContext? = null,
     val busy: Boolean = false,
     val error: String? = null,
-    val localStock: LocalRecipeStock? = null
+    val localStock: LocalRecipeStock? = null,
+    /** Re-read only the Room sources selected for this exact request. */
+    val recheckForReply: (suspend () -> Boolean)? = null
 )
 
 /** A host-bound preview and the result of its separate, explicit UI action. */
@@ -379,7 +381,8 @@ class LocalDataViewModel internal constructor(
                 else null
                 val (context, localStock) = store.readLocalRecipeContext(flags, scope)
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                recipeContext.value = RecipeDraftContextUiState(flags, context, localStock = localStock)
+                recipeContext.value = RecipeDraftContextUiState(flags, context, localStock = localStock,
+                    recheckForReply = { recipeReplyContextMatches(flags, scope, context) })
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
@@ -388,6 +391,17 @@ class LocalDataViewModel internal constructor(
                     "Lokaler Rezeptkontext nicht verfügbar: ${e.message}")
             }
         }
+    }
+
+    private suspend fun recipeReplyContextMatches(flags: RecipeGate.Flags, scope: ShoppingScope?, original: RecipeTypedContext): Boolean {
+        val binding = original.contentBinding ?: return false
+        if (recipeContext.value.context !== original) return false
+        val fresh = store.readRecipeTypedContext(flags, scope)
+        val checkedAt = fresh.contentBinding?.snapshotAt ?: return false
+        // A new read has its own capture instant. Compare its actual scope, revisions and rows at the original instant.
+        return recipeContext.value.context === original && !checkedAt.isBefore(binding.snapshotAt) &&
+            ContextBinding.matches(binding, flags, fresh.stock?.copy(capturedAt = binding.snapshotAt),
+                fresh.shopping?.copy(capturedAt = binding.snapshotAt), fresh.offers?.copy(capturedAt = binding.snapshotAt))
     }
 
     internal fun clearRecipeDraftContext() {

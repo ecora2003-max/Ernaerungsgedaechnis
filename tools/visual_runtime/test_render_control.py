@@ -1,6 +1,7 @@
 """Exercise the catalog control entry point with a synthetic ADB transcript."""
 from contextlib import nullcontext
 import json
+from itertools import count
 from pathlib import Path
 import subprocess
 import sys
@@ -30,6 +31,7 @@ def scroll_fixture(capture_id, ticks, attempts=2):
 class RenderControlTest(unittest.TestCase):
     def test_paired_run_and_missing_evidence(self):
         cases = {"matched": None, "paired recording": None, "ordinary recording": None,
+                 "online before ordinary recording": "Offline emulator did not settle",
                  "missing scroll control": "Missing catalog scroll observations",
                  "different scroll recording": "disagrees with capture",
                  "different scroll control": "capture identity",
@@ -108,7 +110,8 @@ class RenderControlTest(unittest.TestCase):
                             ("shell", "wm", "size"): "1080x2400", ("shell", "wm", "density"): "420",
                             ("shell", "cmd", "uimode", "night"): "Night mode: no",
                             ("shell", "getprop", "gsm.sim.operator.numeric"): "310260",
-                            ("shell", "dumpsys", "connectivity"): ("Active default network: 101" if instrumented
+                            ("shell", "dumpsys", "connectivity"): ("Active default network: 101"
+                                if case == "online before ordinary recording" or instrumented
                                 and case == "online after measurement" else "Active default network: none"),
                             ("shell", "am", "get-config"): (config + "changed" if instrumented
                                                             and case == "differing profile after measurement" else config),
@@ -135,7 +138,7 @@ class RenderControlTest(unittest.TestCase):
                         raw = ""
                     return subprocess.CompletedProcess(args, 0, raw, "")
 
-                is_recording = case in ("paired recording", "ordinary recording")
+                is_recording = case in ("paired recording", "ordinary recording", "online before ordinary recording")
                 flags = ["--paired-recording"] if case == "paired recording" else []
                 if not is_recording:
                     flags = ["--render-control"]
@@ -145,6 +148,7 @@ class RenderControlTest(unittest.TestCase):
                       patch.multiple(capture, RECORDED=destination, CONTROL=control, run=command,
                                      digest=lambda path: "aaa"),
                       patch.object(capture.subprocess, "run", side_effect=device),
+                      patch.object(capture.time, "monotonic", side_effect=count(0, 1)),
                       patch.object(capture.time, "sleep"),
                       patch.object(capture, "recording", return_value=nullcontext()) as encoder):
                     if error is None:
@@ -152,10 +156,21 @@ class RenderControlTest(unittest.TestCase):
                     else:
                         with self.assertRaisesRegex(ValueError, error):
                             capture.main()
+                if case == "online before ordinary recording":
+                    proof = json.loads((destination / "capture.json").read_text())
+                    self.assertEqual("NOT_EVIDENCED", proof["status"])
+                    self.assertTrue(proof["offlinePreflight"])
+                    self.assertTrue(all(sample["defaultNetwork"] == "101" for sample in proof["offlinePreflight"]))
+                    encoder.assert_not_called()
+                    self.assertFalse(instrumented)
+                    continue
                 self.assertEqual(1 if is_recording else 0, encoder.call_count)
                 if is_recording:
                     proof = json.loads((destination / "capture.json").read_text())
                     self.assertEqual("CAPTURED", proof["status"])
+                    if case == "ordinary recording":
+                        self.assertEqual([{"airplaneMode": "1", "defaultNetwork": "none"}] * 2,
+                                         proof["offlinePreflight"])
                     self.assertEqual(case == "paired recording", "catalogProfileChecks" in proof)
                     self.assertEqual(case == "paired recording", scroll_id is not None)
                     self.assertEqual(case == "paired recording", "catalogScroll" in proof)
@@ -174,6 +189,28 @@ class RenderControlTest(unittest.TestCase):
                     self.assertTrue(proof["problem"])
                 self.assertEqual([], list(control.glob("*.mp4")))
                 self.assertFalse((control / "capture.json").exists())
+
+    def test_offline_preflight_requires_two_consecutive_unambiguous_android_observations(self):
+        observations = iter([("1", "Active default network: 101"), ("1", "Active default network: none"),
+                             ("1", "Active default network: none\nActive default network: 101"),
+                             ("0", "Active default network: none"), ("1", "no readable status"),
+                             ("1", "Active default network: none"), ("1", "Active default network: none")])
+        current = None
+
+        def shell(*args, timeout):
+            nonlocal current
+            if args == ("settings", "get", "global", "airplane_mode_on"):
+                current = next(observations)
+                return current[0]
+            self.assertEqual(("dumpsys", "connectivity"), args)
+            return current[1]
+
+        proof = {}
+        with patch.object(capture.time, "sleep") as wait:
+            capture.wait_for_offline(shell, proof)
+        self.assertEqual(6, wait.call_count)
+        self.assertEqual(["101", "none", None, "none", None, "none", "none"],
+                         [o["defaultNetwork"] for o in proof["offlinePreflight"]])
 
     def test_scroll_raw_rejects_invalid_bounds_calls_and_results(self):
         ident = "a" * 32

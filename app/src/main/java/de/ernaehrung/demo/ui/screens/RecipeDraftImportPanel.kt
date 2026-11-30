@@ -292,6 +292,7 @@ internal fun RecipeDraftImportPanel(
             restrictions = effectiveOfflineRestrictions,
             preferences = requestPreferences.getOrNull(), flags = selectedFlags,
             typedContext = if (selectedNeedsContext) boundContext else null,
+            recheckForReply = contextState.recheckForReply,
             editingEnabled = editingEnabled,
             onResponse = { raw, inspected ->
                 // A discard or edit can precede the frame that disposes or updates the AI panel.

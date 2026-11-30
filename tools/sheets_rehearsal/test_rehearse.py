@@ -234,10 +234,11 @@ class SheetsRehearsalTest(unittest.TestCase):
             self.db.execute("ROLLBACK TO corruption")
             self.db.execute("RELEASE corruption")
 
-    def test_exact_retry_rejects_swapped_values_even_with_identical_sum(self):
+    def test_price_reconciliation_and_retry_reject_swapped_values_with_identical_sum(self):
         stage(self.db, self.sheets)
         self.db.execute("UPDATE price_observations SET totalCents = 199-totalCents")
-        check_projection(self.db, self.sheets)
+        with self.assertRaisesRegex(ValueError, "Price observation reconciliation"):
+            check_projection(self.db, self.sheets)
         with self.assertRaisesRegex(ValueError, "conflicting values"):
             stage(self.db, self.sheets)
 

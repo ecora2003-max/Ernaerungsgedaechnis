@@ -292,6 +292,12 @@ def check_projection(db, sheets):
     known_count, cents = db.execute("SELECT COUNT(totalCents), SUM(totalCents) FROM price_observations").fetchone()
     if (known_count, cents) != (len(known), sum(known) if known else None):
         raise ValueError("Price-cent reconciliation failed")
+    expected_prices = sorted((row["key"], row["version_key"], row["observed_on"], row["currency"], row["cents"])
+                             for row in sheets["Preise"])
+    actual_prices = db.execute("SELECT id, versionId, observedOn, currency, totalCents "
+                               "FROM price_observations ORDER BY id").fetchall()
+    if actual_prices != expected_prices:
+        raise ValueError("Price observation reconciliation failed")
     # Reconcile each historical ingredient, not just aggregate totals across incompatible units.
     expected_items = sorted((row["recipe_version_key"], row["position"], row["product_version_key"],
                              row["amount_milliunits"], row["unit"], row["note"]) for row in sheets["Zutaten"])

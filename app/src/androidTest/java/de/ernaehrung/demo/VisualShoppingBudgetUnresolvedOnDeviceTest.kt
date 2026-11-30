@@ -12,6 +12,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.Configurator
+import androidx.test.uiautomator.Direction
 import androidx.test.uiautomator.StaleObjectException
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
@@ -49,7 +50,36 @@ class VisualShoppingBudgetUnresolvedOnDeviceTest {
         }
     }
 
-    private fun reveal(selector: BySelector, down: Boolean = true, requireSwipe: Boolean = false): UiObject2 {
+    private fun returnToSavedSummary(total: BySelector, subtotal: BySelector, preview: BySelector) {
+        fun viewport() = device.awaitVisualNode(By.pkg(pkg).scrollable(true), 3_000) {
+            it.visibleBounds.width() > device.displayWidth / 2 && it.visibleBounds.height() > device.displayHeight / 3
+        }
+        val before = device.awaitVisualNode(preview, 3_000).visibleBounds
+        val area = viewport().visibleBounds
+        val distance = area.height() / 5
+        assertTrue(device.swipe(area.centerX(), area.centerY() - distance, area.centerX(), area.centerY() + distance, 32))
+        val deadline = SystemClock.uptimeMillis() + 16_000
+        var direction = Direction.UP
+        do {
+            try {
+                val container = viewport()
+                val bounds = container.visibleBounds
+                val previous = device.findObject(preview)?.visibleBounds
+                val moved = previous == null || previous.isEmpty || previous.top > before.top
+                val rows = listOf(total, subtotal).map { device.findObject(it)?.visibleBounds }
+                if (moved && rows.all { it != null && !it.isEmpty && it.top > bounds.top && it.bottom < bounds.bottom }) return
+                // A clipped summary can be on either edge. At the top, sweep back down in short steps.
+                if (rows.any { it != null && !it.isEmpty && it.top <= bounds.top }) direction = Direction.UP
+                if (rows.any { it != null && !it.isEmpty && it.bottom >= bounds.bottom }) direction = Direction.DOWN
+                if (!container.scroll(direction, .35f, 800)) direction = if (direction == Direction.UP) Direction.DOWN else Direction.UP
+            } catch (_: StaleObjectException) {
+                // Reacquire the viewport and labels after the gesture.
+            }
+        } while (SystemClock.uptimeMillis() < deadline)
+        throw AssertionError("Saved subtotal and unresolved total were not visible together after returning from the preview")
+    }
+
+    private fun reveal(selector: BySelector, requireSwipe: Boolean = false): UiObject2 {
         val deadline = SystemClock.uptimeMillis() + 16_000
         var swiped = false
         do {
@@ -63,7 +93,7 @@ class VisualShoppingBudgetUnresolvedOnDeviceTest {
                     assertTrue("Expected physical scroll to $selector", !requireSwipe || swiped)
                     return found
                 }
-                val forward = if (row == null) down else row.top >= area.top + 2
+                val forward = row == null || row.top >= area.top + 2
                 val high = area.top + area.height() / 5
                 val low = area.bottom - area.height() / 5
                 assertTrue(device.swipe(area.centerX(), if (forward) low else high, area.centerX(), if (forward) high else low, 28))
@@ -73,7 +103,7 @@ class VisualShoppingBudgetUnresolvedOnDeviceTest {
                 // Re-read the page bounds after a layout transition.
             }
         } while (SystemClock.uptimeMillis() < deadline)
-        throw AssertionError("Could not reveal $selector while scrolling down=$down")
+        throw AssertionError("Could not reveal $selector while inspecting the budget")
     }
 
     private fun tap(node: UiObject2) {
@@ -198,11 +228,11 @@ class VisualShoppingBudgetUnresolvedOnDeviceTest {
                     mark("choice_tap")
                     tap(device.awaitVisualNode(choose, 5_000))
                     device.awaitVisualNode(contains("Markt B · 1 Packung · 3,50 € für die bekannte Fehlmenge · Überschuss 50 g · zur Prüfung ausgewählt"), 5_000)
-                    reveal(text("Kosten dieser Auswahl: 3,50 €"))
+                    val previewCost = text("Kosten dieser Auswahl: 3,50 €")
+                    reveal(previewCost)
                     mark("preview_ready")
                     mark("summary_scroll_begin")
-                    reveal(total, down = false, requireSwipe = true)
-                    device.awaitVisualNode(subtotal, 5_000)
+                    returnToSavedSummary(total, subtotal, previewCost)
                     assertEquals(marks, dao.shoppingMarks(start, end, start))
                     assertEquals(operations, dao.operationCount())
                     assertTrue(dao.purchases().isEmpty() && dao.allPaidPrices().isEmpty() && dao.planningBatches().isEmpty())

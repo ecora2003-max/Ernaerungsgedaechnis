@@ -17,9 +17,8 @@ import androidx.test.uiautomator.Configurator
 import androidx.test.uiautomator.StaleObjectException
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
-import androidx.test.uiautomator.UiScrollable
-import androidx.test.uiautomator.UiSelector
 import de.ernaehrung.demo.data.local.*
+import java.util.regex.Pattern
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -31,16 +30,61 @@ class VisualBarcodeHistoryOnDeviceTest {
     private val target = instrumentation.targetContext
     private val pkg = target.packageName
     private val device = UiDevice.getInstance(instrumentation)
-    private val page get() = UiScrollable(UiSelector().packageName(pkg).scrollable(true)).setMaxSearchSwipes(18)
     private val editor get() = By.pkg(pkg).clazz("android.widget.EditText")
+    private val modeAnchor = "Barcode & Produkt"
+    private val reviewStart = "Produkt manuell erfassen"
+    private val footer = "Produktdaten: Open Food Facts und Mitwirkende, Open Database License (ODbL). " +
+        "Die Quelle liefert Vorschläge; Lebensmittel-/Allergenfreigaben werden daraus nicht abgeleitet."
     private fun text(label: String) = By.pkg(pkg).text(label)
     private fun mark(name: String) = Log.i("EG_VISUAL", "barcode_history_$name ${SystemClock.elapsedRealtimeNanos()}")
     private fun visible(label: String) = device.awaitVisualNode(text(label), 10_000)
-    private fun containsText(label: String) = page.scrollIntoView(UiSelector().packageName(pkg).text(label))
-    private fun reveal(label: String): UiObject2 {
-        device.findObjects(text(label)).firstOrNull { !it.visibleBounds.isEmpty }?.let { return it }
-        assertTrue("Cannot scroll to '$label'", containsText(label))
-        return visible(label)
+    private val pageText = Pattern.compile(".+", Pattern.DOTALL)
+    private data class VisibleText(val node: UiObject2, val centerY: Int)
+
+    private fun visibleText(): Map<String, VisibleText> {
+        val end = SystemClock.uptimeMillis() + 3_000
+        do {
+            try {
+                val area = scrollArea()
+                return device.findObjects(By.pkg(pkg).text(pageText)).mapNotNull { node ->
+                    val box = node.visibleBounds
+                    node.text?.takeIf { !box.isEmpty && area.contains(box.centerX(), box.centerY()) }?.let {
+                        it to VisibleText(node, box.centerY())
+                    }
+                }.toMap()
+            } catch (_: StaleObjectException) {
+                // Re-read after a layout update. All gestures remain outside this retry.
+            }
+        } while (SystemClock.uptimeMillis() < end)
+        throw AssertionError("Could not read a stable barcode editor viewport")
+    }
+
+    private fun seek(label: String, down: Boolean, requireOverlap: Boolean = false): UiObject2? {
+        val boundary = if (down) footer else modeAnchor
+        var content = visibleText()
+        repeat(36) {
+            content[label]?.let { return it.node }
+            if (boundary in content) return null
+            val previous = content
+            swipePage(down)
+            content = visibleText()
+            if (requireOverlap) {
+                val overlaps = previous.any { (value, before) ->
+                    val after = content[value]
+                    after != null && after.centerY < before.centerY && before.node == after.node
+                }
+                assertTrue("Discontinuous downward search for '$label' on the way to '$boundary'", overlaps)
+            }
+        }
+        throw AssertionError("Neither '$label' nor '$boundary' reached; visible labels: ${content.keys}")
+    }
+
+    private fun reveal(label: String, down: Boolean = true): UiObject2 =
+        seek(label, down) ?: seek(label, !down) ?: throw AssertionError("Missing barcode editor label '$label'")
+
+    private fun requireAbsentFromReview(label: String) {
+        reveal(reviewStart, down = false)
+        assertNull("'$label' unexpectedly appears in this review", seek(label, down = true, requireOverlap = true))
     }
     private fun tap(node: UiObject2, marker: String) {
         val point = node.visibleCenter
@@ -50,10 +94,11 @@ class VisualBarcodeHistoryOnDeviceTest {
     private fun scrollArea() = device.awaitVisualNode(By.pkg(pkg).scrollable(true), 5_000) {
         it.visibleBounds.width() > device.displayWidth / 2 && it.visibleBounds.height() > device.displayHeight / 4
     }.visibleBounds
-    private fun swipeDownPage() {
+    private fun swipePage(down: Boolean) {
         val area = scrollArea()
-        val delta = area.height() / 4
-        assertTrue(device.swipe(area.centerX(), area.bottom - delta, area.centerX(), area.top + delta, 30))
+        val upper = area.top + area.height() / 3
+        val lower = area.bottom - area.height() / 3
+        assertTrue(device.swipe(area.centerX(), if (down) lower else upper, area.centerX(), if (down) upper else lower, 36))
         device.waitForIdle(250)
     }
     private fun emptyEditorBelow(label: String): UiObject2 {
@@ -73,7 +118,7 @@ class VisualBarcodeHistoryOnDeviceTest {
             } catch (_: StaleObjectException) {
                 continue
             }
-            swipeDownPage()
+            swipePage(down = true)
         } while (SystemClock.uptimeMillis() < end)
         throw AssertionError("No empty editable field matching '$label'")
     }
@@ -139,7 +184,7 @@ class VisualBarcodeHistoryOnDeviceTest {
                     visible("Bekannte Produkte: 1")
                     mark("home_ready")
                     tap(visible("Scan"), "scan_tap")
-                    reveal("Barcode & Produkt")
+                    visible(modeAnchor)
                     val scan = emptyEditorBelow("EAN / GTIN · führende Nullen erhalten")
                     mark("scan_ready")
                     tap(scan, "input_tap")
@@ -157,7 +202,9 @@ class VisualBarcodeHistoryOnDeviceTest {
                     reveal("Bekannt, aber Version oder Bestätigung prüfen")
                     reveal("$first · historische Version")
                     mark("match_ready")
-                    tap(reveal("Katalogprodukt prüfen ${first.take(8)}"), "historical_tap")
+                    val candidate = reveal("Katalogprodukt prüfen ${first.take(8)}")
+                    assertTrue(candidate.selfOrAncestorMatches { it.isEnabled && it.isClickable })
+                    tap(candidate, "historical_tap")
                     reveal("Historische Produktfassung v1 · $first")
                     mark("historical_ready")
                     mark("old_pack_begin")
@@ -168,22 +215,22 @@ class VisualBarcodeHistoryOnDeviceTest {
                     reveal("Etikett der 200-g-Packung")
                     mark("old_source_ready")
                     mark("read_only_begin")
-                    assertFalse("Historical record exposed a save action", containsText("Geprüftes Produkt speichern"))
-                    val fold = reveal("Nährwerte und weitere Angaben dieser Fassung")
+                    requireAbsentFromReview("Geprüftes Produkt speichern")
+                    val fold = reveal("Nährwerte und weitere Angaben dieser Fassung", down = false)
                     mark("read_only_ready")
                     tap(fold, "details_tap")
                     reveal("Bezugsmenge · 100 g")
                     val protein = reveal("12 g").visibleBounds
                     mark("nutrient_ready")
                     mark("details_scroll_begin")
-                    swipeDownPage()
+                    swipePage(down = true)
                     val after = device.findObject(text("12 g"))?.visibleBounds
                     assertTrue("Nutrient list did not move", after == null || after.isEmpty || after.top < protein.top)
                     reveal("Änderungsgrund · Manuell erfasst")
                     val current = reveal("Aktuelle Fassung v2 prüfen · Synthetischer Tofu Kräuter")
                     mark("switch_ready")
                     tap(current, "current_tap")
-                    reveal("Aktuelle Katalogfassung v2 · $second")
+                    reveal("Aktuelle Katalogfassung v2 · $second", down = false)
                     mark("current_ready")
                     mark("blank_barcode_begin")
                     reveal("Synthetischer Tofu Kräuter")
@@ -194,9 +241,8 @@ class VisualBarcodeHistoryOnDeviceTest {
                     reveal("350")
                     mark("current_pack_ready")
                     mark("unconfirmed_begin")
-                    assertFalse("Historical barcode offered for the current version",
-                        containsText("Diesen Barcode ausdrücklich dieser Artikelversion zuordnen"))
-                    val gate = reveal("Produktvariante und Bezugsmenge/Einheit ausdrücklich geprüft")
+                    requireAbsentFromReview("Diesen Barcode ausdrücklich dieser Artikelversion zuordnen")
+                    val gate = reveal("Produktvariante und Bezugsmenge/Einheit ausdrücklich geprüft", down = false)
                     assertTrue("Current version was already confirmed", gate.selfOrAncestorMatches { it.isCheckable && !it.isChecked })
                     mark("unconfirmed_ready")
                     mark("back_begin")

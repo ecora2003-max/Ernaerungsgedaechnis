@@ -5,7 +5,7 @@ from collections import defaultdict
 from pathlib import Path
 import re
 
-from android_device_suite_evidence import NEUTRAL_MEAL_CASE, REQUIRED_API35_CASES, baseline_cases
+from android_device_suite_evidence import NEUTRAL_MEAL_CASE, RECEIPT_CORRECTION_CASE, REQUIRED_API35_CASES, baseline_cases
 from check_junit_xml import required_host_cases
 
 # A lightweight source check for the current Kotlin JUnit4 convention, not a Kotlin parser.
@@ -32,27 +32,31 @@ def inventory(root):
     return {(cls, method) for cls, methods in found.items() for method in methods}
 
 
+def check_inventory(label, directory, cases):
+    missing = cases - inventory(directory)
+    # A Kotlin parser/compiler remains the authority for unusual declaration forms.
+    # Only hard-fail if a required method name is absent from all source text.
+    if missing:
+        raw = "\n".join(p.read_text(encoding="utf-8") for p in directory.rglob("*.kt"))
+        absent = {(cls, method) for cls, method in missing
+                  if not re.search(r"\b" + re.escape(method) + r"\b", raw)}
+        if absent:
+            raise ValueError(f"{label} required source names absent: " +
+                             ", ".join(f"{cls}#{method}" for cls, method in sorted(absent)[:10]))
+        print(f"STATIC_SOURCE_PREFLIGHT {label}: {len(missing)} declaration shapes uncertain; "
+              "defer exact identities to the original test gate")
+    print(f"STATIC_SOURCE_PREFLIGHT {label}: {len(cases)-len(missing)}/{len(cases)} "
+          "declaration-like names observed; no compilation or execution claim")
+
+
 def check(root, target_schema):
-    native = {tuple(case.split("#", 1)) for case in REQUIRED_API35_CASES | baseline_cases(26) | {NEUTRAL_MEAL_CASE}}
+    native = {tuple(case.split("#", 1)) for case in REQUIRED_API35_CASES | baseline_cases(26) | {NEUTRAL_MEAL_CASE, RECEIPT_CORRECTION_CASE}}
     required = (
         ("Host", root / "app/src/test/java", required_host_cases(target_schema)),
         ("Native", root / "app/src/androidTest/java", native),
     )
     for label, directory, cases in required:
-        missing = cases - inventory(directory)
-        # A Kotlin parser/compiler remains the authority for unusual declaration forms.
-        # Only hard-fail if a required method name is absent from all source text.
-        if missing:
-            raw = "\n".join(p.read_text(encoding="utf-8") for p in directory.rglob("*.kt"))
-            absent = {(cls, method) for cls, method in missing
-                      if not re.search(r"\b" + re.escape(method) + r"\b", raw)}
-            if absent:
-                raise ValueError(f"{label} required source names absent: " +
-                                 ", ".join(f"{cls}#{method}" for cls, method in sorted(absent)[:10]))
-            print(f"STATIC_SOURCE_PREFLIGHT {label}: {len(missing)} declaration shapes uncertain; "
-                  "defer exact identities to the original test gate")
-        print(f"STATIC_SOURCE_PREFLIGHT {label}: {len(cases)-len(missing)}/{len(cases)} "
-              "declaration-like names observed; no compilation or execution claim")
+        check_inventory(label, directory, cases)
 
 
 if __name__ == "__main__":

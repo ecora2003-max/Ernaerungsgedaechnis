@@ -16,8 +16,11 @@ internal enum class DataQualityTarget(val label: String) {
     PURCHASES("Bezahlte Käufe prüfen"), STOCK("Lager und Ereignisse prüfen"),
     NUTRITION("Diesen Ernährungstag prüfen"), KITCHEN("Rezeptfassung prüfen")
 }
+data class RecipeIngredientTarget(val recipeVersionId: String, val position: Int)
+
 internal data class DataQualityIssue(val id: String, val category: DataQualityCategory, val title: String,
-    val details: List<String>, val reference: String, val target: DataQualityTarget, val argument: String? = null)
+    val details: List<String>, val reference: String, val target: DataQualityTarget, val argument: String? = null,
+    val ingredient: RecipeIngredientTarget? = null)
 internal data class DataQualitySnapshot(val checkedOn: String, val products: Int, val activeBatches: Int,
     val knownDays: Int, val issues: List<DataQualityIssue>)
 
@@ -173,7 +176,8 @@ internal class DataQualityReader(private val db: FoodDatabase, private val now: 
                 }
                 if (missing.isNotEmpty()) issues += DataQualityIssue("ingredient:${recipe.id}:${ingredient.position}", DataQualityCategory.QUANTITY,
                     "${recipe.name} · ${product?.name ?: "Zutat"}", missing + "Rezeptversion ${recipe.revision}; keine geschätzte Umrechnung.",
-                    "${recipe.id} / ${ingredient.position}", DataQualityTarget.KITCHEN)
+                    "${recipe.id} / ${ingredient.position}", DataQualityTarget.KITCHEN,
+                    ingredient = RecipeIngredientTarget(recipe.id, ingredient.position))
             }
         }
         DataQualitySnapshot(today, current.size, activeBatches.size, dates.size,

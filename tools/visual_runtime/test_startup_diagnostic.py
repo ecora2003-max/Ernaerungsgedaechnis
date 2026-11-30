@@ -1,3 +1,4 @@
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -183,6 +184,12 @@ class LauncherDiagnosticTest(unittest.TestCase):
             missing = startup.catalog_trace([], lambda *args: "", Path(tmp))
             self.assertEqual(missing["status"], "UNAVAILABLE")
             self.assertFalse(list(Path(tmp).iterdir()))
+
+    def test_cold_config_requests_perfetto_main_and_system_ids_with_both_tags(self):
+        # AOSP protos/perfetto/common/android_log_constants.proto names MAIN LID_DEFAULT.
+        config = re.search(r'android_log_config\s*\{([^{}]*)\}', startup.COLD_CONFIG).group(1)
+        self.assertEqual(["LID_DEFAULT", "LID_SYSTEM"], re.findall(r"log_ids:\s*(\w+)", config))
+        self.assertEqual(["EG_COLD_TRACE", "ActivityTaskManager"], re.findall(r'filter_tags:\s*"([^"]+)"', config))
 
     def test_cold_trace_requires_nonce_bracket_platform_draw_and_target_threads(self):
         def evidence(data, nonce="unique", pid="711", system="558"):

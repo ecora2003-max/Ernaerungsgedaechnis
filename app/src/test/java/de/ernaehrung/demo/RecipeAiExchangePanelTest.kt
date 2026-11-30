@@ -14,8 +14,17 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.room.Room
 import de.eg.recipe.JsonOutput
 import de.ernaehrung.demo.data.integration.RecipeDraftBoundedJson
+import de.ernaehrung.demo.data.local.AppCalendar
+import de.ernaehrung.demo.data.local.BatchInput
+import de.ernaehrung.demo.data.local.FoodDatabase
+import de.ernaehrung.demo.data.local.FoodStore
+import de.ernaehrung.demo.data.local.ProductInput
+import de.ernaehrung.demo.data.local.Quality
+import de.ernaehrung.demo.data.local.ReleaseStatus
+import de.ernaehrung.demo.data.local.WasteInput
 import de.ernaehrung.demo.ui.DemoTheme
 import de.ernaehrung.demo.ui.screens.RecipeDraftImportPanel
 import org.junit.Assert.*
@@ -31,6 +40,8 @@ import org.robolectric.annotation.Implements
 import org.robolectric.annotation.RealObject
 import org.robolectric.shadow.api.Shadow
 import org.robolectric.util.ReflectionHelpers.ClassParameter
+import kotlinx.coroutines.runBlocking
+import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -97,6 +108,82 @@ class RecipeAiExchangePanelTest {
 
     private fun waitFor(matcher: SemanticsMatcher) {
         rule.waitUntil(10_000) { rule.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    @Test fun actualStockChangeDuringReplyInspectionPreservesThePriorDraftUntilAFreshRequest() = runBlocking {
+        val db = FoodDatabase.localSandbox(rule.activity.applicationContext)
+        val dao = db.foodDao()
+        val store = FoodStore(db)
+        val token = UUID.randomUUID().toString()
+        val name = "Synthetische Testzutat $token"
+        val day = AppCalendar.today().toString()
+        val version = store.rememberProduct("$token-product", ProductInput(name, quality = Quality.CONFIRMED))
+        val location = store.addLocation("$token-location", "Testküche", true)
+        val batch = store.receive("$token-stock", BatchInput(version, location, 500_000L, day,
+            release = ReleaseStatus.RELEASED), true)
+        val before = dao.operationCount()
+        val recipes = dao.currentRecipes()
+        val meals = dao.activeConsumptionCount()
+
+        fun open(text: String) = rule.onNodeWithText(text).performScrollTo().performClick()
+        fun response(title: String): String {
+            val template = RecipeDraftBoundedJson.decode(prompt().substringAfter("ANTWORTVORLAGE:\n"))
+            val payload = template["payload"] as Map<*, *>
+            return JsonOutput.encode(template + ("payload" to (payload + ("title" to title))))
+        }
+        fun checkStockInPrompt(expected: Long) {
+            val request = RecipeDraftBoundedJson.decode(prompt().substringAfter("ANFRAGE:\n").substringBefore("\n\nANTWORTVORLAGE:"))
+            val stock = request["stock"] as Map<*, *>
+            val line = (stock["selectedProductLines"] as List<*>).single() as Map<*, *>
+            assertEquals(version, line["productVersionId"])
+            assertEquals(expected, (line["amountMilli"] as Number).toLong())
+            assertNull(request["shoppingNeed"])
+        }
+        fun inspect(raw: String) { type("recipe_ai_reply", raw); tap("recipe_ai_inspect") }
+
+        rule.onNodeWithTag("workspace_tab_MORE").performClick(); tap("workspace_go_KITCHEN")
+        open("Rezeptvorschläge und JSON-Import")
+        tap("recipe_context_stock"); tap("recipe_context_refresh")
+        waitFor(hasText("Room-Kontext gebunden", substring = true))
+        open("Rezept mit ChatGPT oder anderer KI entwerfen")
+        open("Produktversion für KI-Anfrage hinzufügen")
+        rule.onNode(hasText("$name · $version") and hasAnyAncestor(isPopup())).performClick()
+        prepare(); checkStockInPrompt(500_000L)
+        val prior = response("Vorheriger geprüfter Entwurf")
+        inspect(prior)
+        waitFor(hasText("Entwurf: Vorheriger geprüfter Entwurf · 2 Soll-Portionen"))
+
+        val stale = response("Überholte Bestandsantwort")
+        PausedRecipeDecoder.observe(stale)
+        inspect(stale)
+        try {
+            rule.waitUntil(5_000) { PausedRecipeDecoder.started.count == 0L }
+            val other = Room.databaseBuilder(rule.activity.applicationContext, FoodDatabase::class.java,
+                FoodDatabase.TEST_DATABASE_NAME).build()
+            try {
+                FoodStore(other).waste("$token-waste", WasteInput(batch, 100_000L, day, "Synthetischer Bestandswechsel"), true)
+            } finally {
+                other.close()
+            }
+            assertEquals(400_000L, dao.balance(batch))
+        } finally {
+            PausedRecipeDecoder.release.countDown()
+        }
+        assertTrue(PausedRecipeDecoder.finished.await(5, TimeUnit.SECONDS))
+        rule.waitUntil(10_000) { rule.onAllNodesWithText("KI-Antwort wird lokal geprüft.").fetchSemanticsNodes().isEmpty() }
+        rule.onNodeWithTag("recipe_draft_json").assertTextContains(prior)
+        rule.onNodeWithText("Entwurf: Überholte Bestandsantwort · 2 Soll-Portionen").assertDoesNotExist()
+
+        tap("recipe_context_refresh")
+        rule.waitUntil(10_000) { rule.onAllNodesWithTag("recipe_ai_prompt").fetchSemanticsNodes().isEmpty() }
+        waitFor(hasTestTag("recipe_ai_prepare") and isEnabled()); tap("recipe_ai_prepare")
+        checkStockInPrompt(400_000L)
+        inspect(response("Aktualisierte Bestandsantwort"))
+        waitFor(hasText("Entwurf: Aktualisierte Bestandsantwort · 2 Soll-Portionen"))
+        rule.onNodeWithTag("recipe_draft_manual_review_checkbox").assertIsOff()
+        assertEquals(before + 1, dao.operationCount())
+        assertEquals(recipes, dao.currentRecipes()); assertEquals(meals, dao.activeConsumptionCount())
+        assertNull(Shadows.shadowOf(rule.activity).nextStartedActivity)
     }
 
     @Test

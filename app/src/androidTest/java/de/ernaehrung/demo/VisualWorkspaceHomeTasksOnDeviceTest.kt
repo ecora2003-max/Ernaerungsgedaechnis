@@ -1,5 +1,6 @@
 package de.ernaehrung.demo
 
+import android.content.ComponentName
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.os.Build
@@ -33,6 +34,35 @@ class VisualWorkspaceHomeTasksOnDeviceTest {
     private fun mark(event: String) = Log.i("EG_VISUAL", "home_tasks_$event ${SystemClock.elapsedRealtimeNanos()}")
     private fun text(value: String) = By.pkg(pkg).text(value)
     private fun visible(value: String) = device.awaitVisualNode(text(value), 10_000)
+
+    private fun awaitLauncherHome() {
+        val deadline = SystemClock.uptimeMillis() + 10_000
+        val componentInWindow = Regex("""\bu0 ([\w.$]+/[\w.$]+)(?=[\s}])""")
+        var home: ComponentName? = null
+        do {
+            val resolved = device.executeShellCommand("cmd package resolve-activity --brief " +
+                "-a android.intent.action.MAIN -c android.intent.category.HOME").trim().lineSequence().last()
+            home = ComponentName.unflattenFromString(resolved)
+            if (home != null && home.packageName != pkg) {
+                val launcher = home.packageName
+                val surfaceIds = setOf("$launcher:id/workspace", "$launcher:id/hotseat")
+                val controlsVisible = try {
+                    device.findObjects(By.pkg(launcher).clickable(true).enabled(true)).any { item ->
+                        !item.visibleBounds.isEmpty && (!item.text.isNullOrBlank() || !item.contentDescription.isNullOrBlank()) &&
+                            item.selfOrAncestorMatches { it.resourceName in surfaceIds && !it.visibleBounds.isEmpty }
+                    }
+                } catch (_: StaleObjectException) { false }
+                if (controlsVisible) {
+                    val focused = device.executeShellCommand("dumpsys window displays").lineSequence()
+                        .firstOrNull { it.substringBefore('=').trim() == "mCurrentFocus" }.orEmpty()
+                    val component = componentInWindow.find(focused)?.groupValues?.get(1)
+                    if (component != null && ComponentName.unflattenFromString(component) == home) return
+                }
+            }
+            SystemClock.sleep(100)
+        } while (SystemClock.uptimeMillis() < deadline)
+        throw AssertionError("No focused HOME component with a visible launcher workspace or dock: $home")
+    }
 
     private fun reveal(value: String): UiObject2 {
         val until = SystemClock.uptimeMillis() + 15_000
@@ -123,8 +153,8 @@ class VisualWorkspaceHomeTasksOnDeviceTest {
         val oldIdle = config.waitForIdleTimeout
         try {
             config.waitForIdleTimeout = 200
-            device.pressHome()
-            device.awaitVisualNode(By.pkg(device.launcherPackageName).depth(0), 10_000)
+            assertTrue(device.pressHome())
+            awaitLauncherHome()
             mark("launch_begin")
             // Android's ordinary launcher intent and task flags, without an instrumentation-only entry point.
             val response = device.executeShellCommand("am start -W -a android.intent.action.MAIN " +

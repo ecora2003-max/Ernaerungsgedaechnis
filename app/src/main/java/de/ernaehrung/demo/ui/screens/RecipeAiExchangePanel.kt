@@ -21,6 +21,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.flowWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.withStarted
 import de.ernaehrung.demo.ui.DirectRecipeAiViewModel
@@ -36,6 +37,10 @@ import de.ernaehrung.demo.ui.Picker
 import de.ernaehrung.demo.ui.RecipeTypedContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 import java.time.OffsetDateTime
 import java.util.UUID
@@ -56,7 +61,8 @@ internal fun RecipeAiExchangePanel(
     catalog: List<ProductVersionEntity>, portions: Int?, restrictions: Set<String>,
     preferences: RecipeRequestPreferences?, flags: Gate.Flags, typedContext: RecipeTypedContext?,
     editingEnabled: Boolean, onResponse: (String, RecipeDraftV1Import.Imported) -> Unit,
-    providedDirectModel: DirectRecipeAiViewModel? = null
+    providedDirectModel: DirectRecipeAiViewModel? = null,
+    recheckForReply: (suspend () -> Boolean)? = null
 ) {
     val androidContext = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -105,17 +111,29 @@ internal fun RecipeAiExchangePanel(
             val checked = withContext(Dispatchers.Default) {
                 RecipeAiExchange.inspectResponse(request, key, raw, OffsetDateTime.now())
             }
-            lifecycle.withStarted {
-                if (!isCurrent()) return@withStarted
-                RecipeAiExchange.requireSendable(request, latestKey, OffsetDateTime.now())
-                candidate.applyToDraft(raw, checked)
-                if (candidate.model != null) {
-                    reply = raw
-                    error = "Direkte Antwort von ${candidate.model} lokal eingelesen. Jede Zutat unabhängig prüfen; nichts gespeichert oder gebucht."
-                } else {
-                    error = "Antwort lokal eingelesen. Jede Zutat jetzt unabhängig prüfen; es wurde nichts gespeichert oder gebucht."
+            // Stopping cancels the Room read. A pending reply must recheck the sources after returning to the form.
+            flow {
+                val sourcesMatch = request.snapshotAt == null || (isCurrent() && recheckForReply?.invoke() == true)
+                if (isCurrent()) {
+                    RecipeAiExchange.requireSendable(request, latestKey, OffsetDateTime.now())
+                    if (sourcesMatch) {
+                        try {
+                            candidate.applyToDraft(raw, checked)
+                        } catch (cancelled: CancellationException) {
+                            // A superseded destination declines the reply without cancelling this lifecycle collection.
+                            currentCoroutineContext().ensureActive()
+                            emit(Unit)
+                            return@flow
+                        }
+                        if (candidate.model != null) reply = raw
+                        val origin = candidate.model?.let { "Direkte Antwort von $it" } ?: "Antwort"
+                        error = "$origin lokal eingelesen. Jede Zutat jetzt unabhängig prüfen; es wurde nichts gespeichert oder gebucht."
+                    } else {
+                        error = "Antwort nicht übernommen. Den gewählten Bestand oder Einkaufsbedarf erneut prüfen und eine neue KI-Anfrage vorbereiten."
+                    }
                 }
-            }
+                emit(Unit)
+            }.flowWithLifecycle(lifecycle).firstOrNull()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {

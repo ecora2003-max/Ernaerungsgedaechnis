@@ -79,6 +79,25 @@ def catalog_profile(phase, expected):
     return target
 
 
+def active_default_network(shell):
+    matches = re.findall(r"^\s*Active default network: (\S+)\s*$",
+                         shell("dumpsys", "connectivity", timeout=3), re.M)
+    return matches[0] if len(matches) == 1 else None
+
+
+def wait_for_offline(shell, proof):
+    observations = proof["offlinePreflight"] = []
+    expected = {"airplaneMode": "1", "defaultNetwork": "none"}
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        observations.append({"airplaneMode": shell("settings", "get", "global", "airplane_mode_on", timeout=3),
+                             "defaultNetwork": active_default_network(shell)})
+        if observations[-2:] == [expected, expected]:
+            return
+        time.sleep(.5)
+    raise ValueError("Offline emulator did not settle before recording; see offlinePreflight")
+
+
 def check_catalog_profile(shell, proof, phase, expected):
     target = catalog_profile(phase, expected)
     record = proof.setdefault("catalogProfileChecks", {})[phase] = {"samples": 0, "lastObservations": []}
@@ -89,9 +108,7 @@ def check_catalog_profile(shell, proof, phase, expected):
                            airplaneMode=shell("settings", "get", "global", "airplane_mode_on", timeout=3),
                            configuration=shell("am", "get-config", timeout=3))
         if phase != "beforeAirplane":
-            networks = re.findall(r"^\s*Active default network: (\S+)\s*$",
-                                  shell("dumpsys", "connectivity", timeout=3), re.M)
-            observation["defaultNetwork"] = networks[0] if len(networks) == 1 else None
+            observation["defaultNetwork"] = active_default_network(shell)
         record["samples"] += 1
         record["lastObservations"] = (record["lastObservations"] + [observation])[-required:]
         if record["lastObservations"] == [target] * required:
@@ -275,6 +292,8 @@ def main():
             raise ValueError("screenrecord is already active on the control AVD")
         if paired:
             check_catalog_profile(shell, proof, "beforeMeasurement", expected_config)
+        else:
+            wait_for_offline(shell, proof)
         try:
             recorder = nullcontext() if args.render_control else recording(adb, shell, out, ident)
             with recorder:
