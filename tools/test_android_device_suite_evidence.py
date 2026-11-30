@@ -248,8 +248,8 @@ exit 17
     def test_api26_default_requires_every_historical_identity_not_just_the_count(self):
         historical = evidence.baseline_cases(26)
         self.assertEqual(40, len(historical))
-        required = historical | {evidence.NEUTRAL_MEAL_CASE, evidence.RECEIPT_CORRECTION_CASE, evidence.RECIPE_REPLY_CONTEXT_CASE}
-        self.assertEqual(43, len(required))
+        required = historical | {evidence.NEUTRAL_MEAL_CASE, evidence.RECEIPT_CORRECTION_CASE, evidence.RECIPE_REPLY_CONTEXT_CASE, evidence.STOCK_CATALOG_HISTORY_CASE}
+        self.assertEqual(44, len(required))
         evidence.require_api26_default(required)
         with self.assertRaisesRegex(ValueError, "Incomplete default API 26 suite"):
             evidence.require_api26_default(historical)

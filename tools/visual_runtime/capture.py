@@ -32,6 +32,57 @@ def digest(path):
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
+def prepare_catalog_ime_sms(shell, proof):
+    # Only the unrelated preinstalled SMS handler on this disposable image was
+    # observed covering the catalog. Never act on the app, IME or a dialog.
+    package = "com.google.android.apps.messaging"
+    entry = "package:" + package
+    result = proof["smsPreflight"] = {"package": package, "status": "NOT_VERIFIED"}
+    installed = shell("pm", "list", "packages", "--user", "0", package).splitlines()
+    if any(not re.fullmatch(r"package:[\w.]+", line) for line in installed):
+        raise ValueError("Cannot determine installed SMS package on the disposable AVD")
+    if entry not in installed:
+        result["status"] = "ABSENT"
+        return
+    system = shell("pm", "list", "packages", "-s", "--user", "0", package).splitlines()
+    resolved = shell("cmd", "package", "resolve-activity", "--brief", "--user", "0",
+                     "-a", "android.intent.action.SENDTO", "-d", "smsto:0").splitlines()
+    result.update(systemPackage=entry in system, resolvedSmsComponent=resolved[-1] if resolved else "")
+    if entry not in system or not re.fullmatch(re.escape(package) + r"/[\w.$]+", result["resolvedSmsComponent"]):
+        result["status"] = "UNCHANGED_IDENTITY_UNCONFIRMED"
+        return
+    def processes():
+        rows = shell("ps", "-A", "-o", "PID,NAME").splitlines()
+        if not rows or rows[0].split() != ["PID", "NAME"]:
+            raise ValueError("Cannot verify SMS processes on the disposable AVD")
+        return [row.strip() for row in rows[1:] if re.fullmatch(
+            r"\s*\d+\s+" + re.escape(package) + r"(?::\S+)?\s*", row)]
+    result["processesBefore"] = processes()
+    shell("am", "force-stop", "--user", "0", package)
+    result["processesAfter"] = processes()
+    if result["processesAfter"]:
+        raise ValueError("Verified system SMS handler still running before the catalog recording")
+    result["status"] = "FORCE_STOPPED_BEFORE_RECORDING"
+
+
+def save_catalog_ime_system_evidence(adb, shell, out, proof, phase):
+    state = proof.setdefault("systemWindowObservations", {}).setdefault(phase, {})
+    try:
+        path = out / ("system-anr-" + phase + ".txt")
+        with path.open("wb") as stream:
+            subprocess.run([*adb, "logcat", "-b", "events", "-d", "-v", "monotonic", "-s", "am_anr:I", "*:S"],
+                           stdout=stream, check=True, timeout=5)
+        state["eventLog"] = path.name
+    except (OSError, subprocess.SubprocessError) as error:
+        state["eventLogError"] = str(error)
+    try:
+        windows = shell("dumpsys", "window", "displays", timeout=5)
+        state["focus"] = [line.strip() for line in windows.splitlines()
+                          if re.match(r"\s*(?:mCurrentFocus|mFocusedApp)\s*=", line)]
+    except (OSError, subprocess.SubprocessError) as error:
+        state["focusError"] = str(error)
+
+
 @contextmanager
 def recording(adb, shell, out, ident):
     help_text = shell("screenrecord --help 2>&1 || true")
@@ -294,6 +345,9 @@ def main():
 
         gfx = proof["renderStats"] = {}
         gfx["before"] = save_render_dump("before", ["dumpsys", "gfxinfo", PACKAGE, "framestats"])
+        catalog_ime = args.scenario == "catalog-ime-scroll"
+        if catalog_ime:
+            save_catalog_ime_system_evidence(adb, shell, out, proof, "before")
         run(*adb, "logcat", "-c")
         if args.render_control and shell("pidof screenrecord || true"):
             raise ValueError("screenrecord is already active on the control AVD")
@@ -301,17 +355,23 @@ def main():
             check_catalog_profile(shell, proof, "beforeMeasurement", expected_config)
         else:
             wait_for_offline(shell, proof)
+        if catalog_ime:
+            prepare_catalog_ime_sms(shell, proof)
         try:
             recorder = nullcontext() if args.render_control else recording(adb, shell, out, ident)
             with recorder:
                 shell("input", "keyevent", "KEYCODE_HOME")
-                with (out / "instrumentation.txt").open("w") as stream:
-                    subprocess.run([*adb, "shell", "am", "instrument", "-w", "-r",
-                                    "-e", "eg_visual_runtime", "true",
-                                    *(["-e", "eg_catalog_scroll_capture", ident] if paired else []),
-                                    "-e", "class", scenario.test_class,
-                                    PACKAGE + ".test/de.ernaehrung.demo.SyntheticPersistenceInstrumentation"],
-                                   stdout=stream, stderr=subprocess.STDOUT, check=True, timeout=125)
+                try:
+                    with (out / "instrumentation.txt").open("w") as stream:
+                        subprocess.run([*adb, "shell", "am", "instrument", "-w", "-r",
+                                        "-e", "eg_visual_runtime", "true",
+                                        *(["-e", "eg_catalog_scroll_capture", ident] if paired else []),
+                                        "-e", "class", scenario.test_class,
+                                        PACKAGE + ".test/de.ernaehrung.demo.SyntheticPersistenceInstrumentation"],
+                                       stdout=stream, stderr=subprocess.STDOUT, check=True, timeout=125)
+                finally:
+                    if catalog_ime:
+                        save_catalog_ime_system_evidence(adb, shell, out, proof, "after-instrumentation")
                 shell("input", "keyevent", "KEYCODE_HOME")
                 time.sleep(1)
             if paired:

@@ -309,6 +309,7 @@ class RecipeDraftImportPanelTest {
         rule.onNodeWithText("Rezeptvorschläge und JSON-Import").performClick()
         rule.onNodeWithTag("recipe_draft_json").performTextInput(json)
         inspectAndWait("recipe_draft_manual_review")
+        rule.onNodeWithText("Entwurfs-ID: draft-compose · 1 Zutat").assertExists()
         rule.onNodeWithTag("recipe_draft_manual_review").assertExists()
         rule.onNodeWithTag("recipe_draft_restrictions").performTextInput("ALLERGEN:SOY")
         rule.onNodeWithTag("recipe_draft_restrictions").assertTextContains("ALLERGEN:SOY")
@@ -433,7 +434,7 @@ class RecipeDraftImportPanelTest {
         rule.onNodeWithText("Rezeptvorschläge und JSON-Import").performClick()
         rule.onNodeWithTag("recipe_offline_generate").performScrollTo().performClick()
         rule.onNodeWithTag("recipe_draft_json").assertExists()
-        rule.onNodeWithText("Entwurfs-ID:", substring = true).assertExists()
+        rule.onNode(hasText("Entwurfs-ID:", substring = true) and hasText(" · 3 Zutaten", substring = true)).assertExists()
         rule.runOnIdle {
             assertEquals(1, invalidations)
             assertEquals(0, reviews)

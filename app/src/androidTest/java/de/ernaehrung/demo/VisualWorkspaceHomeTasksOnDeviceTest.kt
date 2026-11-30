@@ -2,6 +2,7 @@ package de.ernaehrung.demo
 
 import android.content.ComponentName
 import android.content.Intent
+import android.graphics.Rect
 import android.net.ConnectivityManager
 import android.os.Build
 import android.os.SystemClock
@@ -81,6 +82,35 @@ class VisualWorkspaceHomeTasksOnDeviceTest {
     private fun tap(value: String) {
         val center = reveal(value).visibleCenter
         assertTrue("Touch rejected on '$value'", device.click(center.x, center.y))
+    }
+
+    private fun reopenHomeDetails() {
+        reveal(details)
+        // The home fold exposes its actual direction on the title row. Searching the whole
+        // page for a hidden child moves the title away before the subsequent tap.
+        var previous: Pair<Rect, Boolean>? = null
+        device.awaitVisualNode(text(details), 5_000, "stable home details toggle") { title ->
+            val row = generateSequence(title) { it.parent }.firstOrNull { it.isClickable && it.isEnabled }
+                ?: return@awaitVisualNode false
+            val bounds = row.visibleBounds
+            fun shows(description: String): Boolean = row.contentDescription == description ||
+                row.findObjects(By.pkg(pkg).desc(description)).any { child ->
+                    val icon = child.visibleBounds
+                    !icon.isEmpty && bounds.contains(icon.centerX(), icon.centerY())
+                }
+            val closed = shows("Aufklappen")
+            val open = shows("Zuklappen")
+            if (open == closed) {
+                previous = null
+                return@awaitVisualNode false
+            }
+            val sample = bounds to closed
+            val stable = sample == previous
+            previous = sample
+            stable
+        }
+        val (bounds, closed) = requireNotNull(previous)
+        if (closed) assertTrue("Touch rejected on the collapsed home details", device.click(bounds.centerX(), bounds.centerY()))
     }
 
     private fun count(label: String, expected: String) {
@@ -184,9 +214,7 @@ class VisualWorkspaceHomeTasksOnDeviceTest {
                 mark("plan_ready")
                 mark("plan_back")
                 device.pressBack()
-                reveal(details)
-                // Back may restore a scrolled page. Search its full contents before toggling.
-                if (!page.scrollIntoView(UiSelector().packageName(pkg).text("Offene Bonentwürfe"))) tap(details)
+                reopenHomeDetails()
                 count("Offene Bonentwürfe", "2")
                 mark("home_restored")
                 mark("receipts_tap")

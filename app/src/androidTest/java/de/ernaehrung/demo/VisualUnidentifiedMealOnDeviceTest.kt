@@ -1,6 +1,7 @@
 package de.ernaehrung.demo
 
 import android.app.Activity
+import android.graphics.Rect
 import android.net.ConnectivityManager
 import android.os.Build
 import android.os.SystemClock
@@ -19,6 +20,7 @@ import androidx.test.uiautomator.StaleObjectException
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import de.ernaehrung.demo.data.local.*
+import java.util.regex.Pattern
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -82,6 +84,56 @@ class VisualUnidentifiedMealOnDeviceTest {
             }
         } while (SystemClock.uptimeMillis() < deadline)
         throw AssertionError("Could not reveal $first while scrolling down=$down")
+    }
+
+    private fun awaitReopenedDay(day: String, gapFold: String, unknownMeal: String, measuredMeal: String) {
+        val status = "Erfassung teilweise"
+        val count = "2 aktive Verzehre"
+        val before = setOf("Deine lokale Ernährung", "Tag anzeigen")
+        val after = setOf(gapFold, "Tatsächlichen Verzehr erfassen", "Tatsächlich erfasst", unknownMeal, measuredMeal)
+        val labels = before + after + listOf(day, status, count)
+        val selector = By.pkg(pkg).text(Pattern.compile(labels.joinToString("|", transform = Pattern::quote)))
+        val deadline = SystemClock.uptimeMillis() + 15_000
+        var previous: List<Rect>? = null
+        do {
+            try {
+                val page = device.awaitVisualNode(By.pkg(pkg).scrollable(true), 3_000) { node ->
+                    node.visibleBounds.width() > device.displayWidth / 2 && node.visibleBounds.height() > device.displayHeight / 2
+                }
+                val area = page.visibleBounds
+                val seen = page.findObjects(selector).mapNotNull { item ->
+                    val label = item.text ?: return@mapNotNull null
+                    val bounds = item.visibleBounds
+                    if (bounds.isEmpty || !area.contains(bounds)) return@mapNotNull null
+                    if (label == day && item.selfOrAncestorMatches { it.className == "android.widget.EditText" }) null
+                    else label to bounds
+                }.toMap()
+                val rows = listOfNotNull(seen[day], seen[status], seen[count])
+                if (rows.size == 3 && rows.all { it.top > area.top && it.bottom < area.bottom } &&
+                    rows.zipWithNext().all { (upper, lower) -> upper.bottom <= lower.top }) {
+                    if (previous == rows) return
+                    previous = rows
+                    SystemClock.sleep(80)
+                    continue
+                }
+                previous = null
+                // A transitioning menu or a busy screen is no basis for a gesture. Once on
+                // the diary, the fields above and the details below bound the requested card.
+                if (seen.isEmpty()) {
+                    SystemClock.sleep(80)
+                    continue
+                }
+                val towardEarlier = (seen[day] == null && (seen[status] != null || seen[count] != null)) ||
+                    (rows.isEmpty() && after.any { it in seen }) || rows.any { it.top <= area.top }
+                val distance = if (rows.isEmpty()) area.height() / 6 else area.height() / 12
+                val start = if (towardEarlier) area.centerY() - distance else area.centerY() + distance
+                assertTrue(device.swipe(area.centerX(), start, area.centerX(), 2 * area.centerY() - start, 36))
+                device.waitForIdle(180)
+            } catch (_: StaleObjectException) {
+                previous = null
+            }
+        } while (SystemClock.uptimeMillis() < deadline)
+        throw AssertionError("No stable, visible partial day $day with two recorded meals")
     }
 
     private fun tap(node: UiObject2) {
@@ -244,7 +296,7 @@ class VisualUnidentifiedMealOnDeviceTest {
                     mark("menu_restored")
                     mark("reopen_tap")
                     tap(reveal(text("Ernährung")))
-                    reveal(text("2 aktive Verzehre"))
+                    awaitReopenedDay(day, gapFold, unknownLabel, measuredLabel)
                     mark("reopened_day_ready")
                     mark("meal_inspect")
                     reveal(text(measuredLabel))

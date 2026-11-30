@@ -1,8 +1,10 @@
 package de.ernaehrung.demo
 
 import android.app.Activity
+import android.graphics.Rect
 import android.net.ConnectivityManager
 import android.os.Build
+import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
@@ -50,10 +52,12 @@ class VisualTimedFefoMealOnDeviceTest {
         }
     }
 
-    private fun swipePage(towardLater: Boolean) {
-        val bounds = device.awaitVisualNode(By.pkg(pkg).scrollable(true), 5_000) {
-            it.visibleBounds.width() > device.displayWidth / 2
-        }.visibleBounds
+    private fun viewport() = device.awaitVisualNode(By.pkg(pkg).scrollable(true), 5_000) {
+        val bounds = it.visibleBounds
+        bounds.width() > device.displayWidth / 2 && bounds.height() > device.displayHeight / 4
+    }.visibleBounds
+
+    private fun swipePage(towardLater: Boolean, bounds: Rect = viewport()) {
         val top = bounds.top + bounds.height() / 4
         val bottom = bounds.bottom - bounds.height() / 4
         assertTrue(device.swipe(bounds.centerX(), if (towardLater) bottom else top,
@@ -65,15 +69,13 @@ class VisualTimedFefoMealOnDeviceTest {
         val deadline = SystemClock.uptimeMillis() + 15_000
         do {
             try {
-                val area = device.awaitVisualNode(By.pkg(pkg).scrollable(true), 5_000) {
-                    it.visibleBounds.width() > device.displayWidth / 2
-                }.visibleBounds
+                val area = viewport()
                 val node = listOfNotNull(selector, alternative).firstNotNullOfOrNull { target ->
                     device.findObjects(target).firstOrNull { !it.visibleBounds.isEmpty }
                 }
                 val bounds = node?.visibleBounds
                 if (bounds != null && bounds.top >= area.top + 2 && bounds.bottom <= area.bottom - 2) return node
-                swipePage(if (bounds == null) later else bounds.top >= area.top + 2)
+                swipePage(if (bounds == null) later else bounds.top >= area.top + 2, area)
             } catch (_: StaleObjectException) {
                 // Query again after the animated scroll replaces an accessibility node.
             }
@@ -98,23 +100,38 @@ class VisualTimedFefoMealOnDeviceTest {
     }
 
     private fun edit(scenario: ActivityScenario<Activity>, label: String, value: String, later: Boolean = true,
-        selector: BySelector = text(label)) {
-        tap(reveal(selector, later, editor.hintContains(label)))
-        device.awaitVisualNode(editor.focused(true), 5_000)
+        selector: BySelector = text(label), keepKeyboard: Boolean = false) {
+        val target = reveal(selector, later, editor.hintContains(label))
+        val targetField = generateSequence(target) { it.parent }.firstOrNull { it.className == "android.widget.EditText" }
+        tap(target)
+        device.awaitVisualNode(editor.focused(true), 5_000, "focused field '$label'") { field ->
+            val bounds = field.visibleBounds
+            field == targetField || field.hint.orEmpty().contains(label) || field.text.orEmpty().contains(label) ||
+                device.findObjects(text(label)).any { title ->
+                    val box = title.visibleBounds
+                    !box.isEmpty && bounds.contains(box.centerX(), box.centerY())
+                }
+        }
         keyboard(scenario, true)
         // All passed values are controlled synthetic ASCII input, including the Berlin clock and date.
         assertTrue(device.pressKeyCode(KeyEvent.KEYCODE_A, KeyEvent.META_CTRL_ON))
         device.executeShellCommand("input text $value")
         device.awaitVisualNode(editor.focused(true).textContains(value), 5_000)
-        device.pressBack()
-        keyboard(scenario, false)
+        if (!keepKeyboard) {
+            device.pressBack()
+            keyboard(scenario, false)
+        }
     }
 
     private fun consent(checked: Boolean): UiObject2 {
-        reveal(text(approve))
-        return device.awaitVisualNode(text(approve), 5_000) { node ->
-            node.selfOrAncestorMatches { it.isCheckable && it.isChecked == checked }
+        fun matches(node: UiObject2) = node.selfOrAncestorMatches { it.isCheckable && it.isChecked == checked }
+        val row = reveal(text(approve))
+        try {
+            if (matches(row)) return row
+        } catch (_: StaleObjectException) {
+            // The tap may replace the checkbox. Read its actual state again.
         }
+        return device.awaitVisualNode(text(approve), 5_000, matches = ::matches)
     }
 
     @Test fun reviewTimedFefoAndBookOnlyAfterFreshConsent() = runBlocking {
@@ -153,12 +170,15 @@ class VisualTimedFefoMealOnDeviceTest {
                     tap(reveal(text("Bestand nach FEFO")))
                     tap(reveal(contains("Verzehr-Artikelversion")))
                     val product = text("${fixture.product} · v1 · g · ${fixture.version.take(8)}")
-                    device.awaitVisualMenuAction(product, 5_000)
-                    tap(device.awaitVisualNode(product, 5_000))
+                    tap(device.awaitVisualNode(product, 5_000) { option ->
+                        option.selfOrAncestorMatches { it.isClickable && it.isEnabled }
+                    })
                     device.awaitVisualNode(contains(fixture.product), 5_000)
                     mark("product_ready")
                     mark("amount_edit")
-                    edit(scenario, "Mahlzeit / Beschreibung", "Fruehstueck")
+                    // The two adjacent fields belong to one input phase. Keep the real IME
+                    // open for the amount, then close it before inspecting the FEFO proposal.
+                    edit(scenario, "Mahlzeit / Beschreibung", "Fruehstueck", keepKeyboard = true)
                     edit(scenario, "Gegessene Menge in g", "25")
                     reveal(text("25 g · Keller · ${fixture.late}"))
                     assertEquals(before, dao.operationCount())
@@ -213,6 +233,11 @@ class VisualTimedFefoMealOnDeviceTest {
         } finally {
             config.waitForIdleTimeout = normalIdle
         }
+        // The host also requires AndroidJUnitRunner's terminal success. This separate status
+        // distinguishes completed postroll and Activity cleanup from a lost runner response.
+        instrumentation.sendStatus(2, Bundle().apply {
+            putLong("EG_FEFO_POSTROLL_ACTIVITY_CLOSED_NS", SystemClock.elapsedRealtimeNanos())
+        })
         Unit
     }
 }

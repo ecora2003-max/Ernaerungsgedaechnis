@@ -1,6 +1,7 @@
 package de.ernaehrung.demo
 
 import android.app.Activity
+import android.graphics.Rect
 import android.net.ConnectivityManager
 import android.os.Build
 import android.os.SystemClock
@@ -12,12 +13,12 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.Configurator
-import androidx.test.uiautomator.Direction
 import androidx.test.uiautomator.StaleObjectException
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import de.ernaehrung.demo.data.local.*
 import de.ernaehrung.demo.ui.screens.shoppingCandidateBudgetAfter
+import java.util.regex.Pattern
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -55,25 +56,46 @@ class VisualShoppingBudgetUnresolvedOnDeviceTest {
             it.visibleBounds.width() > device.displayWidth / 2 && it.visibleBounds.height() > device.displayHeight / 3
         }
         val before = device.awaitVisualNode(preview, 3_000).visibleBounds
-        val area = viewport().visibleBounds
-        val distance = area.height() / 5
-        assertTrue(device.swipe(area.centerX(), area.centerY() - distance, area.centerX(), area.centerY() + distance, 32))
+        val aboveSummary = By.pkg(pkg).text(Pattern.compile(
+            "Bedarf ab JJJJ-MM-TT|Einkaufsliste anzeigen|Packungsbasis und Preis speichern|Budgetobergrenze speichern|Kosten der gespeicherten Auswahl"))
         val deadline = SystemClock.uptimeMillis() + 16_000
-        var direction = Direction.UP
+        var swiped = false
+        var lastRows: Pair<Rect, Rect>? = null
         do {
             try {
                 val container = viewport()
-                val bounds = container.visibleBounds
-                val previous = device.findObject(preview)?.visibleBounds
-                val moved = previous == null || previous.isEmpty || previous.top > before.top
-                val rows = listOf(total, subtotal).map { device.findObject(it)?.visibleBounds }
-                if (moved && rows.all { it != null && !it.isEmpty && it.top > bounds.top && it.bottom < bounds.bottom }) return
-                // A clipped summary can be on either edge. At the top, sweep back down in short steps.
-                if (rows.any { it != null && !it.isEmpty && it.top <= bounds.top }) direction = Direction.UP
-                if (rows.any { it != null && !it.isEmpty && it.bottom >= bounds.bottom }) direction = Direction.DOWN
-                if (!container.scroll(direction, .35f, 800)) direction = if (direction == Direction.UP) Direction.DOWN else Direction.UP
+                val area = container.visibleBounds
+                val cost = device.findObject(preview)?.visibleBounds
+                val moved = cost == null || cost.isEmpty || cost.top > before.top
+                val part = device.findObject(subtotal)?.visibleBounds
+                val full = device.findObject(total)?.visibleBounds
+                fun inside(row: Rect) = !row.isEmpty && area.contains(row) && row.top > area.top && row.bottom < area.bottom
+                if (swiped && moved && part != null && full != null &&
+                    inside(part) && inside(full) && part.bottom <= full.top) {
+                    val sample = part to full
+                    if (sample == lastRows) return
+                    lastRows = sample
+                    SystemClock.sleep(80)
+                    continue
+                }
+                lastRows = null
+                // The summary is above the preview. A scroll helper's false result does not
+                // establish a page boundary on Compose. Use the actual summary row positions.
+                val visibleRows = listOfNotNull(part, full).filter { !it.isEmpty }
+                val above = visibleRows.isEmpty() && container.findObjects(aboveSummary).any { node ->
+                    val label = node.visibleBounds
+                    !label.isEmpty && area.contains(label.centerX(), label.centerY())
+                }
+                val needLaterContent = above || visibleRows.any { it.bottom >= area.bottom } ||
+                    (part != null && !part.isEmpty && (full == null || full.isEmpty))
+                val distance = if (!above && visibleRows.isEmpty()) area.height() / 5 else area.height() / 10
+                val start = if (needLaterContent) area.centerY() + distance else area.centerY() - distance
+                val end = 2 * area.centerY() - start
+                assertTrue("Return gesture rejected", device.swipe(area.centerX(), start, area.centerX(), end, 36))
+                swiped = true
+                device.waitForIdle(200)
             } catch (_: StaleObjectException) {
-                // Reacquire the viewport and labels after the gesture.
+                lastRows = null
             }
         } while (SystemClock.uptimeMillis() < deadline)
         throw AssertionError("Saved subtotal and unresolved total were not visible together after returning from the preview")

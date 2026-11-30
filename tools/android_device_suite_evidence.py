@@ -194,23 +194,27 @@ RECEIPT_CORRECTION_CASE = "de.ernaehrung.demo.RecognitionOnDeviceTest#correcting
 RECIPE_REPLY_CONTEXT_CASE = "de.ernaehrung.demo.RecipeAiLifecycleOnDeviceTest#offlineReplyRechecksTheSelectedRoomStockBeforeReplacingTheCurrentDraft"
 
 
+STOCK_CATALOG_HISTORY_CASE = "de.ernaehrung.demo.StockOverviewOnDeviceTest#exhaustedLastBatchLeavesCorrectedCatalogHistoricalAliasAndOriginalMealAfterRoomReopen"
+
+
 def require_api26_default(cases):
     historical = baseline_cases(26)
     if len(historical) != 40:
         raise ValueError("Expected all 40 historical API26 identities")
-    required = historical | {NEUTRAL_MEAL_CASE, RECEIPT_CORRECTION_CASE, RECIPE_REPLY_CONTEXT_CASE}
-    if len(required) != 43 or set(cases) != required:
+    required = historical | {NEUTRAL_MEAL_CASE, RECEIPT_CORRECTION_CASE, RECIPE_REPLY_CONTEXT_CASE, STOCK_CATALOG_HISTORY_CASE}
+    if len(required) != 44 or set(cases) != required:
         raise ValueError(f"Incomplete default API 26 suite: missing {sorted(required - set(cases))}; "
                          f"unexpected {sorted(set(cases) - required)}")
 
 
 # Mandatory acceptance regressions must be present even when a partial
 # report still exceeds the historical suite-size lower bound.
-MIN_DEFAULT_API35_CASES = 80
+MIN_DEFAULT_API35_CASES = 81
 REQUIRED_API35_CASES = baseline_cases(35) | {
     NEUTRAL_MEAL_CASE,
     RECEIPT_CORRECTION_CASE,
     RECIPE_REPLY_CONTEXT_CASE,
+    STOCK_CATALOG_HISTORY_CASE,
     "de.ernaehrung.demo.DataQualityOnDeviceTest#qualityActionCorrectsOnlyTheExactIngredientAfterRoomReopen",
     "de.ernaehrung.demo.ProductSourceReviewOnDeviceTest#editedLookupCannotKeepTheSourceOrAnOldPackAliasWithoutFreshReview",
     "de.ernaehrung.demo.MultiBatchMealOnDeviceTest#preciseMealUsesHistoricallyReviewedBatchAndLocationAfterAClockEdit",

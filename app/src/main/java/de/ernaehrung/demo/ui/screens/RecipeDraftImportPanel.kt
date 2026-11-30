@@ -599,7 +599,8 @@ internal fun RecipeDraftImportPanel(
         imported?.let { parsed ->
             val draft = parsed.draft
             Text("Entwurf: ${draft.title} · ${draft.portions} Soll-Portionen")
-            Text("Entwurfs-ID: ${parsed.draftId} · ${draft.lines.size} Zutaten")
+            val ingredientCount = if (draft.lines.size == 1) "1 Zutat" else "${draft.lines.size} Zutaten"
+            Text("Entwurfs-ID: ${parsed.draftId} · $ingredientCount")
             DraftWarnings(parsed.unverifiedWarnings)
             val contextRequested = draft.flags.considerStock || draft.flags.considerShopping ||
                 draft.flags.considerOffers
