@@ -281,9 +281,12 @@ class FoodStore(private val db: FoodDatabase, private val now: () -> Long = Syst
         requireValidRecipeDraftSaveKey(key)
         val actionAt = now()
         require(actionAt >= 0L) { "Ungültiger Rezeptbestätigungszeitpunkt." }
+        val consentKind = "RECIPE_DRAFT_ATTESTED_CONSENT_V1"
+        val consentKey = recipeDraftConsentKey(key)
+        val previous = dao.operation(consentKey)
         val current = reviewRecipeDraftV1InTransaction(json, request, confirmations,
             reviewedStates, context, trustedContextSnapshotAt,
-            requireNonFutureDraft = true, trustedNow = actionAt)
+            requireNonFutureDraft = true, trustedNow = actionAt, replayingRecordedOperation = previous?.kind == consentKind)
         require(current.status ==
             de.ernaehrung.demo.data.integration.RecipeDraftHostGate.Status.READY_FOR_EXPLICIT_SAVE &&
             current.input != null &&
@@ -302,10 +305,7 @@ class FoodStore(private val db: FoodDatabase, private val now: () -> Long = Syst
             actionProofVerifier.verify(actionProof, key, actionDigest, actionAt)) {
             "Gerätegebundene Rezeptaktion fehlt, ist ungültig oder abgelaufen."
         }
-        val consentKind = "RECIPE_DRAFT_ATTESTED_CONSENT_V1"
-        val consentKey = recipeDraftConsentKey(key)
         val hash = recipeDraftConsentFingerprint(key, digest, current.personalRestrictionsBinding)
-        val previous = dao.operation(consentKey)
         // The opaque save key shares the global operation namespace. A product,
         // purchase or other operation using that key must never be promoted to
         // a recipe approval merely because its prefixed consent key is unused.
@@ -452,9 +452,10 @@ class FoodStore(private val db: FoodDatabase, private val now: () -> Long = Syst
         requireValidRecipeDraftSaveKey(key)
         val saveAt = now()
         require(saveAt >= 0L) { "Ungültiger Rezept-Speicherzeitpunkt." }
+        val existingSaveOperation = dao.operation(key)
         val current = reviewRecipeDraftV1InTransaction(json, request, confirmations,
             reviewedStates, context, trustedContextSnapshotAt,
-            requireNonFutureDraft = true, trustedNow = saveAt)
+            requireNonFutureDraft = true, trustedNow = saveAt, replayingRecordedOperation = existingSaveOperation?.kind == "RECIPE")
         require(current.status ==
             de.ernaehrung.demo.data.integration.RecipeDraftHostGate.Status.READY_FOR_EXPLICIT_SAVE &&
             current.input != null &&
@@ -481,7 +482,6 @@ class FoodStore(private val db: FoodDatabase, private val now: () -> Long = Syst
         // actually follows this consent and points to a persisted recipe version.
         // Otherwise KitchenOperations' idempotent replay could return an orphan
         // version or a recipe recorded before the alleged authorization.
-        val existingSaveOperation = dao.operation(key)
         require(recipeDraftSaveOperationCompatible(existingSaveOperation, consent.recordedAt, saveAt)) {
             "Rezeptvorgang liegt vor der Bestätigung oder verweist auf fehlende Rezeptversion."
         }
@@ -521,6 +521,7 @@ class FoodStore(private val db: FoodDatabase, private val now: () -> Long = Syst
         trustedContextSnapshotAt: java.time.OffsetDateTime?,
         requireNonFutureDraft: Boolean = false,
         trustedNow: Long = now(),
+        replayingRecordedOperation: Boolean = false,
         offersScope: RecipeAuthorizedOffersReader.Scope? = null,
         offersReader: RecipeAuthorizedOffersReader? = null
     ): de.ernaehrung.demo.data.integration.RecipeDraftHostGate.Review {
@@ -561,13 +562,17 @@ class FoodStore(private val db: FoodDatabase, private val now: () -> Long = Syst
         // typed content. Keep the original timestamp only for content comparison:
         // the fresh read's revision and rows must match, and review expires in 5 min.
         // Other active sources and user-action provenance still cannot authorize save.
+        // Existing operations still undergo the original content, age, consent and fingerprint checks.
+        val localDayValid = replayingRecordedOperation || context?.contentBinding?.let {
+            AppCalendar.today(it.snapshotAt) == AppCalendar.today(clock.toInstant())
+        } == true
         if (request.flags.considerStock) {
             val binding = context?.contentBinding
             val original = context?.stock as?
                 de.ernaehrung.demo.data.integration.RecipeContextContentBinding.Snapshot
             val fresh = RecipeRoomStockSnapshotReader(dao)
                 .read(java.time.Instant.ofEpochMilli(trustedNow))
-            val ageValid = binding != null && fresh != null &&
+            val ageValid = localDayValid && binding != null && fresh != null &&
                 recipeContextSnapshotFresh(binding.snapshotAt, fresh.capturedAt)
             val valid = context?.contentBindingRequired == true &&
                 binding?.stockDigest != null && original != null && fresh != null &&
@@ -600,7 +605,7 @@ class FoodStore(private val db: FoodDatabase, private val now: () -> Long = Syst
                 RecipeRoomShoppingSnapshotReader(db)
                     .read(it, java.time.Instant.ofEpochMilli(trustedNow))
             }
-            val ageValid = binding != null && fresh != null &&
+            val ageValid = localDayValid && binding != null && fresh != null &&
                 recipeContextSnapshotFresh(binding.snapshotAt, fresh.capturedAt)
             val valid = context?.contentBindingRequired == true &&
                 binding?.shoppingDigest != null && original != null && fresh != null &&
