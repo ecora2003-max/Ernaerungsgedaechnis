@@ -74,7 +74,7 @@ class DeviceSuiteEvidenceTest(unittest.TestCase):
 
     def test_default_api35_rejects_large_but_incomplete_report(self):
         required = sorted(evidence.REQUIRED_API35_CASES)
-        synthetic = [f"de.example.DeviceTest#case{i}" for i in range(70 - len(required))]
+        synthetic = [f"de.example.DeviceTest#case{i}" for i in range(evidence.MIN_DEFAULT_API35_CASES - len(required))]
         def report_names(names):
             cases = "".join(
                 f'<testcase classname="{name.split("#")[0]}" name="{name.split("#")[1]}"/>'

@@ -47,7 +47,8 @@ BODY_CORRECTION = Scenario(
     tuple("""body_launch_begin body_home_ready body_menu_tap body_menu_ready body_open_begin body_open_ready
 body_history_scroll_begin body_history_ready body_correction_tap body_original_ready body_edit_begin body_confirmed_ready
 body_recreate_begin body_interrupted_ready body_reselect_begin body_original_restored
-body_approval_check_begin body_approval_reset""".split()),
+body_approval_check_begin body_approval_reset
+body_water_new_begin body_water_options_ready body_water_tap body_water_percent_ready""".split()),
     ("body_history_scroll_begin",),
 )
 WORKOUT_HISTORY = Scenario(
@@ -63,4 +64,50 @@ workout_history_sport_strength_tap workout_history_sport_strength_ready workout_
 workout_history_sport_rowing_tap workout_history_sport_rowing_ready workout_history_back workout_history_return_ready""".split()),
     ("workout_history_scroll_begin", "workout_history_scroll_up_begin"),
 )
-SCENARIOS = {scenario.name: scenario for scenario in (CATALOG, BACKUP, FITNESS, CATALOG_IME_SCROLL, BODY_CORRECTION, WORKOUT_HISTORY)}
+PLANNING_SHOPPING = Scenario(
+    "planning-shopping", "de.ernaehrung.demo.VisualPlanningShoppingOnDeviceTest",
+    "inspectRollingPlanningHandoffAndBudgetStatus",
+    tuple("""planning_shopping_launch_begin planning_shopping_home_ready
+planning_shopping_plan_tap planning_shopping_plan_ready
+planning_shopping_select_five_weeks_begin planning_shopping_plan_five_weeks_selected
+planning_shopping_plan_apply planning_shopping_plan_five_weeks_applied
+planning_shopping_handoff_tap planning_shopping_shop_five_weeks_selected
+planning_shopping_shop_five_weeks_scope_begin planning_shopping_shop_five_weeks_applied
+planning_shopping_need_scroll_begin planning_shopping_need_five_weeks_ready
+planning_shopping_selector_scroll_begin planning_shopping_selector_restored
+planning_shopping_select_four_weeks_begin planning_shopping_shop_four_weeks_selected
+planning_shopping_budget_open planning_shopping_budget_picker_ready
+planning_shopping_budget_choose planning_shopping_budget_chosen
+planning_shopping_shop_apply planning_shopping_shop_four_weeks_applied
+planning_shopping_budget_scroll_begin planning_shopping_budget_status_ready
+planning_shopping_empty_scroll_begin planning_shopping_empty_four_weeks_ready""".split()),
+    ("planning_shopping_need_scroll_begin", "planning_shopping_selector_scroll_begin"),
+)
+RECEIPT_REVIEW = Scenario(
+    "receipt-review", "de.ernaehrung.demo.VisualReceiptReviewOnDeviceTest",
+    "reviewCountedPricesAndConflictingMerchantAliasesWithoutBooking",
+    tuple("""receipt_launch_begin receipt_home_ready receipt_scan_tap receipt_scan_ready
+receipt_mode_tap receipt_draft_ready receipt_review_tap receipt_review_ready
+receipt_first_tap receipt_unique_status receipt_choice_inspect_begin receipt_unique_ready
+receipt_unit_focus receipt_ime_ready receipt_edit_begin receipt_line_unchanged
+receipt_preview_inspect_begin receipt_preview_ready receipt_apply_tap receipt_line_updated
+receipt_second_tap receipt_conflict_ready receipt_conflict_choice_begin receipt_unassigned_ready
+receipt_total_scroll_begin receipt_total_unchanged""".split()),
+    ("receipt_total_scroll_begin",),
+)
+RECIPE_CHECKPOINT = Scenario(
+    "recipe-checkpoint", "de.ernaehrung.demo.VisualRecipeCheckpointOnDeviceTest",
+    "restoreUnconfirmedDraftAndRejectReplacedIngredient",
+    tuple("""recipe_launch_begin recipe_home_ready recipe_menu_tap recipe_menu_ready
+recipe_kitchen_tap recipe_kitchen_ready recipe_panel_tap recipe_panel_ready
+recipe_json_scroll_begin recipe_empty_ready recipe_stop_begin recipe_stopped
+recipe_resume_begin recipe_empty_restored recipe_json_tap recipe_json_restored
+recipe_inspect_tap recipe_preview_ready recipe_form_tap recipe_form_restored
+recipe_stale_scroll_begin recipe_stale_answers_ready recipe_review_scroll_begin recipe_consent_off
+recipe_back recipe_return_ready""".split()),
+    ("recipe_json_scroll_begin", "recipe_stale_scroll_begin"),
+)
+SCENARIOS = {scenario.name: scenario for scenario in (
+    CATALOG, BACKUP, FITNESS, CATALOG_IME_SCROLL, BODY_CORRECTION, WORKOUT_HISTORY,
+    PLANNING_SHOPPING, RECEIPT_REVIEW, RECIPE_CHECKPOINT,
+)}

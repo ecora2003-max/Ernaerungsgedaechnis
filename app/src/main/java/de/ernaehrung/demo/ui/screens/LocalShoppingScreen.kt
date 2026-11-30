@@ -35,15 +35,14 @@ internal fun LocalShoppingScreen(data: LocalDataState, blocked: Boolean, operati
     val ui by model.shopping.collectAsStateWithLifecycle()
     val guard = rememberUpdatedState(blocked); val operation = rememberUpdatedState(operationId)
     val applied = remember(model) { model.appliedShoppingScope() }
-    val days = runCatching { java.time.temporal.ChronoUnit.DAYS.between(java.time.LocalDate.parse(applied.startsOn),java.time.LocalDate.parse(applied.endsOn)) + 1L }.getOrNull()
     var start by rememberSaveable { mutableStateOf(applied.startsOn) }
     var purchase by rememberSaveable { mutableStateOf(applied.purchaseOn) }
-    var horizon by rememberSaveable { mutableStateOf(when (days) { 1L -> "1 Tag"; 56L -> "56 Tage"; else -> "7 Tage" }) }
+    var horizon by rememberSaveable { mutableStateOf(PlanningHorizons.labelForRange(applied.startsOn, applied.endsOn).orEmpty()) }
     var budget by rememberSaveable { mutableStateOf(applied.budgetId.orEmpty()) }
     Heading("Einkaufsvorschläge", "Offener Restbedarf · Packungen · Preisangaben")
     Hint("Diese Liste plant einen Einkauf. Auswahl und Abhaken buchen weder Kauf, Ausgabe noch Zugang. Abgehakte Positionen bleiben in Bedarf und Kostenschätzung enthalten.", Sage)
     Field("Bedarf ab JJJJ-MM-TT", start, { start = it },modifier = Modifier.testTag("shopping_start_input"))
-    WrappingChoices(listOf("1 Tag", "7 Tage", "56 Tage"), horizon, "shopping_horizon_") { horizon = it }
+    WrappingChoices(PlanningHorizons.labels, horizon, "shopping_horizon_") { horizon = it }
     Field("Geplanter Einkaufstag JJJJ-MM-TT", purchase, { purchase = it },modifier = Modifier.testTag("shopping_purchase_input"))
     val report = ui.report
     val budgets = report?.budgets.orEmpty()
@@ -51,9 +50,10 @@ internal fun LocalShoppingScreen(data: LocalDataState, blocked: Boolean, operati
     IdPicker("Budget für Einkaufsvergleich", listOf("" to "Kein Budget gewählt") + budgets.filter { it.id !in superseded }.map {
         it.id to "${it.label ?: "Altes Budget"} · ${it.startsOn}–${it.endsOn} · ${it.amountCents?.let { value -> if (it.currency == "EUR") Money.format(value) else "Währung ungeklärt" } ?: "Betrag ungeklärt"}"
     }, budget) { budget = it }
-    Action("Einkaufsliste anzeigen", true) {
-        model.showShopping(start, when (horizon) { "1 Tag" -> 1L; "56 Tage" -> 56L; else -> 7L }, purchase, budget.takeIf(String::isNotEmpty))
-    }
+    val days = PlanningHorizons.daysByLabel[horizon]
+    if (days != null) Action("Einkaufsliste anzeigen", true) {
+        model.showShopping(start, days, purchase, budget.takeIf(String::isNotEmpty))
+    } else Text("Zeitraum auswählen.")
     ui.error?.let { Hint(it) }
     val purchaseHandoff by model.shoppingPurchaseHandoffState.collectAsStateWithLifecycle()
     purchaseHandoff.error?.let { Hint(it) }

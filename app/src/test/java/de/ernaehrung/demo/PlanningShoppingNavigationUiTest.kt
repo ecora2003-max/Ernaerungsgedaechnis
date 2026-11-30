@@ -23,6 +23,68 @@ class PlanningShoppingNavigationUiTest {
     private fun waitTag(tag: String) = compose.waitUntil(25_000) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().size == 1 }
     private fun tag(tag: String) = compose.onNodeWithTag(tag).performScrollTo().performClick()
     private fun input(tag: String,value: String) = compose.onNodeWithTag(tag,useUnmergedTree = true).performScrollTo().performTextReplacement(value)
+    @Test fun rollingWindowsKeepTheirBoundaryNeedsWhenHandedOffAndReopened() = runBlocking {
+        val db = FoodDatabase.localSandbox(compose.activity.applicationContext)
+        val store = FoodStore(db)
+        val token = UUID.randomUUID().toString()
+        val first = AppCalendar.today().plusDays(1)
+        val lengths = listOf(1L, 7L, 28L, 35L, 42L, 49L, 56L)
+        val version = store.rememberProduct("$token-version", ProductInput("Wochenbedarf $token"))
+        val entries = lengths.map { days ->
+            PlanEntryInput("day-$days", first.plusDays(days - 1).toString(), PlanKind.DIRECT_CONSUMPTION,
+                version, amount = 1_000L, unit = BaseUnit.GRAM)
+        }
+        store.savePlan("$token-plan", PlanInput("Rollierender Bedarf", first.toString(),
+            first.plusDays(55).toString(), entries, "Je ein Gramm am letzten Tag jedes Ausschnitts"))
+        val operations = db.foodDao().operationCount()
+        val meals = db.foodDao().activeConsumptionCount()
+        val stock = db.foodDao().planningBatches()
+        fun expectText(node: String, value: String) = compose.waitUntil(25_000) {
+            compose.onAllNodes(hasTestTag(node) and hasText(value, substring = true)).fetchSemanticsNodes().size == 1
+        }
+        fun expectStart(node: String) = compose.onNodeWithTag(node, useUnmergedTree = true)
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString(first.toString())))
+        val planTab = compose.onNodeWithTag("workspace_tab_PLAN")
+        planTab.performClick()
+        waitTag("planning_start_input")
+        input("planning_start_input", first.toString())
+        for ((index, days) in lengths.withIndex()) {
+            val label = if (days == 1L) "1 Tag" else "$days Tage"
+            val last = first.plusDays(days - 1).toString()
+            val expected = "${index + 1} g"
+            tag("plan_horizon_$label")
+            tag("Planungszeitraum anzeigen")
+            expectText("planning_applied_scope", "$first bis $last")
+            expectText("shopping_$version", expected)
+            if (days == 35L) {
+                input("planning_start_input", first.plusDays(8).toString())
+                tag("plan_horizon_7 Tage")
+            }
+            tag("plan_open_shopping")
+            waitTag("workspace_page_SHOPPING")
+            expectText("shopping_applied_scope", "$first–$last")
+            expectText("shopping_need_$version", expected)
+            compose.onNodeWithTag("shopping_horizon_$label").assertIsSelected()
+            expectStart("shopping_start_input")
+            if (days == 35L) {
+                compose.activityRule.scenario.recreate()
+                expectText("shopping_applied_scope", "$first–$last")
+                compose.onNodeWithTag("shopping_horizon_$label").assertIsSelected()
+                tag("shopping_horizon_28 Tage")
+                tag("Einkaufsliste anzeigen")
+                expectText("shopping_applied_scope", "$first–${first.plusDays(27)}")
+                expectText("shopping_need_$version", "3 g")
+            }
+            planTab.performClick()
+            expectText("planning_applied_scope", "$first bis $last")
+            compose.onNodeWithTag("plan_horizon_$label").assertIsSelected()
+            expectStart("planning_start_input")
+        }
+        assertEquals(operations, db.foodDao().operationCount())
+        assertEquals(meals, db.foodDao().activeConsumptionCount())
+        assertEquals(stock, db.foodDao().planningBatches())
+    }
+
     @Test fun appliedPlanningPeriodOpensTheSameShoppingPeriodKeepsExplicitPurchaseAndBudgetAndWritesNothing() = runBlocking {
         val db = FoodDatabase.localSandbox(compose.activity.applicationContext)
         val store = FoodStore(db)

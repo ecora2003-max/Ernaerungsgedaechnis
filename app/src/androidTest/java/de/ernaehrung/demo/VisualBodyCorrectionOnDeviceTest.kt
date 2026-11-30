@@ -184,6 +184,27 @@ class VisualBodyCorrectionOnDeviceTest {
                     assertEquals(listOf(original), db.bodyDao().versions())
                     assertEquals(ops, db.foodDao().operationCount())
                     mark("body_approval_reset")
+                    // The new optional original-water template is visible on the regular form,
+                    // but merely choosing a measurement type must not create a measurement.
+                    mark("body_water_new_begin")
+                    tap(reveal(text("Neue Messung beginnen"), down = true))
+                    val water = reveal(text("Körperwasseranteil (%)"), down = false)
+                    mark("body_water_options_ready")
+                    mark("body_water_tap")
+                    tap(water)
+                    device.awaitVisualNode(text("Körperwasseranteil (%)"), 5_000) {
+                        it.selfOrAncestorMatches { n -> n.isSelected || (n.isCheckable && n.isChecked) }
+                    }
+                    val emptyField = reveal(text("Originalwert in %"), down = true,
+                        editor.hintContains("Originalwert in %"))
+                    device.awaitVisualNode(editor, 5_000) {
+                        it.visibleBounds.contains(emptyField.centerX(), emptyField.centerY()) &&
+                            (it.text.isNullOrBlank() || it.text == "Originalwert in %")
+                    }
+                    assertNull(device.findObject(text("Körpermaß eindeutig benennen")))
+                    assertEquals(listOf(original), db.bodyDao().versions())
+                    assertEquals(ops, db.foodDao().operationCount())
+                    mark("body_water_percent_ready")
                 } finally {
                     device.preserveVisualFrameStats(target)
                 }

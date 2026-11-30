@@ -3,12 +3,16 @@ on:
   workflow_dispatch:
     inputs:
       scenario:
-        description: 'Standard: Katalog, Sicherung und Fitness. All ergänzt Tastatur-Scrollen, Körperwertkorrektur und Trainingsverlauf.'
+        description: 'Standard: Katalog, Sicherung und Fitness. All ergänzt Tastatur-Scrollen, Körperwertkorrektur, Trainingsverlauf, Planung/Einkauf, Bon und Rezeptentwurf.'
         type: choice
-        options: [standard, all, catalog, backup, fitness, catalog-ime-scroll, body-correction, workout-history]
+        options: [standard, all, catalog, backup, fitness, catalog-ime-scroll, body-correction, workout-history, planning-shopping, receipt-review, recipe-checkpoint]
         default: standard
       render_control:
         description: 'Katalog auf frischem Emulator ohne Video zum Rendervergleich wiederholen'
+        type: boolean
+        default: false
+      startup_diagnostic:
+        description: 'Separat drei normale Launcher-Starts auf frischem API-35-Emulator messen'
         type: boolean
         default: false
   pull_request:
@@ -126,10 +130,13 @@ jobs:
       matrix:
         scenario: >-
           ${{ fromJSON((inputs.scenario && inputs.scenario != 'standard' && inputs.scenario != 'all' && format('["{0}"]', inputs.scenario))
-              || format('["catalog","backup","fitness"{0}{1}{2}]',
+              || format('["catalog","backup","fitness"{0}{1}{2}{3}{4}{5}]',
                   (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[ime-scroll]'))) && ',"catalog-ime-scroll"' || '',
                   (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[body-correction]'))) && ',"body-correction"' || '',
-                  (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[workout-history]'))) && ',"workout-history"' || '')) }}
+                  (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[workout-history]'))) && ',"workout-history"' || '',
+                  (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[planning-shopping]'))) && ',"planning-shopping"' || '',
+                  (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[receipt-review]'))) && ',"receipt-review"' || '',
+                  (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[recipe-checkpoint]'))) && ',"recipe-checkpoint"' || '')) }}
     env:
       EG_VISUAL_SCENARIO: ${{ matrix.scenario }}
       EG_APK_ARTIFACT_ID: ${{ needs.build-apks.outputs.artifact-id }}
@@ -240,4 +247,60 @@ jobs:
           name: visual-runner-resource-${{ matrix.scenario }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/runner-resource/
           if-no-files-found: ignore
+          retention-days: 30
+
+  startup-diagnostic:
+    name: Launcher startup diagnostic (API 35)
+    if: ${{ inputs.startup_diagnostic || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[startup-diagnostic]')) }}
+    needs: build-apks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      EG_APK_ARTIFACT_ID: ${{ needs.build-apks.outputs.artifact-id }}
+      EG_APK_MANIFEST_SHA: ${{ needs.build-apks.outputs.manifest-sha256 }}
+      EG_APK_BUILD_ATTEMPT: ${{ needs.build-apks.outputs.build-attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.EG_VISUAL_HEAD }}
+          persist-credentials: false
+      - name: Require the producer's immutable artifact ID
+        run: '[[ "$EG_APK_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build-apks.outputs.artifact-id }}
+          path: ${{ runner.temp }}/visual-apks
+          digest-mismatch: error
+      - name: Verify and stage the same producer APKs for the diagnostic
+        run: python3 tools/visual_apk_provenance.py stage "$RUNNER_TEMP/visual-apks" "$RUNNER_TEMP/visual-apk-input.json"
+      - name: Prepare KVM and lossless screenshot sampling
+        run: |
+          sudo chmod 666 /dev/kvm
+          if ! /usr/bin/python3 -c 'from PIL import Image'; then sudo apt-get update && sudo apt-get install -y python3-pil; fi
+      - name: Measure actual launcher activity and first sampled home content
+        id: measurement
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          avd-name: launcher_startup_diagnostic
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -wipe-data -noaudio -no-boot-anim -camera-back none -camera-front none
+          script: /usr/bin/python3 tools/visual_runtime/startup_diagnostic.py
+      - name: Bind installed APKs and preserve the original diagnostic evidence
+        if: ${{ !cancelled() && (steps.measurement.outcome == 'success' || steps.measurement.outcome == 'failure') }}
+        run: |
+          out=app/build/outputs/launcher-startup
+          status=0
+          python3 tools/visual_apk_provenance.py bind "$RUNNER_TEMP/visual-apk-input.json" "$out/startup.json" || status=$?
+          (cd "$out" && find . -type f ! -name sha256sums.txt -printf '%P\0' | sort -z | xargs -0 -r sha256sum -- >sha256sums.txt)
+          exit "$status"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && (steps.measurement.outcome == 'success' || steps.measurement.outcome == 'failure') }}
+        with:
+          name: launcher-startup-api35-${{ github.run_attempt }}
+          path: app/build/outputs/launcher-startup/
+          if-no-files-found: error
           retention-days: 30

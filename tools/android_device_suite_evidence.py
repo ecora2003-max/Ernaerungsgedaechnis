@@ -41,7 +41,11 @@ def read_cases(report_dir, started):
 
 # Mandatory acceptance regressions must be present even when a partial
 # report still exceeds the historical suite-size lower bound.
+MIN_DEFAULT_API35_CASES = 73
 REQUIRED_API35_CASES = {
+    "de.ernaehrung.demo.RecognitionOnDeviceTest#bundledMlKitSeparatesPrintedCountPriceAndTotalOnOneMerchandiseLine",
+    "de.ernaehrung.demo.BodyMeasurementOnDeviceTest#waterPercentPresetPreservesOtherDraftsAndSavesOnlyExplicitOriginals",
+    "de.ernaehrung.demo.RecipeOnDeviceEndToEndTest#explicitCheckpointReadsRespectActivityStopAndCurrentProductVersions",
     "de.ernaehrung.demo.MultiBatchProductionOnDeviceTest#plannedYieldRemainsSeparateFromActualProductionAndConfirmedContainerCapacity",
     "de.ernaehrung.demo.ActualEventApprovalOnDeviceTest#packReceiptsRequireTheReviewedSizeOfTheSelectedVersion",
     "de.ernaehrung.demo.BodyMeasurementOnDeviceTest#measurementProtocolFollowsTheSelectedMetricAndMethodInTheManualForm",
@@ -79,8 +83,8 @@ def main():
             # A partial XML can be internally consistent after a filter.
             if actual_sdk == "35" and not selection:
                 missing = REQUIRED_API35_CASES - cases.keys()
-                if len(cases) < 70 or missing:
-                    raise ValueError(f"Incomplete default API 35 suite: {len(cases)} original cases; expected at least 70; missing mandatory cases: {sorted(missing)}")
+                if len(cases) < MIN_DEFAULT_API35_CASES or missing:
+                    raise ValueError(f"Incomplete default API 35 suite: {len(cases)} original cases; expected at least {MIN_DEFAULT_API35_CASES}; missing mandatory cases: {sorted(missing)}")
             classes = {name.split("#", 1)[0] for name in cases}
             requested = set(selection.split(",")) if selection else set()
             covered = classes | cases.keys()

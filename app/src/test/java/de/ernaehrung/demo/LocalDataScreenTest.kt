@@ -748,6 +748,32 @@ class LocalDataScreenTest {
         }
     }
 
+    @Test fun unsupportedAppliedWindowOffersExplicitSelectionWithoutInventingAWeek() {
+        val database = database(); db = database
+        val model = mount(database, now = java.time.Instant.parse("2026-10-30T12:00:00Z").toEpochMilli())
+        val start = "2026-10-30"
+        model.showPlanning(start, 3L)
+        tap("Planung")
+        rule.waitUntil(15_000) { rule.waitForIdle(); model.planning.value.report?.endsOn == "2026-11-01" }
+        rule.onNodeWithTag("planning_applied_scope").assertTextContains("2026-10-30 bis 2026-11-01", substring = true)
+        rule.onNodeWithText("Zeitraum auswählen.").assertExists()
+        rule.onNodeWithTag("Planungszeitraum anzeigen").assertDoesNotExist()
+        rule.onNodeWithTag("plan_horizon_7 Tage").assertIsNotSelected()
+        tap("7 Tage"); tap("Planungszeitraum anzeigen")
+        rule.waitUntil(15_000) { rule.waitForIdle(); model.planning.value.report?.endsOn == "2026-11-05" }
+
+        model.showShopping(start, 2L, start, null)
+        tap("Einkauf")
+        rule.waitUntil(15_000) { rule.waitForIdle(); model.shopping.value.report?.scope?.endsOn == "2026-10-31" }
+        rule.onNodeWithTag("shopping_applied_scope").assertTextContains("2026-10-30–2026-10-31", substring = true)
+        rule.onNodeWithText("Zeitraum auswählen.").assertExists()
+        rule.onNodeWithTag("Einkaufsliste anzeigen").assertDoesNotExist()
+        rule.onNodeWithTag("shopping_horizon_7 Tage").assertIsNotSelected()
+        tap("7 Tage"); tap("Einkaufsliste anzeigen")
+        rule.waitUntil(15_000) { rule.waitForIdle(); model.shopping.value.report?.scope?.endsOn == "2026-11-05" }
+        runBlocking { assertEquals(0, database.foodDao().operationCount()) }
+    }
+
     private fun capture(name: String) = rule.runOnUiThread {
         val view = rule.activity.window.decorView
         val bitmap = android.graphics.Bitmap.createBitmap(view.width, view.height, android.graphics.Bitmap.Config.ARGB_8888)

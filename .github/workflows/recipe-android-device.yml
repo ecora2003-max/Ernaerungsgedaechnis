@@ -230,7 +230,7 @@ jobs:
             test -n "$EG_FOCUSED_TEST" || python3 tools/check_published_source_test_assets.py app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk app/build/outputs/device-diagnostics/published-source-assets.json
             test -n "$EG_FOCUSED_TEST" || python3 tools/check_signed_apk_smoke.py downloads/EG-Watch-Test-v0.13.0.json downloads/EG-Watch-Test-v0.12.0.json
             test -n "$EG_FOCUSED_TEST" || bash tools/run_android_process_restart.sh
-      - name: Verify actual API and all thirty-nine original device test results
+      - name: Verify actual API and all forty original device test results
         if: ${{ inputs.test_class == '' }}
         run: |
           python3 - <<'PY'
@@ -240,7 +240,7 @@ jobs:
           reports = list(Path('app/build/outputs/androidTest-results/connected').rglob('TEST-*.xml'))
           assert reports, 'No original instrumentation XML'
           suites = [ET.parse(path).getroot() for path in reports]
-          assert sum(int(s.get('tests', '0')) for s in suites) == 39
+          assert sum(int(s.get('tests', '0')) for s in suites) == 40
           assert all(int(s.get(field, '0')) == 0 for s in suites for field in ('failures', 'errors', 'skipped'))
           classes = {t.get('classname') for s in suites for t in s.findall('testcase')}
           expected = {'de.ernaehrung.demo.' + name for name in (
@@ -249,12 +249,14 @@ jobs:
               'RecipeDeviceCredentialUiTest', 'RecipeAiExchangeOnDeviceTest', 'RecipeAiLifecycleOnDeviceTest',
               'RecognitionOnDeviceTest', 'SystemCameraOnDeviceTest', 'StorageCapacityOnDeviceTest', 'LiveOffersOnDeviceTest', 'DirectRecipeAiOnDeviceTest', 'FitnessImportOnDeviceTest', 'WorkoutExerciseHistoryOnDeviceTest')}
           assert classes == expected, (classes, expected)
+          cases = {t.get('classname') + '#' + t.get('name') for s in suites for t in s.findall('testcase')}
+          assert 'de.ernaehrung.demo.RecognitionOnDeviceTest#bundledMlKitSeparatesPrintedCountPriceAndTotalOnOneMerchandiseLine' in cases, cases
           import json, subprocess
           proof = json.loads(Path('app/build/outputs/device-diagnostics/process-restart.json').read_text())
           assert proof['status'] == 'PASS' and proof['actualSdk'] == 26 and proof['forceStopObserved'] is True
           assert proof['sourceCommit'] == subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
           assert proof['mainPidBefore'] != proof['mainPidAfter'] and proof['seedPid'] != proof['readPid']
-          print('ANDROID_API26_CORE_PASS: actual SDK 26; 39/39; 0 failures/errors/skips')
+          print('ANDROID_API26_CORE_PASS: actual SDK 26; 40/40; 0 failures/errors/skips')
           PY
       - name: Upload original API 26 evidence only
         if: ${{ always() }}

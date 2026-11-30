@@ -215,9 +215,8 @@ class LocalDataViewModel internal constructor(
     internal fun prepareShoppingForPlanning(start: String,end: String): Boolean {
         val visible = planning.value
         val report = visible.report
-        val days = runCatching { java.time.temporal.ChronoUnit.DAYS.between(java.time.LocalDate.parse(start),java.time.LocalDate.parse(end)) + 1L }.getOrNull()
         if (visible.error != null || report == null || report.startsOn != start || report.endsOn != end ||
-            planRange.value != (start to end) || days !in listOf(1L,7L,56L)) {
+            planRange.value != (start to end) || PlanningHorizons.labelForRange(start, end) == null) {
             shoppingNavigationMessage.value = "Planungszeitraum geändert oder noch nicht lesbar. Aktuelle Ansicht abwarten und erneut öffnen."
             return false
         }
@@ -294,6 +293,7 @@ class LocalDataViewModel internal constructor(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ExecutionUiState())
     fun showExecution(entryId: String) { chosenExecutionEntry.value = entryId }
     private val planRange = MutableStateFlow(AppCalendar.today().let { it.toString() to it.plusDays(6).toString() })
+    internal fun appliedPlanningRange() = planRange.value
     val planning: StateFlow<PlanningUiState> = planRange.flatMapLatest { (start, end) ->
         store.watchPlanning(start, end).map { PlanningUiState(it) }.onStart { emit(PlanningUiState()) }
             .catch { emit(PlanningUiState(error = "Planung konnte nicht gelesen werden: ${it.message}")) }

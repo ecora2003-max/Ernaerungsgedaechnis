@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 from analyze import MAGIC, analyze, read_events, read_frame_clock
-from scenarios import BACKUP, BODY_CORRECTION, CATALOG, CATALOG_IME_SCROLL, FITNESS, WORKOUT_HISTORY
+from scenarios import BACKUP, BODY_CORRECTION, CATALOG, CATALOG_IME_SCROLL, FITNESS, PLANNING_SHOPPING, RECIPE_CHECKPOINT, RECEIPT_REVIEW, SCENARIOS, WORKOUT_HISTORY
 
 
 class ClockTest(unittest.TestCase):
@@ -37,8 +37,8 @@ class ClockTest(unittest.TestCase):
     def test_body_correction_requires_the_interruption_and_fresh_approval(self):
         scenario = BODY_CORRECTION
         sequence = [f"{event} {i + 1}" for i, event in enumerate(scenario.events)]
-        self.assertEqual(len(read_events("\n".join(sequence), scenario)), 18)
-        for missing in ("body_confirmed_ready", "body_interrupted_ready", "body_original_restored", "body_approval_reset"):
+        self.assertEqual(len(read_events("\n".join(sequence), scenario)), 22)
+        for missing in ("body_confirmed_ready", "body_interrupted_ready", "body_original_restored", "body_approval_reset", "body_water_options_ready", "body_water_percent_ready"):
             with self.subTest(marker=missing), self.assertRaises(ValueError):
                 read_events("\n".join(line for line in sequence if line.split()[0] != missing), scenario)
         with self.assertRaises(ValueError):
@@ -55,6 +55,39 @@ class ClockTest(unittest.TestCase):
                         "workout_history_sport_strength_ready", "workout_history_sport_rowing_ready"):
             with self.subTest(marker=missing), self.assertRaises(ValueError):
                 read_events("\n".join(line for line in log if line.split()[0] != missing), WORKOUT_HISTORY)
+
+    def test_planning_shopping_requires_selected_and_applied_ranges_and_budget_after_handoff(self):
+        scenario = PLANNING_SHOPPING
+        sequence = [f"{event} {i + 1}" for i, event in enumerate(scenario.events)]
+        self.assertEqual(len(read_events("\n".join(sequence), scenario)), 28)
+        self.assertEqual(scenario.scroll_starts, ("planning_shopping_need_scroll_begin", "planning_shopping_selector_scroll_begin"))
+        for name in ("plan_five_weeks_selected", "plan_five_weeks_applied", "shop_five_weeks_selected", "shop_five_weeks_applied", "need_five_weeks_ready",
+                     "selector_restored", "shop_four_weeks_selected", "budget_chosen", "shop_four_weeks_applied", "budget_status_ready", "empty_four_weeks_ready"):
+            marker = f"planning_shopping_{name}"
+            with self.subTest(marker=marker), self.assertRaises(ValueError):
+                read_events("\n".join(line for line in sequence if line.split()[0] != marker), scenario)
+
+    def test_new_scenes_require_exact_receipt_and_checkpoint_observations(self):
+        for scenario, gates in (
+            (RECEIPT_REVIEW, ("receipt_line_unchanged", "receipt_preview_ready", "receipt_line_updated",
+                              "receipt_conflict_ready", "receipt_unassigned_ready", "receipt_total_unchanged")),
+            (RECIPE_CHECKPOINT, ("recipe_empty_ready", "recipe_stopped", "recipe_empty_restored",
+                                 "recipe_json_restored", "recipe_preview_ready", "recipe_form_restored",
+                                 "recipe_stale_answers_ready", "recipe_consent_off")),
+        ):
+            sequence = [f"{event} {i + 1}" for i, event in enumerate(scenario.events)]
+            self.assertEqual(len(read_events("\n".join(sequence), scenario)), 26)
+            for gate in gates:
+                with self.subTest(scenario=scenario.name, gate=gate), self.assertRaises(ValueError):
+                    read_events("\n".join(line for line in sequence if line.split()[0] != gate), scenario)
+
+    def test_all_scenes_pair_actions_and_observations_and_scroll_starts(self):
+        for scenario in SCENARIOS.values():
+            with self.subTest(scenario=scenario.name):
+                self.assertEqual(len(scenario.events) % 2, 0)
+                self.assertEqual(len(set(scenario.events)), len(scenario.events))
+                for marker in scenario.scroll_starts:
+                    self.assertIn(marker, scenario.events[::2])
 
     def test_video_only_then_synchronized_fixture(self):
         with tempfile.TemporaryDirectory() as work:

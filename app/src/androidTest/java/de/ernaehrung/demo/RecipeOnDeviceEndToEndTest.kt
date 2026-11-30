@@ -1,19 +1,30 @@
 package de.ernaehrung.demo
 
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.pm.ApplicationInfo
+import android.os.Looper
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.lifecycle.Lifecycle
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -34,6 +45,9 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -340,6 +354,146 @@ class RecipeOnDeviceEndToEndTest {
             KeyStore.getInstance("AndroidKeyStore").apply {
                 load(null)
                 if (containsAlias(alias)) deleteEntry(alias)
+            }
+        }
+    }
+
+    @Test fun explicitCheckpointReadsRespectActivityStopAndCurrentProductVersions() {
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val unique = UUID.randomUUID().toString()
+        val directory = File(target.noBackupFilesDir, "recipe-device-restore-$unique")
+        assertTrue(directory.mkdir())
+        val isolated = object : ContextWrapper(target) {
+            override fun getApplicationContext(): Context = this
+            override fun getNoBackupFilesDir(): File = directory
+        }
+        class HeldRead(val alias: String) {
+            val reads = AtomicInteger()
+            val mainKeyAccesses = AtomicInteger()
+            val decrypted = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val returned = CountDownLatch(1)
+
+            fun key() = PrivateRecipeDraftEncryptedImportCheckpoint.androidKey(alias).also {
+                if (Looper.myLooper() == Looper.getMainLooper()) mainKeyAccesses.incrementAndGet()
+            }
+
+            // Hold the result only after real AndroidKeyStore decryption has released the file lock.
+            fun <T : Any> read(load: () -> T?): T {
+                val first = reads.incrementAndGet() == 1
+                val value = checkNotNull(load()) { "Seeded ciphertext did not decrypt" }
+                if (first) {
+                    decrypted.countDown()
+                    try {
+                        if (Looper.myLooper() != Looper.getMainLooper()) {
+                            check(release.await(45, TimeUnit.SECONDS))
+                        }
+                    } finally { returned.countDown() }
+                }
+                return value
+            }
+        }
+        val jsonRead = HeldRead("eg.recipe.device.restore.json.$unique")
+        val evidenceRead = HeldRead("eg.recipe.device.restore.evidence.$unique")
+        val jsonStore = PrivateRecipeDraftEncryptedImportCheckpoint(isolated, keyProvider = jsonRead::key)
+        val evidenceStore = PrivateRecipeDraftEncryptedEvidenceCheckpoint(isolated, keyProvider = evidenceRead::key)
+        val jsonReader = object : RecipeDraftEncryptedImportCheckpoint by jsonStore {
+            override fun load() = jsonRead.read(jsonStore::load)
+        }
+        val evidenceReader = object : RecipeDraftEncryptedEvidenceCheckpoint by evidenceStore {
+            override fun load() = evidenceRead.read(evidenceStore::load)
+        }
+        fun product(id: String, revision: Int) = ProductVersionEntity(
+            id = "$id-v$revision", productId = id, revision = revision, name = id, brand = null,
+            category = null, barcode = null, baseUnit = BaseUnit.GRAM, packageAmount = null,
+            nutritionBasis = 100_000L, energyKcal = null, proteinGrams = null, fatGrams = null,
+            carbsGrams = null, source = Source.USER, sourceDetail = null, quality = Quality.CONFIRMED,
+            recordedAt = 1L, changeReason = "synthetic device fixture"
+        )
+        val catalog = mutableStateOf(listOf(product("rice", 1), product("tomato", 1)))
+        fun tap(tag: String) = compose.onNodeWithTag(tag).performScrollTo().performClick()
+        fun waitText(tag: String, value: String) = compose.waitUntil(25_000) {
+            compose.onAllNodes(hasTestTag(tag) and hasText(value, substring = true)).fetchSemanticsNodes().size == 1
+        }
+        fun editable(tag: String) = compose.onNodeWithTag(tag).fetchSemanticsNode()
+            .config[SemanticsProperties.EditableText].text
+        try {
+            val raw = RecipeOfflineDraftGenerator.generate(2, 0, OffsetDateTime.now(), "test-restore-$unique")
+            jsonStore.save(raw)
+            evidenceStore.save(RecipeDraftEvidenceForm(
+                recipeDraftEvidenceDigest(raw), mapOf("dry-rice" to "rice-v1", "tomato" to "tomato-v1"),
+                mapOf("dry-rice" to "NET"), mapOf("dry-rice" to "RAW"),
+                mapOf(("dry-rice" to "SOY") to false, ("tomato" to "SOY") to false),
+                "ALLERGEN:SOY,DIET:VEGAN", mapOf(("dry-rice" to "VEGAN") to true)
+            ))
+            assertTrue(File(directory, "recipe-draft-encrypted-import-v1").isFile)
+            assertTrue(File(directory, "recipe-draft-encrypted-evidence-v1").isFile)
+            compose.runOnUiThread {
+                compose.activity.setContent { DemoTheme {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        RecipeDraftImportPanel(catalog.value, checkpointStore = jsonReader,
+                            evidenceCheckpointStore = evidenceReader, onInvalidate = {}, onDiscardPending = {},
+                            onReview = { _, _, _, _ -> fail("A restore must not initiate review") })
+                    }
+                } }
+            }
+            compose.onNodeWithText("Rezeptvorschläge und JSON-Import").performClick()
+            assertEquals(0, jsonRead.reads.get())
+            assertEquals(0, evidenceRead.reads.get())
+            tap("recipe_draft_encrypted_restore")
+            assertTrue(jsonRead.decrypted.await(25, TimeUnit.SECONDS))
+            assertEquals(0, jsonRead.mainKeyAccesses.get())
+            compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+            compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+            jsonRead.release.countDown()
+            assertTrue(jsonRead.returned.await(25, TimeUnit.SECONDS))
+            waitText("recipe_draft_import_error", "Laden unterbrochen")
+            assertEquals("", editable("recipe_draft_json"))
+            assertEquals(1, jsonRead.reads.get())
+
+            tap("recipe_draft_encrypted_restore")
+            waitText("recipe_draft_import_error", "JSON wiederhergestellt")
+            assertEquals(raw, editable("recipe_draft_json"))
+            assertEquals(2, jsonRead.reads.get())
+            assertEquals(0, jsonRead.mainKeyAccesses.get())
+            compose.onNodeWithTag("recipe_draft_manual_review").assertDoesNotExist()
+            tap("recipe_draft_json_inspect")
+            compose.waitUntil(25_000) {
+                compose.onAllNodes(hasTestTag("recipe_draft_evidence_restore")).fetchSemanticsNodes().size == 1
+            }
+            assertEquals(0, evidenceRead.reads.get())
+            tap("recipe_draft_evidence_restore")
+            assertTrue(evidenceRead.decrypted.await(25, TimeUnit.SECONDS))
+            assertEquals(0, evidenceRead.mainKeyAccesses.get())
+            compose.runOnUiThread { catalog.value = catalog.value + product("rice", 2) }
+            compose.onNodeWithTag("recipe_draft_evidence_restore").assertIsEnabled()
+            evidenceRead.release.countDown()
+            assertTrue(evidenceRead.returned.await(25, TimeUnit.SECONDS))
+            assertEquals("", editable("recipe_draft_restrictions"))
+            assertEquals(1, evidenceRead.reads.get())
+
+            tap("recipe_draft_evidence_restore")
+            waitText("recipe_draft_import_error", "Formular nur als unbestätigte Eingabe geladen")
+            assertEquals(2, evidenceRead.reads.get())
+            assertEquals(0, evidenceRead.mainKeyAccesses.get())
+            compose.onNodeWithTag("recipe_draft_allergen_tomato_SOY_Nachweislich nicht enthalten").assertIsSelected()
+            compose.onNodeWithTag("recipe_draft_basis_dry-rice_Ungeprüft").assertIsSelected()
+            compose.onNodeWithTag("recipe_draft_state_dry-rice_Ungeprüft").assertIsSelected()
+            compose.onNodeWithTag("recipe_draft_allergen_dry-rice_SOY_Unbekannt").assertIsSelected()
+            compose.onNodeWithTag("recipe_draft_diet_dry-rice_VEGAN_Unbekannt").assertIsSelected()
+            compose.onNodeWithTag("recipe_draft_manual_review_checkbox").assertIsOff()
+            compose.onNodeWithTag("recipe_draft_manual_review").assertIsNotEnabled()
+        } finally {
+            jsonRead.release.countDown()
+            evidenceRead.release.countDown()
+            jsonStore.discard()
+            evidenceStore.discard()
+            directory.delete()
+            KeyStore.getInstance("AndroidKeyStore").apply {
+                load(null)
+                for (alias in listOf(jsonRead.alias, evidenceRead.alias)) {
+                    if (containsAlias(alias)) deleteEntry(alias)
+                }
             }
         }
     }

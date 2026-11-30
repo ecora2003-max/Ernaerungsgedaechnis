@@ -102,7 +102,7 @@ class VisualApkTest(unittest.TestCase):
         proof = self.stage(test_attempt="2")
         expected = {p: fields["sha256"] for p, fields in proof["producer"]["packages"].items()}
         capture = dict(commit=self.source["commit"], runId="405", runAttempt="2", apkSha256=expected)
-        for name in ("capture.json", "render-control.json"):
+        for name in ("capture.json", "render-control.json", "startup.json"):
             path = self.root / name
             apk.write_json(path, capture)
             apk.bind_capture(proof, path)
@@ -119,7 +119,8 @@ class VisualApkTest(unittest.TestCase):
 
     def test_workflow_builds_once_and_scenarios_use_producer_outputs(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/android-visual-runtime.yml").read_text()
-        build, consumers = workflow.split("  visual-api35:\n")
+        build, consumer_jobs = workflow.split("  visual-api35:\n")
+        consumers, diagnostic = consumer_jobs.split("  startup-diagnostic:\n")
         self.assertEqual(1, workflow.count(":app:assembleDebugAndroidTest"))
         self.assertIn(":app:assembleDebugAndroidTest", build)
         self.assertIn("needs: build-apks", consumers)
@@ -132,9 +133,23 @@ class VisualApkTest(unittest.TestCase):
         self.assertIn("retention-days: 7", build)
         self.assertIn("permissions:\n  contents: read\n", build)
         self.assertNotIn("github-token:", consumers)
-        self.assertIn('["catalog","backup","fitness"{0}{1}{2}]', consumers)
-        for marker in ("[ime-scroll]", "[body-correction]", "[workout-history]"):
+        self.assertIn('["catalog","backup","fitness"{0}{1}{2}{3}{4}{5}]', consumers)
+        for marker in ("[ime-scroll]", "[body-correction]", "[workout-history]",
+                       "[planning-shopping]", "[receipt-review]", "[recipe-checkpoint]"):
             self.assertIn(marker, consumers)
+        self.assertIn("inputs.startup_diagnostic", diagnostic)
+        self.assertIn("'[startup-diagnostic]'", diagnostic)
+        self.assertIn("needs: build-apks", diagnostic)
+        self.assertIn("artifact-ids: ${{ needs.build-apks.outputs.artifact-id }}", diagnostic)
+        self.assertIn("digest-mismatch: error", diagnostic)
+        self.assertLess(diagnostic.index("visual_apk_provenance.py stage"), diagnostic.index("android-emulator-runner@"))
+        self.assertIn("disable-animations: false", diagnostic)
+        self.assertIn("avd-name: launcher_startup_diagnostic", diagnostic)
+        self.assertIn("-wipe-data", diagnostic)
+        self.assertIn("visual_runtime/startup_diagnostic.py", diagnostic)
+        self.assertIn('visual_apk_provenance.py bind "$RUNNER_TEMP/visual-apk-input.json" "$out/startup.json"', diagnostic)
+        self.assertNotIn("gradlew", diagnostic)
+        self.assertNotIn("github-token:", diagnostic)
 
 
 if __name__ == "__main__":
