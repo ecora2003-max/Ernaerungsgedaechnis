@@ -18,6 +18,7 @@ import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.UiScrollable
 import androidx.test.uiautomator.UiSelector
 import de.ernaehrung.demo.data.local.*
+import java.util.regex.Pattern
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -82,6 +83,42 @@ class VisualWorkspaceHomeTasksOnDeviceTest {
     private fun tap(value: String) {
         val center = reveal(value).visibleCenter
         assertTrue("Touch rejected on '$value'", device.click(center.x, center.y))
+    }
+
+    private fun awaitReceiptBelowChooser(draft: String) {
+        val labels = setOf("Bonvorschläge prüfen", "Entwurf $draft · Manuelle Texteingabe")
+        val matches = By.pkg(pkg).text(Pattern.compile(labels.joinToString("|", transform = Pattern::quote)))
+        val deadline = SystemClock.uptimeMillis() + 15_000
+        while (true) {
+            var viewport: Rect? = null
+            try {
+                val container = device.findObjects(By.pkg(pkg).scrollable(true)).firstOrNull {
+                    it.visibleBounds.height() > device.displayHeight / 2
+                }
+                if (container != null) {
+                    val bounds = container.visibleBounds
+                    val visibleLabels = container.findObjects(matches).mapNotNull { item ->
+                        val row = item.visibleBounds
+                        item.text?.takeIf { !row.isEmpty && row.top > bounds.top && row.bottom < bounds.bottom }
+                    }.toSet()
+                    if (visibleLabels == labels) return
+                    viewport = bounds
+                }
+            } catch (_: StaleObjectException) {
+                // The exact receipt's Room result can replace the accessibility tree.
+            }
+            if (SystemClock.uptimeMillis() >= deadline) break
+            if (viewport == null) {
+                SystemClock.sleep(100)
+            } else {
+                // Review is appended below the drafts. Keep the chooser position while it loads.
+                val x = viewport.centerX()
+                val y = viewport.centerY()
+                assertTrue(device.swipe(x, y, x, y - viewport.height() / 4, 44))
+                device.waitForIdle(300)
+            }
+        }
+        throw AssertionError("Cannot reveal the visible review for receipt '$draft' below the chooser")
     }
 
     private fun reopenHomeDetails() {
@@ -237,12 +274,15 @@ class VisualWorkspaceHomeTasksOnDeviceTest {
                 assertFalse("Home selected a draft before the user chose one",
                     page.scrollIntoView(UiSelector().packageName(pkg).text("Bonvorschläge prüfen")))
                 reveal("Bonentwurf prüfen $first")
-                reveal("Bonentwurf prüfen $second")
+                val secondDraft = "Bonentwurf prüfen $second"
+                reveal(secondDraft)
+                val secondDraftTap = device.awaitVisualNode(text(secondDraft), 5_000) { action ->
+                    action.selfOrAncestorMatches { it.isClickable && it.isEnabled }
+                }.visibleCenter
                 mark("options_ready")
                 mark("second_tap")
-                tap("Bonentwurf prüfen $second")
-                reveal("Bonvorschläge prüfen")
-                reveal("Entwurf $second · Manuelle Texteingabe")
+                assertTrue("Touch rejected on '$secondDraft'", device.click(secondDraftTap.x, secondDraftTap.y))
+                awaitReceiptBelowChooser(second)
                 mark("review_ready")
                 mark("raw_tap")
                 tap("Unveränderten Ausgangstext ansehen")
