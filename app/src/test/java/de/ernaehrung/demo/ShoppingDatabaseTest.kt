@@ -69,6 +69,45 @@ class ShoppingDatabaseTest {
         rejects { steppingStore.shoppingReport(budgetScope) }
     }
 
+    @Test fun midnightCannotTransferAnApprovedCheckToANewQuantityAfterReopening() = runBlocking {
+        db.close()
+        val name = "shopping-mark-${UUID.randomUUID()}.db"
+        try {
+            db = Room.databaseBuilder(context, FoodDatabase::class.java, name).build()
+            store = FoodStore(db) { clock }
+            val v = product()
+            val tomorrow = "2026-10-31"
+            val nextScope = scope.copy(purchaseOn = tomorrow)
+            val originalPlan = plan(v, 100_000L)
+            val first = originalPlan.entries.single()
+            store.savePlan("two-needs", originalPlan.copy(entries = listOf(first, first.copy(key = "next", date = tomorrow))))
+            val offer = store.savePrice("pack", price(v, amount = 100_000L))
+            val reviewed = report(nextScope).items.single()
+            assertEquals(200_000L, reviewed.need.knownMissing)
+            val input = ShoppingMarkInput(nextScope, v, offer, true, reviewed.snapshot)
+            val before = dao.operationCount()
+            val lastMillisecond = Instant.parse("2026-10-30T22:59:59.999Z").toEpochMilli()
+            var reads = 0
+            val stepping = FoodStore(db) { if (reads++ == 0) lastMillisecond else lastMillisecond + 1 }
+            val saved = stepping.markShopping("reviewed", input)
+            val checkedForOriginalQuantity = report(nextScope).items.single().checked
+            assertEquals(saved, stepping.markShopping("reviewed", input))
+            db.close()
+            db = Room.databaseBuilder(context, FoodDatabase::class.java, name).build()
+            store = FoodStore(db) { lastMillisecond + 1 }
+            val changed = report(nextScope).items.single()
+            assertEquals(100_000L, changed.need.knownMissing)
+            assertEquals(offer, changed.offer?.id)
+            assertFalse("Approval of 200 g must not check the new 100 g line", changed.checked)
+            assertTrue(changed.staleCheck)
+            assertTrue(checkedForOriginalQuantity)
+            assertEquals(lastMillisecond, dao.operation("reviewed")!!.recordedAt)
+            assertEquals(1, reads)
+            rejects { store.markShopping("stale", input) }
+            assertEquals(before + 1, dao.operationCount())
+        } finally { db.close(); context.deleteDatabase(name) }
+    }
+
     @Test fun chosenWholePacksRoundKnownShortageAndCheckingCreatesNoPurchaseExpenseOrStock() = runBlocking {
         val v = product(); store.savePlan("plan", plan(v)); val offer = store.savePrice("price", price(v))
         assertNull(report().items.single().exactPackCount) // no silent offer selection

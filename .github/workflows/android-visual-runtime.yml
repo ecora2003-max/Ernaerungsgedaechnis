@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
     inputs:
       scenario:
-        description: 'Standard: Katalog, Sicherung und Fitness. All ergänzt Tastatur-Scrollen, Körperwertkorrektur, Trainingsverlauf, Planung/Einkauf, Bon, Rezeptentwurf, Ernährungstagebuch und Budgetunsicherheit.'
+        description: 'Standard: Katalog, Sicherung und Fitness. All ergänzt Tastatur-Scrollen, Körperwertkorrektur, Trainingsverlauf, Planung/Einkauf, Bon, Rezeptentwurf, Ernährungstagebuch, Budgetunsicherheit, Datenqualität und gewogene Stückmenge.'
         type: choice
-        options: [standard, all, catalog, backup, fitness, catalog-ime-scroll, body-correction, workout-history, planning-shopping, receipt-review, recipe-checkpoint, nutrition-diary, shopping-budget-unresolved, data-quality-handoff]
+        options: [standard, all, catalog, backup, fitness, catalog-ime-scroll, body-correction, workout-history, planning-shopping, receipt-review, recipe-checkpoint, nutrition-diary, shopping-budget-unresolved, data-quality-handoff, recipe-piece-review]
         default: standard
       render_control:
         description: 'Katalog auf frischem Emulator ohne Video zum Rendervergleich wiederholen'
@@ -133,7 +133,7 @@ jobs:
       matrix:
         scenario: >-
           ${{ fromJSON((inputs.scenario && inputs.scenario != 'standard' && inputs.scenario != 'all' && format('["{0}"]', inputs.scenario))
-              || format('["catalog","backup","fitness"{0}{1}{2}{3}{4}{5}{6}{7}{8}]',
+              || format('["catalog","backup","fitness"{0}{1}{2}{3}{4}{5}{6}{7}{8}{9}]',
                   (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[ime-scroll]'))) && ',"catalog-ime-scroll"' || '',
                   (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[body-correction]'))) && ',"body-correction"' || '',
                   (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[workout-history]'))) && ',"workout-history"' || '',
@@ -142,7 +142,8 @@ jobs:
                   (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[recipe-checkpoint]'))) && ',"recipe-checkpoint"' || '',
                   (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[nutrition-diary]'))) && ',"nutrition-diary"' || '',
                   (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[shopping-budget-unresolved]'))) && ',"shopping-budget-unresolved"' || '',
-                  (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[data-quality-handoff]'))) && ',"data-quality-handoff"' || '')) }}
+                  (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[data-quality-handoff]'))) && ',"data-quality-handoff"' || '',
+                  (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[recipe-piece-review]'))) && ',"recipe-piece-review"' || '')) }}
     env:
       EG_VISUAL_SCENARIO: ${{ matrix.scenario }}
       EG_VISUAL_PAIRED: ${{ matrix.scenario == 'catalog' && (inputs.render_control || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[render-control]'))) }}

@@ -145,7 +145,20 @@ quality_day_issue_ready quality_day_open quality_day_ready quality_coverage_insp
 quality_historical_values_ready quality_return_back quality_day_issue_restored""".split()),
     ("quality_menu_scroll_begin",),
 )
+RECIPE_PIECE_REVIEW = Scenario(
+    "recipe-piece-review", "de.ernaehrung.demo.VisualRecipePieceReviewOnDeviceTest",
+    "reviewWeighedPieceThroughKitchenWithoutConsent",
+    tuple("piece_" + suffix for suffix in """launch_begin home_ready menu_tap menu_ready
+kitchen_tap kitchen_ready panel_tap panel_ready json_scroll_begin json_control_ready
+load_tap json_ready inspect_tap draft_ready version_tap version_options
+current_tap current_ready basis_tap basis_ready state_tap weight_empty
+manual_tap review_enabled missing_tap gap_visible weight_return_begin weight_ready
+weight_focus ime_ready weight_type weight_entered ime_close ime_closed
+recheck_tap review_ready preview_tap amount_visible basis_inspect conversion_visible
+consent_inspect consent_off""".split()),
+    ("piece_json_scroll_begin",),
+)
 SCENARIOS = {scenario.name: scenario for scenario in (
     CATALOG, BACKUP, FITNESS, CATALOG_IME_SCROLL, BODY_CORRECTION, WORKOUT_HISTORY,
-    PLANNING_SHOPPING, RECEIPT_REVIEW, RECIPE_CHECKPOINT, NUTRITION_DIARY, SHOPPING_BUDGET_UNRESOLVED, DATA_QUALITY_HANDOFF,
+    PLANNING_SHOPPING, RECEIPT_REVIEW, RECIPE_CHECKPOINT, NUTRITION_DIARY, SHOPPING_BUDGET_UNRESOLVED, DATA_QUALITY_HANDOFF, RECIPE_PIECE_REVIEW,
 )}

@@ -71,7 +71,9 @@ class NutritionDayConfirmationUiTest {
         val meal = store.dayNutrition(second).meals.single()
         assertEquals(second,meal.event.date); assertTrue(store.dayNutrition(first).meals.isEmpty())
         assertNull(meal.event.occurredAt); assertEquals(Quality.UNKNOWN, meal.event.quality)
-        compose.onNodeWithTag("day_meal_time").assertTextContains("ohne Uhrzeit: 1", substring = true)
+        val untimedSummary = hasTestTag("day_meal_time") and hasText("Mahlzeiten ohne Uhrzeit: 1")
+        compose.waitUntil(25_000) { compose.onAllNodes(untimedSummary).fetchSemanticsNodes().size == 1 }
+        compose.onNode(untimedSummary).assertExists()
         assertEquals(before + 1,dao.operationCount()); assertEquals(stock,dao.planningBatches())
         assertEquals(meal.event.id,store.consume(meal.event.operationId,ConsumptionInput(version,second,"Tatsächliche eigene Mahlzeit",100_000L),true))
         assertEquals(before + 1,dao.operationCount())

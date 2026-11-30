@@ -158,3 +158,19 @@ Die vorhandene Linux-Phasenmessung um die bestehenden API26-/API35-Build- und Su
 | Ohne Aufnahme (Profilprüfung rot) | 50,736 s | 80,083 % | 11.576.565.760 B | 1 |
 
 Unterschiedliches Rohprofil und fehlgeschlagenes Kontrollgate: Zahlen sind getrennte Ressourcenbeobachtungen, **kein** gültiger Video-Overhead-Vergleich. Neuer API35-Paarnachweis erforderlich.
+
+### #330: erstmals gültiger Ressourcenvergleich mit exaktem Katalogprofil (03:05 MEZ)
+
+[Original-Renderpaar](https://github.com/ecora2003-max/Ernaerungsgedaechnis/actions/runs/46336910023), Head `6d61689a2b79e61a5fe5feac416d1e71939d0878`, APK-Produzent 15340542586 / Manifest `7f959d481361b2de2fb5136fe9f732d743611251d2e7100588a7c4c40578c2ac`. Originale 15340722437 (Video) / 15340722746 (Kontrolle) und [Telemetrie 15340563013](https://github.com/ecora2003-max/Ernaerungsgedaechnis/actions/runs/46336910023/artifacts/15340563013), SHA256 `d71ef813cdec1608f2043b94f3dc1dd97fd9825aa4f749c36ea4aae2dab02a8e`. Alle drei unveränderten JSONs aus dem ZIP zusätzlich unabhängig aus Rohzählern nachgerechnet; exakte Profile einschließlich roher SIM/MCC/MNC 310260, offline, 1× Animationen. Je 20 Marker, 120 aktuelle HWUI-Zeilen. Kein lokaler neuer Originaldownload durch die Reviewer.
+
+| Phase | Gesamtdauer | Host CPU | Min MemAvailable | Samples |
+| --- | ---: | ---: | ---: | ---: |
+| Aufnahme | 72,395 s | 81,209 % | 11.509.534.720 B | 38 |
+| Nachanalyse | 3,373 s | 58,453 % | 15.576.657.920 B | 3 |
+| Ohne Aufnahme | 69,855 s | 77,922 % | 11.955.707.904 B | 36 |
+
+Alle drei Exit 0. Markerfolge 31,976 s mit vs. 23,892 s ohne Video (+8,084 s); Scrollfenster gemeinsam +5,057 s. Von 241/201 gerenderten Frames 231 (95,85 %)/193 (96,02 %) janky, P50 65/69 ms, P95 300/250 ms. Unterschiedliche Wartefenster vor getrennten AVDs; ein Paar nicht randomisiert, daher keine kausale Overheadschätzung. DisplayPresentTime in allen 240 Rohzeilen 0: keine abgeleitete Display-FPS-Angabe. Die Nachanalyse ist ohne Emulator möglich; für dieses kleine Video tatsächlich nur 3,373 s. Ein separater Runner-Transfer würde hier zusätzliches Setup benötigen, also nicht pauschal trennen. Beide Renderbefunde bleiben **NOT_ASSESSED** hinsichtlich Flüssigkeit/physischer Geräte. 1×, alle Marker und funktionale Kriterien bleiben verbindlich. Visueller gemeinsamer Build 234,939 s, 119 Samples, CPU 84,203 %, min. MemAvailable 11.590.463.488 B, Original 15341175634; insgesamt neun echte Szenen 214/214 Marker aus demselben APK-Paar.
+
+### Einordnung von [Issue #328](https://github.com/ecora2003-max/Ernaerungsgedaechnis/issues/328)
+
+Die dort belegte OIDC-Transferprobe des separaten Apple-TV-Tests umfasst eine private synthetische 50-Byte-Datei, SHA/Größe, KVM-Verfügbarkeit und 9 s Workflowdauer; kein Geräte- oder APK-PASS. Die Google-Vertrauensregel ist ausschließlich an dieses andere Repo und seinen Workflow gebunden. Kein Übernehmen von fremden Credentials, Scope-Erweitern oder Hintergrunddispatcher. Im Ernährungsgedächtnis liefern Artifacts den gemeinsamen APK-Produzenten an isolierte AVDs bereits nachweisbar über exakte IDs/Digests; langfristige, byteidentisch rückgelesene eigene Testoriginale bleiben privat in Drive. Keine Umleitung aktueller Builds durch Drive ohne gemessenen Vorteil. Bei tatsächlich erforderlichem Transfer eines privaten großen Inputs separat kleinsten projektbezogenen read-only GitHub-OIDC-Scope und explizite Freigabe vorschlagen; kein permanent gespeicherter Schlüssel oder Wiederverwendung des Apple-Scopes.
