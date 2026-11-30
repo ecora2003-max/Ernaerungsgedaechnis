@@ -160,6 +160,9 @@ class VisualApkTest(unittest.TestCase):
                        "[planning-shopping]", "[receipt-review]", "[recipe-checkpoint]", "[nutrition-diary]", "[shopping-budget-unresolved]", "[data-quality-handoff]", "[recipe-piece-review]", "[timed-fefo-meal]"):
             self.assertIn(marker, consumers)
         self.assertIn("inputs.startup_diagnostic", diagnostic)
+        self.assertIn("inputs.trace_cold_start", diagnostic)
+        self.assertIn("'[startup-trace]'", diagnostic)
+        self.assertIn('if [ "$EG_TRACE_COLD_START" = true ]; then set -- --trace-cold-start; fi', diagnostic)
         self.assertIn("'[startup-diagnostic]'", diagnostic)
         self.assertIn("needs: build-apks", diagnostic)
         self.assertIn("artifact-ids: ${{ needs.build-apks.outputs.artifact-id }}", diagnostic)

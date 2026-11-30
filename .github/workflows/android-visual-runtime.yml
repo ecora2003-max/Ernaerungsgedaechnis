@@ -15,6 +15,10 @@ on:
         description: 'Separat drei normale Launcher-Starts auf frischem API-35-Emulator messen'
         type: boolean
         default: false
+      trace_cold_start:
+        description: 'Zusätzlich isolierten Kaltstart ohne Bildabtastung im Launcher-Diagnosejob tracen'
+        type: boolean
+        default: false
   pull_request:
     paths:
       - '.github/workflows/android-visual-runtime.yml'
@@ -265,11 +269,12 @@ jobs:
 
   startup-diagnostic:
     name: Launcher startup diagnostic (API 35)
-    if: ${{ inputs.startup_diagnostic || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[startup-diagnostic]')) }}
+    if: ${{ inputs.startup_diagnostic || inputs.trace_cold_start || (github.event_name == 'pull_request' && (contains(github.event.pull_request.body, '[startup-diagnostic]') || contains(github.event.pull_request.body, '[startup-trace]'))) }}
     needs: build-apks
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     env:
+      EG_TRACE_COLD_START: ${{ inputs.trace_cold_start || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[startup-trace]')) }}
       EG_APK_ARTIFACT_ID: ${{ needs.build-apks.outputs.artifact-id }}
       EG_APK_MANIFEST_SHA: ${{ needs.build-apks.outputs.manifest-sha256 }}
       EG_APK_BUILD_ATTEMPT: ${{ needs.build-apks.outputs.build-attempt }}
@@ -302,7 +307,10 @@ jobs:
           avd-name: launcher_startup_diagnostic
           disable-animations: false
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -wipe-data -noaudio -no-boot-anim -camera-back none -camera-front none
-          script: /usr/bin/python3 tools/visual_runtime/startup_diagnostic.py
+          script: |
+            set --
+            if [ "$EG_TRACE_COLD_START" = true ]; then set -- --trace-cold-start; fi
+            /usr/bin/python3 tools/visual_runtime/startup_diagnostic.py "$@"
       - name: Bind installed APKs and preserve the original diagnostic evidence
         if: ${{ !cancelled() && (steps.measurement.outcome == 'success' || steps.measurement.outcome == 'failure') }}
         run: |

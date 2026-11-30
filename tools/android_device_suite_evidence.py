@@ -89,10 +89,9 @@ def restart_apks(phase, source, suite_hash, proof_id):
             or suite.get("packagesAbsentBeforeGradle") != list(SUITE_APKS)):
         raise ValueError("Missing verified suite evidence from this checkout, run and attempt")
     report_dir = output / "androidTest-results/connected"
-    report_paths = {str(p.relative_to(report_dir)): p for p in report_dir.rglob("TEST-*.xml")}
-    reports = suite.get("junitReports", [])
-    if (not reports or not suite.get("caseOutcomes") or set(suite["caseOutcomes"].values()) != {"passed"}
-            or any(r["file"] not in report_paths or sha256(report_paths[r["file"]]) != r["sha256"] for r in reports)):
+    reports, cases = read_cases(report_dir, since_ns=suite.get("junitStartNs", 0))
+    if (not reports or reports != suite.get("junitReports") or cases != suite.get("caseOutcomes")
+            or set(cases.values()) != {"passed"}):
         raise ValueError("Restart requires the suite's original passing JUnit evidence")
     sdk = str(suite["actualSdk"])
     expected = {"serial": suite["serial"], "sdk": sdk, "transportId": suite["adbTransportId"]}
@@ -109,7 +108,7 @@ def restart_apks(phase, source, suite_hash, proof_id):
         present = packages(adb)
         if "android" not in present or present.intersection(SUITE_APKS):
             raise ValueError("Restart requires the suite's verified fresh post-cleanup installation state")
-        print(adb.transport)
+        print(adb.transport, sdk)
         return
     matched = inspect_suite_apks(adb, record)
     record["status"] = "MATCHED" if matched else "NOT_EVIDENCED"
@@ -123,11 +122,15 @@ def sha256(path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
-def read_cases(report_dir, started):
+def read_cases(report_dir, started=None, *, since_ns=0):
+    if started is not None:
+        since_ns = started.stat().st_mtime_ns
+    if type(since_ns) is not int or since_ns < 0:
+        raise ValueError("Invalid suite report cutoff")
     reports = []
     cases = {}
     for path in sorted(report_dir.rglob("TEST-*.xml")):
-        if path.stat().st_mtime_ns < started.stat().st_mtime_ns:
+        if path.stat().st_mtime_ns < since_ns:
             continue
         suite = ET.parse(path).getroot()
         nodes = suite.findall("testcase")
@@ -222,7 +225,8 @@ def main():
         proof["installedApkProblem"] = str(error)
     proof["installedApksMatched"] = matched
     try:
-        reports, cases = read_cases(output / "androidTest-results/connected", Path(start_marker))
+        proof["junitStartNs"] = marker.stat().st_mtime_ns
+        reports, cases = read_cases(output / "androidTest-results/connected", since_ns=proof["junitStartNs"])
         proof["junitReports"] = reports
         proof["caseOutcomes"] = cases
         if cases:

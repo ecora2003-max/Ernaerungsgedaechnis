@@ -238,6 +238,51 @@ class PlanningDatabaseTest {
         assertEquals(100_000L, later.shopping.single().knownMissing)
         assertEquals(0, later.shopping.single().unknownRequirements)
     }
+    @Test fun anEarlierUnknownQuantityForAnotherProductVersionLeavesTheLaterShoppingNeedMeasurable() = runBlocking {
+        val tomorrow = "2026-10-31"
+        val tofu = ProductInput("Tofu", quality = Quality.CONFIRMED)
+        val original = store.rememberProduct("original", tofu)
+        val current = store.rememberProduct("revision", tofu.copy(name = "Tofu natur"),
+            requireNotNull(dao.version(original)).productId, "Etikett korrigiert")
+        val oldStock = stock(original, "old-stock", 100_000)
+        val usable = stock(current, "usable", 80_000)
+        val expired = stock(current, "expires-today", 50_000, useBy = today)
+        val undated = stock(current, "unknown-shelf-life", 50_000, useBy = null)
+        store.savePlan("two-days", input(direct("unknown-old", original, null),
+            direct("known-current", current, 100_000, tomorrow)))
+        val operations = dao.operationCount()
+
+        assertTrue(report(today, tomorrow).hasUnknownRequirements)
+        val day = report(tomorrow, tomorrow)
+        val demand = day.entries.single().demands.single()
+        assertEquals(listOf(PlannedAllocation(usable, 80_000)), demand.allocations)
+        assertEquals(setOf(ExcludedStock(expired, 50_000, StockExclusionReason.USE_BY_EXPIRED),
+            ExcludedStock(undated, 50_000, StockExclusionReason.FUTURE_SHELF_LIFE_UNKNOWN)), demand.excluded.toSet())
+        assertEquals(20_000L, day.shopping.single().knownMissing)
+        assertFalse("The old version cannot use a batch of the revised version", day.hasUnknownRequirements)
+        val scope = ShoppingScope(tomorrow, tomorrow, today)
+        assertFalse(store.shoppingReport(scope).hasUnresolvedPlanRequirements)
+        val line = requireNotNull(store.readRecipeRoomShoppingSnapshot(scope)).lines.single()
+        assertEquals(current, line.versionId)
+        assertEquals(20_000L, line.amountMilli)
+        assertEquals(100_000L, dao.balance(oldStock))
+        assertEquals(80_000L, dao.balance(usable))
+        assertEquals(operations, dao.operationCount())
+    }
+    @Test fun unknownEarlierIngredientConsumptionRemainsRelevantToALaterLinkedPortion() = runBlocking {
+        val ingredient = product()
+        stock(ingredient, "ingredients", 300_000)
+        val cookOn = "2026-10-31"
+        val eatOn = "2026-11-01"
+        store.savePlan("linked", input(direct("unmeasured", ingredient, null),
+            prep("cook", recipe(ingredient), 6000, cookOn), portion("eat", "cook", 1000, eatOn)))
+
+        val day = report(eatOn, eatOn)
+        assertTrue(day.entries.single().demands.isEmpty())
+        assertEquals(1000L, day.entries.single().projectedPortions)
+        assertTrue(day.hasUnknownRequirements)
+        assertNull(store.readRecipeRoomShoppingSnapshot(ShoppingScope(eatOn, eatOn, today)))
+    }
     @Test fun pastPreparationCannotBecomeAssumedStockForFutureMealsAndVersionsRemainSpecific() = runBlocking {
         val v = product(); val r = recipe(v)
         val data = input(prep("cook", r, 6000, "2026-10-29"), portion("eat", "cook", 1000, today)).copy(startsOn = "2026-10-29", endsOn = "2026-11-01")

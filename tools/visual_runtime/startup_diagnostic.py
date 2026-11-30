@@ -4,6 +4,7 @@ The APKs come from the verified visual producer. No instrumentation is launched.
 Platform timings and host-clock screenshot sampling are separate measurements.
 """
 from concurrent.futures import ThreadPoolExecutor
+import argparse
 import io
 import os
 from pathlib import Path
@@ -377,13 +378,250 @@ def catalog_trace(adb, shell, out):
         return {"status": "NOT_EVIDENCED", "reason": str(err)}
 
 
+TRACE_LIMIT = 4 * 1024 * 1024
+COLD_CONFIG = """
+buffers { size_kb: 4096 fill_policy: RING_BUFFER }
+duration_ms: 10000
+write_into_file: true
+max_file_size_bytes: 4194304
+data_sources { config { name: "linux.ftrace" ftrace_config {
+  ftrace_events: "sched/sched_switch" ftrace_events: "sched/sched_waking"
+  atrace_categories: "gfx" atrace_categories: "view" atrace_categories: "wm" atrace_categories: "am"
+  atrace_apps: "de.ernaehrung.demo"
+} } }
+data_sources { config { name: "linux.process_stats" process_stats_config { scan_all_processes_on_start: true } } }
+data_sources { config { name: "android.log" android_log_config {
+  log_ids: LID_MAIN log_ids: LID_SYSTEM filter_tags: "EG_COLD_TRACE" filter_tags: "ActivityTaskManager"
+} } }
+""".strip() + "\n"
+
+
+def proto_varint(data, pos):
+    value = 0
+    for shift in range(0, 70, 7):
+        require(pos < len(data), "Truncated protobuf varint")
+        byte = data[pos]
+        pos += 1
+        value |= (byte & 127) << shift
+        if byte < 128:
+            return value, pos
+    raise ValueError("Oversized protobuf varint")
+
+
+def proto_fields(data):
+    require(isinstance(data, bytes), "Expected a Perfetto protobuf message")
+    pos = 0
+    while pos < len(data):
+        key, pos = proto_varint(data, pos)
+        wire = key & 7
+        require(key >> 3 and wire in (0, 1, 2, 5), "Invalid Perfetto protobuf field")
+        if wire == 0:
+            value, pos = proto_varint(data, pos)
+        else:
+            if wire == 2:
+                size, pos = proto_varint(data, pos)
+            else:
+                size = 8 if wire == 1 else 4
+            require(pos + size <= len(data), "Truncated Perfetto protobuf field")
+            value = data[pos:pos + size]
+            pos += size
+        yield key >> 3, value
+
+
+def packed_numbers(data):
+    require(isinstance(data, bytes), "Missing packed scheduler values")
+    pos = 0
+    while pos < len(data):
+        value, pos = proto_varint(data, pos)
+        yield value
+
+
+def trace_clocks(body):
+    clocks = {}
+    for field, clock in proto_fields(body):
+        if field != 1:
+            continue
+        c = dict(proto_fields(clock))
+        if c.get(1) in (1, 6):  # Builtin CLOCK_REALTIME and CLOCK_BOOTTIME.
+            require(not c.get(3) and c.get(4, 1) == 1 and isinstance(c.get(2), int),
+                    "Unsupported incremental or scaled trace clock")
+            require(c[1] not in clocks, "Ambiguous trace clock snapshot")
+            clocks[c[1]] = c[2]
+    if 1 in clocks and 6 in clocks:
+        return clocks[1], clocks[6]
+    return None
+
+
+def cold_ftrace(body, pid, switches, frames):
+    # Clock omitted/zero means BOOTTIME on this Android trace. Never compare
+    # an unsupported kernel clock with the REALTIME AndroidLog timestamps.
+    ui = f"B|{pid}|Choreographer#doFrame ".encode()
+    render = f"B|{pid}|DrawFrames ".encode()
+    for key, event in proto_fields(body):
+        if key == 5:
+            require(event == 0, "Unsupported ftrace clock")
+        if key == 3:
+            require(not event, "Kernel reported lost ftrace events")
+        if key == 4:  # CompactSched: first switch timestamp absolute, subsequent values deltas.
+            compact = dict(proto_fields(event))
+            if 1 in compact or 3 in compact:
+                stamp = 0
+                for delta, tid in zip(packed_numbers(compact.get(1)), packed_numbers(compact.get(3)), strict=True):
+                    stamp += delta
+                    switches.append((stamp, tid))
+        elif key == 2:
+            fields = dict(proto_fields(event))
+            stamp, tid = fields.get(1), fields.get(2)
+            if 4 in fields:
+                switch = dict(proto_fields(fields[4]))
+                if isinstance(stamp, int) and 2 in switch and 6 in switch:
+                    switches.append((stamp, switch[6]))
+            if 3 in fields and isinstance(stamp, int) and isinstance(tid, int) and tid > 0:
+                buf = dict(proto_fields(fields[3])).get(2, b"")
+                require(isinstance(buf, bytes), "Invalid ftrace print buffer")
+                if ((tid == pid and buf.startswith(ui) and buf[len(ui):].strip().isdigit())
+                        or (tid != pid and buf.startswith(render) and buf[len(render):].strip().isdigit())):
+                    frames.append((stamp, tid))
+
+
+def cold_trace_evidence(data, nonce, pid, system_server):
+    # Perfetto trace_packet.proto: fields 1/6/39 are ftrace/clock_snapshot/android_log.
+    packets = trace_packets(data)
+    clocks, logs, switches, frames = [], [], [], []
+    for _, packet in proto_fields(data):
+        for field, body in proto_fields(packet):
+            if field == 1:
+                cold_ftrace(body, int(pid), switches, frames)
+            elif field == 6:
+                sample = trace_clocks(body)
+                if sample:
+                    clocks.append(sample)
+            elif field == 39:
+                for key, event in proto_fields(body):
+                    if key == 1:  # AndroidLogPacket.events
+                        log = dict(proto_fields(event))
+                        logs.append((log.get(5), log.get(2), log.get(6), log.get(8)))
+    bounds = []
+    for edge in ("BEGIN", "END"):
+        matches = [t for t, _, tag, msg in logs if tag == b"EG_COLD_TRACE" and msg == f"{edge}_{nonce}".encode()]
+        require(len(matches) == 1 and isinstance(matches[0], int), "Missing or repeated cold trace " + edge)
+        bounds.append(matches[0])
+    begin, end = bounds
+    require(begin < end, "Reversed cold trace markers")
+    displayed = [(t, msg) for t, p, tag, msg in logs if isinstance(t, int) and begin < t < end
+                 and p == int(system_server) and tag == b"ActivityTaskManager" and isinstance(msg, bytes)
+                 and b"Displayed " + PACKAGE.encode() + b"/" in msg]
+    require(len(displayed) == 1, "Missing or repeated system Displayed inside cold trace")
+    displayed_at, message = displayed[0]
+    displayed_ms = displayed_time(message.decode())
+
+    # Require snapshots on BOTH sides of the log interval. Use their worst-case
+    # offsets plus a 1ms guard; a frame touching an uncertain boundary cannot count.
+    clocks = sorted(set(clocks))
+    prior = [c for c in clocks if c[0] <= begin]
+    later = [c for c in clocks if c[0] >= end]
+    require(prior and later, "No REALTIME/BOOTTIME snapshots bracketing the cold trace")
+    window = [c for c in clocks if prior[-1][0] <= c[0] <= later[0][0]]
+    require(all(b[1] > a[1] and b[0] > a[0] for a, b in zip(window, window[1:])),
+            "Nonmonotonic cold trace clock mapping")
+    offsets = [real - boot for real, boot in window]
+    guard = 1_000_000
+    require(max(offsets) - min(offsets) <= guard, "Unstable cold trace clock mapping")
+    boot_start = begin - min(offsets) + guard
+    boot_end = displayed_at - max(offsets) - guard
+    frame_tids = [tid for at, tid in frames if boot_start < at < boot_end]
+    ui_count = frame_tids.count(int(pid))
+    render_count = len(frame_tids) - ui_count
+    scheduled = {tid for at, tid in switches if boot_start < at < boot_end}
+    require(ui_count and render_count and int(pid) in scheduled and (set(frame_tids) - {int(pid)}) & scheduled,
+            "Missing scheduled app main or render frames between BEGIN and system Displayed")
+    return {"packets": packets, "displayedMs": displayed_ms, "displayedLogTimestampNs": displayed_at,
+            "beginLogTimestampNs": begin, "endLogTimestampNs": end, "clockSnapshots": len(window),
+            "realtimeMinusBoottimeNs": [min(offsets), max(offsets)], "boundaryGuardNs": guard,
+            "appDoFrameBegins": ui_count, "appDrawFramesBegins": render_count}
+
+
+def cold_start_trace(adb, shell, out, home):
+    # An additional force-stop launch after all ordinary measurements. No screen
+    # recording, screenshot sampling or accessibility polling inside the trace.
+    nonce = uuid.uuid4().hex
+    remote = "/data/misc/perfetto-traces/eg-cold-" + nonce + ".pftrace"
+    result = {"status": "NOT_EVIDENCED", "markerId": nonce, "durationLimitSeconds": 10, "maxBytes": TRACE_LIMIT}
+    try:
+        shell("am", "force-stop", PACKAGE)
+        shell("input", "keyevent", "KEYCODE_HOME")
+        deadline = time.monotonic() + 20
+        baseline = None
+        while time.monotonic() < deadline and baseline is None:
+            if launcher_focused(shell, home):
+                try:
+                    baseline = launcher_hierarchy(shell, home)
+                except (subprocess.SubprocessError, ET.ParseError):
+                    pass
+            if baseline is None:
+                time.sleep(.2)
+        require(baseline and launcher_focused(shell, home) and not process_id(shell), "Missing cold launcher baseline")
+        (out / "cold-trace-launcher.xml").write_text(baseline)
+        system_server = shell("pidof", "system_server")
+        require(re.fullmatch(r"[1-9]\d*", system_server), "Missing system_server identity")
+        (out / "cold-trace-config.pbtxt").write_text(COLD_CONFIG)
+        start = subprocess.run([*adb, "shell", "perfetto", "--background-wait", "--txt", "-c", "-", "-o", remote],
+                               input=COLD_CONFIG, capture_output=True, text=True, timeout=15)
+        (out / "cold-trace-perfetto.txt").write_text((start.stdout + start.stderr)[-4096:])
+        start.check_returncode()
+        ready = time.monotonic()
+        shell("log", "-t", "EG_COLD_TRACE", "BEGIN_" + nonce)
+        raw = shell("am", "start", "-W", "-f", LAUNCHER_FLAGS, *INTENT, timeout=25)
+        (out / "cold-trace-am-start.txt").write_text(raw + "\n")
+        result["platform"] = platform_times(raw, "COLD")
+        pid = process_id(shell)
+        require(pid, "Missing traced app process")
+        time.sleep(.5)  # Give the asynchronous platform Displayed logger a chance to publish.
+        shell("log", "-t", "EG_COLD_TRACE", "END_" + nonce)
+        result["pidAfter"] = pid
+        time.sleep(max(0, ready + 10.5 - time.monotonic()))
+        prior_size = None
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            try:
+                size = shell("stat", "-c", "%s", remote, timeout=3)
+            except subprocess.SubprocessError:
+                size = ""
+            if size.isdecimal() and int(size) > 0 and size == prior_size:
+                break
+            prior_size = size
+            time.sleep(.25)
+        else:
+            raise ValueError("Cold trace missing, empty or still changing after finalization deadline")
+        require(int(size) < TRACE_LIMIT, "Cold trace reached size limit")
+        path = out / "cold-start.pftrace"
+        pull = subprocess.run([*adb, "pull", remote, str(path)], capture_output=True, text=True, timeout=10)
+        (out / "cold-trace-pull.txt").write_text((pull.stdout + pull.stderr)[-4096:])
+        pull.check_returncode()
+        require(path.stat().st_size == int(size), "Cold trace changed during transfer")
+        result.update(cold_trace_evidence(path.read_bytes(), nonce, pid, system_server))
+        xml, _ = wait_nodes(shell, HOME_LABELS)
+        require(process_id(shell) == pid, "Traced process changed before final verified home")
+        (out / "cold-trace-app-home.xml").write_text(xml)
+        result.update(status="TRACE_RECORDED", sha256=digest(path), bytes=int(size))
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        result["reason"] = str(error)
+    return result
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--trace-cold-start", action="store_true",
+                        help="Trace one separate force-stop launch after the original three measurements")
+    args = parser.parse_args()
     source = context()
     OUT.mkdir(parents=True, exist_ok=False)
     report = {"format": "eg-launcher-startup-v1", **source, "runAttempt": os.environ["GITHUB_RUN_ATTEMPT"],
               "captureId": uuid.uuid4().hex, "status": "NOT_EVIDENCED", "cases": [],
               "intent": [*INTENT, "-f", LAUNCHER_FLAGS], "performanceVerdict": "NOT_ASSESSED",
               "scope": "Normal Android launcher intent, no instrumentation or screenrecord; diagnostic APK on software AVD."}
+    if args.trace_cold_start:
+        report["coldStartTrace"] = {"status": "NOT_EVIDENCED", "reason": "Prerequisite measured starts unavailable"}
     begun = time.monotonic()
     try:
         devices = run("adb", "devices").splitlines()[1:]
@@ -462,6 +700,9 @@ def main():
             report["catalogTrace"] = {"status": "NOT_EVIDENCED", "reason": "Final verified home unavailable"}
         require(all(c["status"] == "MEASURED" for c in report["cases"]), "Incomplete launcher measurement; see case evidence")
         report["status"] = "LAUNCHES_MEASURED"
+        if args.trace_cold_start:
+            report["coldStartTrace"] = cold_start_trace(adb, shell, OUT, home)
+            require(report["coldStartTrace"]["status"] == "TRACE_RECORDED", "Incomplete opt-in cold trace; see evidence")
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         report["error"] = str(error)
         raise

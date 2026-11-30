@@ -122,9 +122,21 @@ internal class PlanningReader(private val db: FoodDatabase, private val now: () 
         val relevantDates = minOf(asOf, startsOn)..endsOn
         val unresolvedIssues = setOf(PlanningIssue.UNKNOWN_AMOUNT, PlanningIssue.INVALID_REFERENCE,
             PlanningIssue.UNKNOWN_EXECUTION, PlanningIssue.EXECUTION_REFERENCE_CHANGED)
+        fun directDemand(result: PlannedEntryResult): DemandLine? {
+            if (result.entry.kind != PlanKind.DIRECT_CONSUMPTION || result.issues.isNotEmpty()) return null
+            return result.demands.singleOrNull()?.takeUnless { PlanningIssue.INVALID_REFERENCE in it.issues }
+        }
+        val visibleDirectVersions = visible.map { directDemand(it)?.versionId }.toSet()
+        val onlyDirectVersions = visibleDirectVersions.isNotEmpty() && null !in visibleDirectVersions
         val unknown = results.any { result ->
-            result.entry.date in relevantDates &&
-                (result.issues.any { it in unresolvedIssues } || result.demands.any { it.required == null })
+            if (result.entry.date !in relevantDates) return@any false
+            if (result.issues.any { it in unresolvedIssues }) return@any true
+            if (result.demands.none { it.required == null }) return@any false
+            // An earlier direct quantity cannot reserve a different product version.
+            // Linked preparations or unresolved identities can still compete indirectly.
+            val earlier = directDemand(result)
+            result.entry.date >= startsOn || !onlyDirectVersions || earlier == null ||
+                earlier.issues != setOf(PlanningIssue.UNKNOWN_AMOUNT) || earlier.versionId in visibleDirectVersions
         } || visible.any { it.missingPortions != null && it.missingPortions > 0L }
         val presentPositions = plans.flatMap { it.entries }.mapNotNull { it.positionId }.toSet()
         val detached = executions.latest.values.filter { it.assigned && it.positionId !in presentPositions }

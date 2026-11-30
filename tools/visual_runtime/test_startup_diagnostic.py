@@ -1,9 +1,47 @@
+import subprocess
 import tempfile
 from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
 
 import startup_diagnostic as startup
+
+
+def proto_field(key, value):
+    def integer(n):
+        raw = bytearray()
+        while n >= 128:
+            raw.append((n & 127) | 128)
+            n >>= 7
+        return bytes(raw + bytes([n]))
+    if isinstance(value, int):
+        return integer(key << 3) + integer(value)
+    return integer((key << 3) | 2) + integer(len(value)) + value
+
+
+def trace_fixture(nonce, *, end=1900, source=558, draws=1, switches=True, lost=0, repeated=False,
+                  render_tid=712, frame_ms=500, schedule_ms=200, snapshots=(1, 2000), drift_ns=0, clock=0):
+    f = proto_field
+    ms = 1_000_000
+    offset = 100_000_000_000
+    def log(t, sender, tag, text):
+        return f(1, f(5, offset + t * ms) + f(2, sender) + f(6, tag.encode()) + f(8, text.encode()))
+    begin = log(10, 801, "EG_COLD_TRACE", "BEGIN_" + nonce)
+    logs = begin * (2 if repeated else 1) + log(1200, source, "ActivityTaskManager",
+        "Displayed de.ernaehrung.demo/.MainActivity for user 0: +1s23ms") + log(end, 802, "EG_COLD_TRACE", "END_" + nonce)
+    def atrace(tid, name):
+        thread = f(2, tid) if tid is not None else b""
+        return f(2, f(1, frame_ms * ms) + thread + f(3, f(2, ("B|711|" + name).encode())))
+    events = atrace(711, "Choreographer#doFrame 252") + draws * atrace(render_tid, "DrawFrames 252")
+    if switches:
+        for tid in (711, 712):
+            events += f(2, f(1, schedule_ms * ms) + f(4, f(2, 0) + f(6, tid)))
+    clocks = b""
+    for i, t in enumerate(snapshots):
+        boot = t * ms
+        pair = f(1, f(1, 1) + f(2, boot + offset + i * drift_ns)) + f(1, f(1, 6) + f(2, boot))
+        clocks += f(1, f(6, pair))
+    return clocks + f(1, f(39, logs)) + f(1, f(1, events + f(3, lost) + f(5, clock)))
 
 
 class LauncherDiagnosticTest(unittest.TestCase):
@@ -145,6 +183,82 @@ class LauncherDiagnosticTest(unittest.TestCase):
             missing = startup.catalog_trace([], lambda *args: "", Path(tmp))
             self.assertEqual(missing["status"], "UNAVAILABLE")
             self.assertFalse(list(Path(tmp).iterdir()))
+
+    def test_cold_trace_requires_nonce_bracket_platform_draw_and_target_threads(self):
+        def evidence(data, nonce="unique", pid="711", system="558"):
+            return startup.cold_trace_evidence(data, nonce, pid, system)
+        raw = trace_fixture("unique")
+        proof = evidence(raw)
+        self.assertEqual((100010000000, 101900000000, 1023, 1, 1), (proof["beginLogTimestampNs"], proof["endLogTimestampNs"],
+                         proof["displayedMs"], proof["appDoFrameBegins"], proof["appDrawFramesBegins"]))
+        for invalid in (trace_fixture("other"), trace_fixture("unique", end=1100), trace_fixture("unique", source=111),
+                        trace_fixture("unique", draws=0), trace_fixture("unique", switches=False),
+                        trace_fixture("unique", lost=1), trace_fixture("unique", repeated=True),
+                        trace_fixture("unique", render_tid=711), trace_fixture("unique", render_tid=None),
+                        trace_fixture("unique", render_tid=0), trace_fixture("unique", frame_ms=1),
+                        trace_fixture("unique", frame_ms=1500), trace_fixture("unique", frame_ms=2000),
+                        trace_fixture("unique", frame_ms=11), trace_fixture("unique", frame_ms=1199),
+                        trace_fixture("unique", schedule_ms=1901), trace_fixture("unique", clock=4),
+                        trace_fixture("unique", snapshots=(20, 2000)), trace_fixture("unique", snapshots=(1, 1800)),
+                        trace_fixture("unique", drift_ns=2_000_000), raw[:-1],
+                        proto_field(1, proto_field(39, 1)) + raw):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                evidence(invalid)
+        with self.assertRaises(ValueError):
+            evidence(raw, pid="710")
+        # Both markers in an unrelated packet cannot certify an Android log event.
+        fake = proto_field(1, proto_field(99, b"BEGIN_other...END_other")) + raw
+        with self.assertRaises(ValueError):
+            evidence(fake, nonce="other")
+
+    def test_extra_force_stop_launch_keeps_screen_observers_outside_perfetto(self):
+        for mode in ("valid", "missing-begin", "not-cold", "too-large"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                trace = trace_fixture("other" if mode == "missing-begin" else "unique")
+                calls = []
+                launched = False
+                def shell(*args, **kwargs):
+                    nonlocal launched
+                    calls.append(args)
+                    if args == ("pidof " + startup.PACKAGE + " || true",):
+                        return "711" if launched else ""
+                    if args == ("pidof", "system_server"):
+                        return "558"
+                    if args[:2] == ("am", "start"):
+                        self.assertEqual(("-W", "-f", startup.LAUNCHER_FLAGS, *startup.INTENT), args[2:])
+                        launched = True
+                        return ("Status: ok\nLaunchState: " + ("HOT" if mode == "not-cold" else "COLD") +
+                                "\nActivity: " + startup.MAIN + "\nTotalTime: 1023\nWaitTime: 1045")
+                    if args[0] == "stat":
+                        return str(startup.TRACE_LIMIT if mode == "too-large" else len(trace))
+                    return ""
+                def command(args, **kwargs):
+                    if "perfetto" in args:
+                        calls.append(("trace-start",))
+                        self.assertIn('name: "android.log"', kwargs["input"])
+                        self.assertIn(str(startup.TRACE_LIMIT), kwargs["input"])
+                    else:
+                        self.assertIn("pull", args)
+                        calls.append(("trace-pull",))
+                        Path(args[-1]).write_bytes(trace)
+                    return subprocess.CompletedProcess(args, 0, "ok", "")
+                def nodes(*args):
+                    calls.append(("semantic-home",))
+                    return "<app-home/>", {}
+                with (patch.object(startup.uuid, "uuid4", return_value=Mock(hex="unique")),
+                      patch.object(startup, "launcher_focused", return_value=True),
+                      patch.object(startup, "launcher_hierarchy", return_value="<launcher/>"),
+                      patch.object(startup, "snapshot", side_effect=AssertionError("screen observer")),
+                      patch.object(startup, "wait_nodes", side_effect=nodes),
+                      patch.object(startup.time, "sleep"), patch.object(startup.subprocess, "run", side_effect=command)):
+                    proof = startup.cold_start_trace(["adb", "-s", "emulator-5554"], shell, root, "launcher/.Home")
+                self.assertEqual("TRACE_RECORDED" if mode == "valid" else "NOT_EVIDENCED", proof["status"])
+                self.assertEqual(1, calls.count(("am", "force-stop", startup.PACKAGE)))
+                if mode == "valid":
+                    self.assertLess(calls.index(("trace-pull",)), calls.index(("semantic-home",)))
+                    self.assertEqual("COLD", proof["platform"]["launchState"])
+                    self.assertEqual(len(trace), proof["bytes"])
 
 
 if __name__ == "__main__":

@@ -101,8 +101,8 @@ class RecognitionScreenTest {
         runBlocking {
             val dao = db.foodDao(); val v = dao.allVersions().single()
             assertEquals("OFF Testtofu", v.name); assertEquals(16.0, v.proteinGrams!!, 0.0); assertEquals(0.0, v.fatGrams!!, 0.0)
-            assertNull(v.saltGrams); assertEquals(120.0, v.calciumMg!!, 1e-9); assertEquals(Source.OPEN_FOOD_FACTS, v.source)
-            assertEquals(Quality.SOURCED, v.quality); assertEquals("Testzutaten", v.ingredients); assertTrue(v.sourceDetail!!.contains("Open Food Facts"))
+            assertNull(v.saltGrams); assertEquals(120.0, v.calciumMg!!, 1e-9); assertEquals(Source.USER, v.source)
+            assertEquals(Quality.UNKNOWN, v.quality); assertEquals("Testzutaten", v.ingredients); assertTrue(v.sourceDetail!!.contains("Open Food Facts"))
             assertEquals(v.id, FoodStore(db).matchAlias(code, null, AliasKind.BARCODE).reusableVersionId)
             assertTrue(dao.purchases().isEmpty()); assertTrue(dao.planningBatches().isEmpty()); assertEquals(0, dao.consumptionCount())
         }
@@ -110,6 +110,120 @@ class RecognitionScreenTest {
         tap("Katalog"); field("Lokalen Produktkatalog durchsuchen", "Testmarke")
         rule.onNodeWithText("OFF Testtofu", substring = false).performScrollTo().assertExists()
         capture("phase5-product-small-large-text")
+    }
+
+    private fun saveEditedSource(labelVerified: Boolean = false, edit: () -> Unit): ProductVersionEntity {
+        val model = mount(ProductLookupGateway { source() })
+        field("EAN / GTIN · führende Nullen erhalten", code)
+        tap("Produktdaten bei Open Food Facts abfragen")
+        rule.waitUntil(15_000) { rule.waitForIdle(); model.externalLookup.value.result is ProductLookup.Found }
+        tap("Quellenwerte prüfen und bearbeiten")
+        edit()
+        tap("Produktvariante und Bezugsmenge/Einheit ausdrücklich geprüft")
+        if (labelVerified) tap("Angaben zusätzlich am tatsächlichen Etikett geprüft")
+        field("Grund / Quelle der geprüften Produktangaben", "Geprüfter synthetischer Testfall")
+        tap("Diese Produktangaben speichern · kein Einkauf und kein Lagerzugang")
+        tap("Geprüftes Produkt speichern"); saved(model)
+        return runBlocking {
+            val dao = db.foodDao()
+            assertTrue(dao.aliases().isEmpty())
+            assertTrue(dao.purchases().isEmpty())
+            dao.allVersions().single().also {
+                val original = (source() as ProductLookup.Found).draft
+                assertTrue(it.sourceDetail.orEmpty().contains(OpenFoodFactsClient.sourceDetail(original)))
+            }
+        }
+    }
+
+    @Test fun unchangedOffNumbersAndEquivalentGtinRetainTheirActualSource() {
+        val row = saveEditedSource {
+            field("Geprüft: Protein in g · optional", "13,500")
+            field("Katalog-Packungsmenge · optional", "200,000")
+            field("Geprüfter Barcode · optional", "0$code")
+        }
+        assertEquals(Source.OPEN_FOOD_FACTS, row.source)
+        assertEquals(Quality.SOURCED, row.quality)
+        assertNull(row.saltGrams)
+        assertEquals(0.0, row.fatGrams!!, 0.0)
+    }
+
+    @Test fun aDifferentBarcodeCannotInheritTheQueriedVariantAsItsSource() {
+        val row = saveEditedSource { field("Geprüfter Barcode · optional", "4006381333931") }
+        assertEquals("4006381333931", row.barcode)
+        assertEquals(Source.USER, row.source)
+        assertEquals(Quality.UNKNOWN, row.quality)
+    }
+
+    @Test fun aDifferentPackageCannotClaimThePublishedPackageSize() {
+        val row = saveEditedSource { field("Katalog-Packungsmenge · optional", "250") }
+        assertEquals(250_000L, row.packageAmount)
+        assertEquals(Source.USER, row.source)
+        assertEquals(Quality.UNKNOWN, row.quality)
+    }
+
+    @Test fun aDifferentProductNameCannotInheritTheQueriedVariantAsItsSource() {
+        val row = saveEditedSource { field("Geprüfter Produktname", "Andere Rezeptur") }
+        assertEquals("Andere Rezeptur", row.name)
+        assertEquals(Source.USER, row.source)
+        assertEquals(Quality.UNKNOWN, row.quality)
+    }
+
+    @Test fun newPackageSizeNeedsFreshVariantAndBarcodeApprovalBeforeItCanCreateAnAlias() {
+        val model = mount(ProductLookupGateway { source() })
+        field("EAN / GTIN · führende Nullen erhalten", code)
+        tap("Produktdaten bei Open Food Facts abfragen")
+        rule.waitUntil(15_000) { rule.waitForIdle(); model.externalLookup.value.result is ProductLookup.Found }
+        tap("Quellenwerte prüfen und bearbeiten")
+        val variant = "Produktvariante und Bezugsmenge/Einheit ausdrücklich geprüft"
+        val barcode = "Diesen Barcode ausdrücklich dieser Artikelversion zuordnen"
+        val saveCheck = "Diese Produktangaben speichern · kein Einkauf und kein Lagerzugang"
+        val save = "Geprüftes Produkt speichern"
+        field("Grund / Quelle der geprüften Produktangaben", "Größenvariante geprüft")
+        tap(variant); tap(barcode)
+        field("Katalog-Packungsmenge · optional", "200,000")
+        rule.onNodeWithText(variant).assertIsOn()
+        rule.onNodeWithText(barcode).assertIsOn()
+        field("Katalog-Packungsmenge · optional", "250")
+        tap(saveCheck); tap(save)
+        rule.waitUntil(15_000) { rule.waitForIdle(); model.saveState.value.message != null }
+        runBlocking {
+            assertTrue("An old approval created a barcode alias for the changed pack", db.foodDao().aliases().isEmpty())
+            assertTrue(db.foodDao().allVersions().isEmpty())
+        }
+        rule.onNodeWithText(variant).assertIsOff()
+        rule.onNodeWithText(barcode).assertIsOff()
+        tap(variant); tap(barcode)
+        choose("Geprüfte Basiseinheit", BaseUnit.MILLILITRE.name)
+        rule.onNodeWithText(variant).assertIsOff()
+        rule.onNodeWithText(barcode).assertIsOff()
+        choose("Geprüfte Basiseinheit", BaseUnit.GRAM.name)
+        tap(variant); tap(barcode); tap(saveCheck); tap(save); saved(model)
+        runBlocking {
+            val version = db.foodDao().allVersions().single()
+            assertEquals(250_000L, version.packageAmount)
+            assertEquals(Source.USER, version.source)
+            assertEquals(version.id, FoodStore(db).matchAlias(code, null, AliasKind.BARCODE).reusableVersionId)
+            assertTrue(db.foodDao().purchases().isEmpty())
+        }
+    }
+
+    @Test fun editingCategoryAfterLabelVerificationRequiresFreshLabelEvidence() {
+        val row = saveEditedSource {
+            tap("Angaben zusätzlich am tatsächlichen Etikett geprüft")
+            tap("Weitere geprüfte Nährstoffe und Zutaten")
+            field("Geprüfte Kategorie · optional", "Neue Kategorie")
+            tap("Weitere geprüfte Nährstoffe und Zutaten")
+        }
+        assertEquals("Neue Kategorie", row.category)
+        assertEquals(Source.USER, row.source)
+        assertEquals(Quality.UNKNOWN, row.quality)
+    }
+
+    @Test fun aCorrectionExplicitlyCheckedAgainstTheLabelKeepsThatIndependentSource() {
+        val row = saveEditedSource(labelVerified = true) { field("Geprüft: Protein in g · optional", "16") }
+        assertEquals(16.0, row.proteinGrams!!, 0.0)
+        assertEquals(Source.LABEL, row.source)
+        assertEquals(Quality.CONFIRMED, row.quality)
     }
 
     @Test fun failedExternalLookupLeavesManualProductEntryAvailableWithoutInventingFacts() {

@@ -6,14 +6,20 @@ subject_package=de.ernaehrung.demo
 test_package=de.ernaehrung.demo.test
 device_evidence=app/build/outputs/device-diagnostics
 mkdir -p "$device_evidence"
+# A failed retry must not upload a previous invocation's PASS or phase transcript.
+rm -f -- "$device_evidence/process-restart.json" \
+  "$device_evidence"/process-restart-apks-{before-seed,after-read}.json \
+  "$device_evidence"/process-restart-{seed,read,first-launch,second-launch,first-pid,second-pid,stopped-pid,failure-logcat,activities,connectivity}.txt
 source_sha=$(git rev-parse HEAD)
 proof_id=$(python3 -c 'import uuid; print(uuid.uuid4())')
 suite_hash=$(sha256sum "$device_evidence/instrumentation-suite.json" | awk '{print $1}')
 restart_apks() {
   python3 tools/android_device_suite_evidence.py --restart-apks "$1" "$source_sha" "$suite_hash" "$proof_id"
 }
-transport=$(restart_apks prepare)
-[[ "$transport" =~ ^[1-9][0-9]*$ ]]
+identity=$(restart_apks prepare)
+[[ "$identity" =~ ^([1-9][0-9]*)\ (26|35)$ ]]
+transport=${BASH_REMATCH[1]}
+sdk=${BASH_REMATCH[2]}
 adb_cmd=(adb -t "$transport")
 
 capture_failure() {
@@ -35,8 +41,11 @@ test -f "$subject_apk"
 test -f "$test_apk"
 # The verified suite restored its fresh emulator. Use these same build files
 # and read the installed bytes back independently before seeding any test data.
-timeout 60s "${adb_cmd[@]}" install -r "$subject_apk"
-timeout 60s "${adb_cmd[@]}" install -r -t "$test_apk"
+# API 26 only replaces with -r. API 35 replaces by default unless given -R.
+install_flags=()
+if [[ "$sdk" == 35 ]]; then install_flags=(-R); fi
+timeout 60s "${adb_cmd[@]}" install "${install_flags[@]}" "$subject_apk"
+timeout 60s "${adb_cmd[@]}" install "${install_flags[@]}" -t "$test_apk"
 restart_apks before-seed
 
 run_phase() {
