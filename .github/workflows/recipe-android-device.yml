@@ -249,7 +249,7 @@ jobs:
             test -n "$EG_FOCUSED_TEST" || python3 tools/check_published_source_test_assets.py app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk app/build/outputs/device-diagnostics/published-source-assets.json
             test -n "$EG_FOCUSED_TEST" || python3 tools/check_signed_apk_smoke.py downloads/EG-Watch-Test-v0.13.0.json downloads/EG-Watch-Test-v0.12.0.json
             test -n "$EG_FOCUSED_TEST" || python3 tools/runner_resource_observation.py process-restart "app/build/outputs/device-diagnostics/runner-resource/process-restart.json" -- bash tools/run_android_process_restart.sh
-      - name: Verify actual API and all 41 required original device test results
+      - name: Verify actual API and all 44 required original device test results
         if: ${{ inputs.test_class == '' }}
         run: |
           python3 - <<'PY'

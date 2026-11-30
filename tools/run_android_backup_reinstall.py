@@ -174,7 +174,8 @@ def install_pair(adb, expected):
     measured = {}
     for package, path in APKS.items():
         require(sha256(path) == expected[package], "Input APK changed since manifest preflight")
-        require(adb.command("install", *(["-t"] if package == TEST else []), str(path), timeout=90).splitlines()[-1:] == ["Success"],
+        # API 35 replaces an existing package by default. Require a fresh install at the package manager.
+        require(adb.command("install", "-R", *(["-t"] if package == TEST else []), str(path), timeout=90).splitlines()[-1:] == ["Success"],
                 f"Fresh installation failed for {package}")
         measured[package] = installed_hash(adb, package)
         require(measured[package] == expected[package], "Installed APK differs from its local input")

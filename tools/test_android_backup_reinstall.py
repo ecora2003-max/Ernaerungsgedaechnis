@@ -93,7 +93,10 @@ class SyntheticAdb(harness.Adb):
         if args[:4] == ("shell", "pm", "list", "packages"):
             return "\n".join("package:" + p for p in sorted(self.installed | {"android"}))
         if args[0] == "install":
-            self.installed.add(harness.TEST if "-t" in args else harness.APP)
+            package = harness.TEST if "-t" in args else harness.APP
+            if "-R" in args and package in self.installed:
+                raise RuntimeError("adb install failed (1): Failure [INSTALL_FAILED_ALREADY_EXISTS]")
+            self.installed.add(package)
             return "Success"
         if args[0] == "uninstall":
             self.installed.remove(args[1])
@@ -426,6 +429,30 @@ class ReinstallHarnessTest(unittest.TestCase):
         self.assertEqual(result["apkSha256"], EXPECTED)
         self.assertEqual(result["installedBeforeUninstall"], EXPECTED)
         self.assertEqual(result["installedAfterReinstall"], EXPECTED)
+
+    def test_neither_install_pair_replaces_a_package_that_appears_after_the_absence_check(self):
+        class ConcurrentInstallAdb(SyntheticAdb):
+            def __init__(self, install_number):
+                super().__init__()
+                self.install_number = install_number
+
+            def command(self, *args, **options):
+                if args[0] == "install":
+                    self.install_number -= 1
+                    if self.install_number == 0:
+                        self.installed.add(harness.TEST if "-t" in args else harness.APP)
+                return super().command(*args, **options)
+
+        for install_number in range(1, 5):
+            with self.subTest(install_number=install_number):
+                adb = ConcurrentInstallAdb(install_number)
+                package = harness.APP if install_number % 2 else harness.TEST
+                with self.assertRaisesRegex(RuntimeError, "INSTALL_FAILED_ALREADY_EXISTS"):
+                    self.run_fake(adb)
+                self.assertIn(package, adb.installed)
+                self.assertEqual(install_number, sum(call[0] == "install" for call in adb.calls))
+                expected_uninstalls = [] if install_number <= 2 else [("uninstall", harness.TEST), ("uninstall", harness.APP)]
+                self.assertEqual(expected_uninstalls, [call for call in adb.calls if call[0] == "uninstall"])
 
     def assert_read_only(self, adb):
         allowed = {("devices", "-l"), ("shell", "getprop", "ro.boot.qemu.avd_name"), ("shell", "getprop", "ro.kernel.qemu"),
