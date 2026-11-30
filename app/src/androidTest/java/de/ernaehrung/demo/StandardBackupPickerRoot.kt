@@ -6,62 +6,96 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.StaleObjectException
 import androidx.test.uiautomator.UiDevice
-import androidx.test.uiautomator.Until
+import androidx.test.uiautomator.UiObject2
 import java.util.regex.Pattern
+
+private data class PickerTarget(val node: UiObject2, val pane: UiObject2? = null)
 
 /** Use only the foreground system picker. Retry reads during drawer transitions, never an input. */
 internal fun useStandardBackupPicker(device: UiDevice, savedFilename: String? = null) {
     val pkg = requireNotNull(device.currentPackageName)
     check(pkg in setOf("com.android.documentsui", "com.google.android.documentsui")) {
-        "Expected DocumentsUI for backup export, foreground package=$pkg"
+        "Expected DocumentsUI for the backup, foreground package=$pkg"
     }
-    val rootList = By.clazz(Pattern.compile(".*(?:ListView|RecyclerView|ScrollView)$"))
-    val downloadRow = By.pkg(pkg).text("Downloads").hasAncestor(rootList)
-    val filename = By.pkg(pkg).res("android:id/title").clazz("android.widget.EditText")
+    // DocumentsUI RootsFragment uses roots_list, DirectoryFragment uses dir_list for both grid and list.
+    // The Google system package may retain the AOSP resource namespace.
+    fun listSelector(id: String) = By.pkg(pkg).res(Pattern.compile("com\\.(google\\.)?android\\.documentsui:id/$id"))
+    val roots = listSelector("roots_list")
+    val documents = listSelector("dir_list")
+    val editor = By.pkg(pkg).res("android:id/title").clazz("android.widget.EditText")
+    var details = ""
 
-    fun awaitBounds(stage: String, selector: BySelector, drawerClosed: Boolean = false): Rect {
+    fun visible(selector: BySelector) = device.findObjects(selector).filter { !it.visibleBounds.isEmpty }.distinct()
+    fun items(panes: List<UiObject2>, label: String): List<PickerItem<PickerTarget>> {
+        details = "panes=${panes.size}"
+        val pane = panes.singleOrNull()?.takeIf { it.isEnabled } ?: return emptyList()
+        val titles = pane.findObjects(By.pkg(pkg).res("android:id/title").text(label))
+        val rows = pickerItems(pane, titles, { it.parent }, { it.visibleBounds }, { it.isEnabled })
+        details += ", titleNodes=${titles.size}, itemRows=${rows.size}"
+        return rows.map { PickerItem(PickerTarget(it.node, pane), it.bounds) }
+    }
+
+    fun awaitTarget(stage: String, read: () -> List<PickerItem<PickerTarget>>): PickerItem<PickerTarget> {
         val deadline = SystemClock.uptimeMillis() + 15_000L
-        var previous: Rect? = null
+        var previous: PickerItem<PickerTarget>? = null
         var matches = 0
         var staleReads = 0
         do {
-            val current = try {
-                val bounds = if (device.currentPackageName == pkg &&
-                    (!drawerClosed || device.findObjects(downloadRow).none { !it.visibleBounds.isEmpty })) {
-                    device.findObjects(selector).filter { it.isEnabled }
-                        .map { it.visibleBounds }.filterNot { it.isEmpty }
-                } else emptyList()
-                matches = bounds.size
-                bounds.singleOrNull()
+            previous = try {
+                val hits = if (device.currentPackageName == pkg) read() else emptyList()
+                matches = hits.size
+                val current = hits.singleOrNull()
+                if (current != null && current == previous) return current
+                current
             } catch (_: StaleObjectException) {
                 staleReads++
                 null
             }
-            if (current != null && current == previous) return current
-            previous = current
             SystemClock.sleep(80)
         } while (SystemClock.uptimeMillis() < deadline)
         throw AssertionError("DocumentsUI $stage: foreground=${device.currentPackageName}, " +
-            "visible matches=$matches, last bounds=$previous, stale reads=$staleReads")
+            "visible matches=$matches, last bounds=${previous?.bounds}, stale reads=$staleReads, $details")
     }
 
-    fun tapOnce(label: String, selector: BySelector, drawerClosed: Boolean = false) {
-        val bounds = awaitBounds(label, selector, drawerClosed)
+    fun tapOnce(stage: String, bounds: Rect) {
         check(device.currentPackageName == pkg && device.click(bounds.centerX(), bounds.centerY())) {
-            "DocumentsUI did not accept the $label tap at $bounds"
+            "DocumentsUI did not accept the $stage tap at $bounds"
         }
     }
 
-    val file = savedFilename?.let { By.pkg(pkg).text(it) }
-    if (file == null || !device.wait(Until.hasObject(file), 5_000L)) {
-        tapOnce("Show roots", By.pkg(pkg).desc("Show roots"))
-        tapOnce("Downloads root", downloadRow)
+    fun controls(selector: BySelector) = visible(selector).filter { it.isEnabled }.map { PickerItem(PickerTarget(it), it.visibleBounds) }
+    fun files(label: String) = if (visible(roots).isEmpty()) items(visible(documents), label) else emptyList()
+
+    fun fileAlreadyListed(label: String): Boolean {
+        val deadline = SystemClock.uptimeMillis() + 5_000L
+        do {
+            try {
+                if (device.currentPackageName == pkg && files(label).isNotEmpty()) return true
+            } catch (_: StaleObjectException) {
+                // A transition is not a positive file observation.
+            }
+            SystemClock.sleep(80)
+        } while (SystemClock.uptimeMillis() < deadline)
+        return false
     }
-    if (file != null) {
-        // The caller requires the selected file in the real app before preview.
-        tapOnce("saved backup file", file, drawerClosed = true)
+
+    if (savedFilename == null || !fileAlreadyListed(savedFilename)) {
+        val initial = awaitTarget("Show roots or the open Downloads root") {
+            val panes = visible(roots)
+            if (panes.isEmpty()) controls(By.pkg(pkg).desc("Show roots")) else items(panes, "Downloads")
+        }
+        val download = if (initial.node.pane == null) {
+            tapOnce("Show roots", initial.bounds)
+            awaitTarget("Downloads root") { items(visible(roots), "Downloads") }
+        } else initial
+        tapOnce("Downloads root", download.bounds)
+    }
+    if (savedFilename != null) {
+        tapOnce("saved backup file", awaitTarget("saved backup file") { files(savedFilename) }.bounds)
     } else {
         // The host additionally requires this exact export under /sdcard/Download before uninstall.
-        awaitBounds("filename editor after closing the root drawer", filename, drawerClosed = true)
+        awaitTarget("filename editor after closing the root drawer") {
+            if (visible(roots).isEmpty()) controls(editor) else emptyList()
+        }
     }
 }

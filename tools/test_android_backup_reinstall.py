@@ -1,9 +1,14 @@
 import json
+import base64
+import hashlib
 import os
 from pathlib import Path
 import subprocess
+import struct
+import sys
 import tempfile
 import unittest
+import zlib
 from unittest.mock import patch
 
 import run_android_backup_reinstall as harness
@@ -12,7 +17,24 @@ import run_android_backup_reinstall as harness
 PROOF = "dfbd242d-ad6a-402b-93f8-c17f4a056ad3"
 SOURCE = "a" * 40
 ROWS = "b" * 64
+BOOT = '1a6a1c1e-9aee-4881-ac33-a7e53bbbbb99'
 EXPECTED = {harness.APP: "c" * 64, harness.TEST: "d" * 64}
+
+
+def chunk(tag, data):
+    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+
+
+def png(idat=None, width=1):
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, 1, 8, 0, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"\x00\x00") if idat is None else idat) + chunk(b"IEND", b""))
+
+
+def markers(kind, data, phase="export"):
+    size = harness.CHUNK_SIZE
+    count = (len(data) + size - 1) // size
+    return ["|".join(map(str, (PROOF, SOURCE, phase, kind, len(data), hashlib.sha256(data).hexdigest(),
+                              i, count, base64.b64encode(data[i * size:(i + 1) * size]).decode()))) for i in range(count)]
 
 
 class SyntheticAdb(harness.Adb):
@@ -26,8 +48,23 @@ class SyntheticAdb(harness.Adb):
         self.pid = 30
         self.stopped = False
 
-    def inventory(self):
+    def inventory(self, timeout=6):
         return self.command("devices", "-l")
+
+    def phase_transcript(self, args, path, timeout=210):
+        path.write_text(self.command(*args) + '\n')
+
+    def probe(self, command, limit, timeout):
+        self.calls.append(("probe", command))
+        if command.startswith("dumpsys"):
+            return b"mCurrentFocus=Window{u0 com.google.android.documentsui/.FilesActivity}\n"
+        if command.startswith("logcat"):
+            return b"TestRunner: synthetic fixture failed\n"
+        if command.startswith("screencap"):
+            return png()
+        if command.startswith("uiautomator"):
+            return b'<hierarchy><node text="after"/></hierarchy>\nUI hierchary dumped to: /proc/self/fd/1\n'
+        raise AssertionError(command)
 
     def command(self, *args, **options):
         self.calls.append(args)
@@ -38,6 +75,10 @@ class SyntheticAdb(harness.Adb):
             return value
         if args == ("devices", "-l"):
             return "List of devices attached\nemulator-5554\tdevice product:test transport_id:7"
+        if args == ("get-state",):
+            return "device"
+        if args == ("shell", "cat", harness.BOOT_PATH):
+            return BOOT
         if args[:2] == ("shell", "getprop"):
             return "35" if args[2].endswith("sdk") else "1"
         if args[:4] == ("shell", "pm", "list", "users"):
@@ -89,10 +130,154 @@ class SyntheticAdb(harness.Adb):
 
 
 class ReinstallHarnessTest(unittest.TestCase):
-    def run_fake(self, adb):
+    def run_fake(self, adb, directory=None):
         hashes = {path: EXPECTED[pkg] for pkg, path in harness.APKS.items()}
-        with tempfile.TemporaryDirectory() as directory, patch.object(harness, "sha256", side_effect=hashes.__getitem__):
-            return harness.proof_run(adb, SOURCE, PROOF, Path(directory), EXPECTED)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(harness, "sha256", side_effect=hashes.__getitem__):
+            return harness.proof_run(adb, SOURCE, PROOF, Path(directory or tmp), EXPECTED)
+
+    def test_each_failed_phase_keeps_its_own_before_teardown_surface_and_original_error(self):
+        success = SyntheticAdb()
+        with tempfile.TemporaryDirectory() as tmp:
+            self.run_fake(success, tmp)
+            self.assertEqual([], list(Path(tmp).glob('*failure*')))
+            self.assertFalse(any(c[0] in ('probe', 'get-state') for c in success.calls))
+        phases = [c for c in success.calls if c[:3] == ("shell", "am", "instrument")]
+        for phase, call in zip(harness.METHODS, phases, strict=True):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp)
+                adb = SyntheticAdb()
+                live = {"screenshot": png(), "hierarchy": b'<hierarchy><node text="Downloads"/></hierarchy>',
+                        "foreground": b"com.google.android.documentsui"}
+                stamps = [harness.SURFACE_PREFIX + row for kind, raw in live.items() for row in markers(kind, raw, phase)]
+                adb.overrides[call] = "\n".join([*stamps, "FAILURES!!!", "INSTRUMENTATION_CODE: -1"])
+                with self.assertRaisesRegex(RuntimeError, "failed original instrumentation result for " + phase):
+                    self.run_fake(adb, path)
+                report = json.loads((path / (phase + '-failure-evidence.json')).read_bytes())
+                self.assertEqual((phase, PROOF, SOURCE, "7"), tuple(report[k] for k in ('phase','proof','sourceCommit','originalTransport')))
+                self.assertEqual(set(live) | {'logcat'}, set(report['files']))
+                for kind, file in report['files'].items():
+                    raw = (path / file['file']).read_bytes()
+                    self.assertEqual((len(raw), hashlib.sha256(raw).hexdigest()), (file['bytes'], file['sha256']))
+                    if kind in live:
+                        self.assertEqual((live[kind], 'before-teardown'), (raw, file['timing']))
+                after = adb.calls[adb.calls.index(call) + 1:]
+                self.assertTrue(all(c[0] in ('devices','get-state','probe') or c == ('shell','cat',harness.BOOT_PATH) for c in after))
+                self.assertEqual(1, sum(c[0] == 'probe' for c in after))
+
+    def test_incomplete_foreign_duplicate_or_tampered_live_surface_is_never_used(self):
+        raw = b'<hierarchy><node text="' + b'A' * harness.CHUNK_SIZE + b'"/></hierarchy>'
+        good = markers('hierarchy', raw)
+        self.assertEqual(raw, harness.live_surface(good, 'hierarchy', PROOF, SOURCE, 'export'))
+        for rows in (good[:1], good[::-1], good + good[-1:], [good[0].replace(PROOF, 'other'), *good[1:]],
+                     [good[0], good[1].replace(SOURCE, 'c' * 40)], [r.replace('|export|', '|restore|') for r in good],
+                     [r.replace(hashlib.sha256(raw).hexdigest(), ROWS) for r in good],
+                     [r.replace(str(len(raw))+'|', '99999999|') for r in good]):
+            with self.subTest(first=rows[0][:30]), self.assertRaises((RuntimeError, ValueError)):
+                harness.live_surface(rows, 'hierarchy', PROOF, SOURCE, 'export')
+        for kind, invalid in [('screenshot', png()[:-5]), ('screenshot', png()[:39]+b'bad'+png()[42:]),
+                              ('screenshot', png(idat=b'wrong')), ('screenshot', png(width=20000)),
+                              ('screenshot', png(idat=zlib.compress(b'x' * 65536))),
+                              ('hierarchy', b'<hierarchy/>'), ('foreground', b'bad\npackage')]:
+            with self.assertRaises((RuntimeError, ValueError)):
+                harness.live_surface(markers(kind, invalid), kind, PROOF, SOURCE, 'export')
+
+    def test_fallback_is_distinct_and_lost_transport_stops_before_any_replacement_read(self):
+        for inventory in (None, 'emulator-5554 device transport_id:8', 'physical-phone device transport_id:7'):
+            with self.subTest(inventory=inventory), tempfile.TemporaryDirectory() as tmp:
+                adb = SyntheticAdb()
+                adb.bind()
+                adb.boot_id = BOOT
+                if inventory:
+                    adb.overrides[("devices", "-l")] = 'List of devices attached\n' + inventory
+                with self.assertRaisesRegex(RuntimeError, 'original refusal'):
+                    with harness.observing_phase(adb, 'restore', PROOF, SOURCE, Path(tmp)):
+                        raise RuntimeError('original refusal')
+                report = json.loads((Path(tmp) / 'restore-failure-evidence.json').read_bytes())
+                if inventory:
+                    self.assertEqual({}, report['files'])
+                    self.assertEqual([('devices','-l'), ('devices','-l')], adb.calls)
+                else:
+                    self.assertEqual(4, len(report['files']))
+                    self.assertTrue(all(item['timing'] == 'after-phase' for item in report['files'].values()))
+        with tempfile.TemporaryDirectory() as tmp:
+            adb = SyntheticAdb()
+            adb.bind()
+            adb.boot_id = BOOT
+            with patch.object(adb, 'original_present', side_effect=[True, False]):
+                harness.record_phase_failure(adb, 'export', PROOF, SOURCE, Path(tmp))
+            self.assertEqual(1, sum(r[0] == 'probe' for r in adb.calls))
+            with patch.object(harness, 'record_phase_failure', side_effect=OSError('disk unavailable')):
+                with self.assertRaisesRegex(ValueError, 'original refusal'):
+                    with harness.observing_phase(adb, 'verify', PROOF, SOURCE, Path(tmp)):
+                        raise ValueError('original refusal')
+
+    def test_reused_serial_and_transport_id_require_original_emulator_boot_before_probes(self):
+        for baseline, current in [(BOOT, '20aac802-bbd7-43c7-9cdb-4dd34d1ef15d'),
+                                  (BOOT, RuntimeError('boot unreadable')), (None, BOOT)]:
+            with self.subTest(baseline=baseline, current=current), tempfile.TemporaryDirectory() as tmp:
+                adb = SyntheticAdb()
+                adb.bind()
+                adb.boot_id = baseline
+                adb.overrides[('shell', 'cat', harness.BOOT_PATH)] = current
+                adb.calls.clear()
+                with self.assertRaisesRegex(RuntimeError, 'original phase'):
+                    with harness.observing_phase(adb, 'export', PROOF, SOURCE, Path(tmp)):
+                        raise RuntimeError('original phase')
+                report = json.loads((Path(tmp) / 'export-failure-evidence.json').read_bytes())
+                self.assertFalse(report['files'])
+                self.assertIn('transport', report['unavailable'])
+                self.assertEqual([('devices', '-l'), ('get-state',), ('shell', 'cat', harness.BOOT_PATH)]
+                                 if baseline else [], adb.calls)
+
+    def test_real_partial_transcript_keeps_complete_foreground_on_timeout_and_nonzero(self):
+        foreground = b'com.google.android.documentsui'
+        screenshot = png()[:-12] + chunk(b'tEXt', b'Note\0' + b'x' * harness.CHUNK_SIZE) + png()[-12:]
+        rows = markers('foreground', foreground) + markers('screenshot', screenshot)[:1]
+        emitted = ''.join(harness.SURFACE_PREFIX + row + '\n' for row in rows)
+        executable = subprocess.Popen
+        for ending, timeout, error in [('time.sleep(10)', 0.5, subprocess.TimeoutExpired),
+                                       ('sys.exit(17)', 4, RuntimeError)]:
+            with self.subTest(ending=ending), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp)
+                fixture = path / 'fixture.txt'
+                fixture.write_text(emitted)
+                program = ('import sys,time; sys.stdout.buffer.write(open(sys.argv[1],"rb").read()); '
+                           'sys.stdout.flush(); ' + ending)
+                def local(args, **kwargs):
+                    self.assertEqual(['adb', '-t', '7', 'shell', 'am', 'instrument'], args)
+                    return executable([sys.executable, '-c', program, str(fixture)], **kwargs)
+                adb = harness.Adb('emulator-5554')
+                adb.transport, adb.boot_id = '7', BOOT
+                with patch.object(subprocess, 'Popen', side_effect=local), patch.object(adb, 'original_present', return_value=False), \
+                     patch.object(adb, 'probe') as probe, self.assertRaises(error) as original:
+                    with harness.observing_phase(adb, 'export', PROOF, SOURCE, path):
+                        adb.phase_transcript(['shell', 'am', 'instrument'], path / 'export.txt', timeout)
+                self.assertNotIn(rows[0].split('|')[-1], str(original.exception))
+                if error is RuntimeError:
+                    self.assertIn('exited 17', str(original.exception))
+                self.assertEqual(emitted, (path / 'export.txt').read_text())
+                report = json.loads((path / 'export-failure-evidence.json').read_bytes())
+                self.assertEqual(['foreground'], list(report['files']))
+                self.assertEqual('before-teardown', report['files']['foreground']['timing'])
+                self.assertEqual(foreground, (path / report['files']['foreground']['file']).read_bytes())
+                self.assertIn('screenshot', report['unavailable'])
+                probe.assert_not_called()
+
+    def test_fallback_adb_reads_bind_the_old_transport_and_enforce_a_deadline_and_size(self):
+        adb = harness.Adb('emulator-5554')
+        adb.transport = '7'
+        adb.boot_id = BOOT
+        with patch.object(harness.subprocess, 'check_output', return_value=b'123') as sdk:
+            self.assertEqual(b'123', adb.probe('screencap -p', 3, 2))
+            self.assertEqual(['adb','-t','7','exec-out', f'test "$(cat {harness.BOOT_PATH})" = {BOOT} && {{ screencap -p; }} | head -c 4'], sdk.call_args.args[0])
+            with self.assertRaisesRegex(RuntimeError, 'oversized'):
+                adb.probe('screencap -p', 2, 2)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(harness.time, 'monotonic', side_effect=[10,24]):
+            fake = SyntheticAdb()
+            fake.bind()
+            fake.boot_id = BOOT
+            harness.record_phase_failure(fake, 'verify', PROOF, SOURCE, Path(tmp))
+            self.assertEqual([('devices','-l')], fake.calls)
 
     def test_actual_manifest_fields_are_checked_before_even_reading_the_device(self):
         ns = "http://schemas.android.com/apk/res/android:"
@@ -293,7 +478,10 @@ class ReinstallHarnessTest(unittest.TestCase):
                     active = "8"
             return subprocess.CompletedProcess(args, 0, out, "")
 
-        with patch.object(harness.subprocess, "check_output", return_value=preflight) as inventory, \
+        def instrument(adb, args, path, timeout=210):
+            path.write_text(adb.command(*args))
+
+        with patch.object(harness.Adb, "phase_transcript", instrument), patch.object(harness.subprocess, "check_output", return_value=preflight) as inventory, \
              patch.object(harness.subprocess, "run", side_effect=sdk), self.assertRaisesRegex(RuntimeError, "transport 7"):
             self.run_fake(harness.Adb(original.serial))
         inventory.assert_called_once_with(["adb", "devices", "-l"], text=True, timeout=6)

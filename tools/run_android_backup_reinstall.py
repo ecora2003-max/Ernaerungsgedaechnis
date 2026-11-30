@@ -1,12 +1,19 @@
 """Opt-in API 35 proof on one disposable offline emulator with neither test package installed."""
 import argparse
+import base64
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import select
+import struct
 import subprocess
+import time
 import uuid
+import xml.etree.ElementTree as ET
+import zlib
 
 APP = "de.ernaehrung.demo"
 TEST = APP + ".test"
@@ -19,6 +26,13 @@ APKS = {
 }
 REINSTALL_AVD = "eg_backup_reinstall"
 DIGEST = re.compile(r"[0-9a-f]{64}")
+SURFACE_PREFIX = "INSTRUMENTATION_STATUS: EG_REINSTALL_SURFACE="
+CHUNK_SIZE = 24 * 1024
+SURFACE_LIMITS = {"screenshot": 2 * 1024 * 1024, "hierarchy": 512 * 1024, "foreground": 255}
+EXTENSIONS = {"screenshot": "png", "hierarchy": "xml", "foreground": "txt", "logcat": "txt"}
+BOOT_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+BOOT_PATH = "/proc/sys/kernel/random/boot_id"
+TRANSCRIPT_LIMIT = 5 * 1024 * 1024
 
 
 def require(condition, message):
@@ -76,9 +90,10 @@ class Adb:
     def __init__(self, serial):
         self.serial = serial
         self.transport = None
+        self.boot_id = None
 
-    def inventory(self):
-        return subprocess.check_output(["adb", "devices", "-l"], text=True, timeout=6)
+    def inventory(self, timeout=6):
+        return subprocess.check_output(["adb", "devices", "-l"], text=True, timeout=timeout)
 
     def bind(self):
         require(self.transport is None and re.fullmatch(r"emulator-[0-9]+", self.serial),
@@ -90,6 +105,44 @@ class Adb:
         require(columns[:2] == [self.serial, "device"] and len(ids) == 1 and re.fullmatch(r"[1-9][0-9]*", ids[0]),
                 "Missing or ambiguous selected emulator transport")
         self.transport = ids[0]
+
+    def original_present(self, timeout):
+        entries = [line.split() for line in self.inventory(timeout=timeout).splitlines() if line.strip()]
+        return (self.transport is not None and len(entries) == 2 and entries[0] == ["List", "of", "devices", "attached"]
+                and entries[1][:2] == [self.serial, "device"] and
+                [v for v in entries[1][2:] if v.startswith("transport_id:")] == ["transport_id:" + self.transport])
+
+    def probe(self, command, limit, timeout):
+        # The constant device command bounds the data before transmission, including PNG and XML.
+        require(self.transport is not None and BOOT_ID.fullmatch(self.boot_id or ""), "Unbound device boot")
+        guarded = f'test "$(cat {BOOT_PATH})" = {self.boot_id} && {{ {command}; }} | head -c {limit + 1}'
+        raw = subprocess.check_output(["adb", "-t", self.transport, "exec-out", guarded],
+                                      stderr=subprocess.DEVNULL, timeout=timeout)
+        require(0 < len(raw) <= limit, "Empty or oversized diagnostic")
+        return raw
+
+    def phase_transcript(self, args, path, timeout=210):
+        require(self.transport is not None, "Unbound instrumentation device")
+        cmd = ["adb", "-t", self.transport, *args]
+        end = time.monotonic() + timeout
+        # Persist partial output before any timeout or transport failure. Never embed status chunks in exceptions.
+        with path.open("wb") as log, subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
+            try:
+                while True:
+                    left = max(0, end - time.monotonic())
+                    if not left or not select.select([process.stdout], [], [], left)[0]:
+                        raise subprocess.TimeoutExpired(cmd, timeout)
+                    chunk = os.read(process.stdout.fileno(), 64 * 1024)
+                    if not chunk:
+                        break
+                    room = TRANSCRIPT_LIMIT - log.tell()
+                    log.write(chunk[:room])
+                    require(len(chunk) <= room, "Instrumentation transcript exceeds the evidence bound")
+                code = process.wait(timeout=max(0, end - time.monotonic()))
+                require(code == 0, f"adb instrumentation exited {code}; see bounded phase transcript")
+            finally:
+                if process.poll() is None:
+                    process.kill()
 
     def command(self, *args, timeout=30, allow_missing=False):
         require(self.transport is not None, "Select the original emulator transport before device access")
@@ -130,11 +183,11 @@ def install_pair(adb, expected):
 
 def run_phase(adb, phase, proof, source, directory):
     method = METHODS[phase]
-    output = adb.command("shell", "am", "instrument", "-w", "-r", "-e", "eg_backup_reinstall", "true",
-                         "-e", "class", CLASS + "#" + method, "-e", "backup_proof", proof, "-e", "backup_source", source,
-                         RUNNER, timeout=210)
-    (directory / (phase + ".txt")).write_text(output + "\n")
-    lines = output.splitlines()
+    transcript = directory / (phase + ".txt")
+    adb.phase_transcript(("shell", "am", "instrument", "-w", "-r", "-e", "eg_backup_reinstall", "true",
+                          "-e", "class", CLASS + "#" + method, "-e", "backup_proof", proof, "-e", "backup_source", source,
+                          RUNNER), transcript)
+    lines = transcript.read_text(errors="replace").splitlines()
     prefix = "INSTRUMENTATION_STATUS: EG_BACKUP_REINSTALL="
     records = [json.loads(line[len(prefix):]) for line in lines if line.startswith(prefix)]
     require(len(records) == 1 and "INSTRUMENTATION_CODE: -1" in lines and "OK (1 test)" in lines
@@ -147,6 +200,145 @@ def run_phase(adb, phase, proof, source, directory):
     return record
 
 
+def surface_bytes(kind, raw):
+    require(0 < len(raw) <= SURFACE_LIMITS[kind], "Invalid diagnostic size")
+    if kind == "screenshot":
+        require(raw.startswith(b"\x89PNG\r\n\x1a\n") and raw[8:16] == b"\0\0\0\rIHDR", "Invalid PNG header")
+        offset, data = 8, []
+        while offset + 12 <= len(raw):
+            length = int.from_bytes(raw[offset:offset + 4], "big")
+            end = offset + length + 12
+            require(end <= len(raw) and zlib.crc32(raw[offset + 4:end - 4]) == int.from_bytes(raw[end - 4:end], "big"), "Invalid PNG chunk")
+            tag = raw[offset + 4:offset + 8]
+            if tag == b"IHDR":
+                require(offset == 8 and length == 13, "Invalid PNG header chunk")
+                width, height, depth, color, compression, filtering, interlace = struct.unpack_from(">IIBBBBB", raw, offset + 8)
+                channels = {0: 1, 2: 3, 4: 2, 6: 4}.get(color)
+                require(0 < width <= 4096 and 0 < height <= 4096 and width * height <= 4_194_304
+                        and depth == 8 and channels and (compression, filtering, interlace) == (0, 0, 0), "Unsupported screen PNG")
+                stride = 1 + width * channels
+            if tag == b"IDAT" and length:
+                data.append(raw[offset + 8:end - 4])
+            if tag == b"IEND":
+                require(length == 0 and end == len(raw) and data, "Incomplete PNG")
+                break
+            offset = end
+        else:
+            raise ValueError("Missing PNG ending")
+        stream = zlib.decompressobj()
+        try:
+            scanlines = stream.decompress(b"".join(data), stride * height + 1)
+        except zlib.error as err:
+            raise ValueError("Invalid PNG pixel stream") from err
+        require(stream.eof and not stream.unused_data and len(scanlines) == stride * height
+                and all(scanlines[i] <= 4 for i in range(0, len(scanlines), stride)), "Invalid PNG scanlines")
+    elif kind == "hierarchy":
+        tree = ET.fromstring(raw)
+        require(tree.tag == "hierarchy" and tree.find(".//node") is not None, "Invalid UI hierarchy")
+    else:
+        require(re.fullmatch(rb"[A-Za-z0-9_.]+", raw), "Invalid foreground package")
+    return raw
+
+
+def live_surface(lines, kind, proof, source, phase):
+    pieces = []
+    identity = None
+    for line in lines:
+        fields = line.split("|", 8)
+        if len(fields) != 9 or fields[3] != kind:
+            continue
+        require(fields[:3] == [proof, source, phase], "Surface does not belong to this phase")
+        size, checksum, idx, count, data = fields[4:]
+        require(all(re.fullmatch(r"[0-9]{1,8}", value) for value in (size, idx, count)) and DIGEST.fullmatch(checksum),
+                "Invalid surface envelope")
+        size, idx, count = int(size), int(idx), int(count)
+        require(0 < size <= SURFACE_LIMITS[kind] and count == (size + CHUNK_SIZE - 1) // CHUNK_SIZE
+                and idx == len(pieces) and idx < count and len(data) <= CHUNK_SIZE * 4 // 3,
+                "Unexpected surface chunk")
+        require(identity is None or identity == (size, checksum, count), "Mixed surface chunks")
+        identity = size, checksum, count
+        part = base64.b64decode(data, validate=True)
+        require(len(part) == min(CHUNK_SIZE, size - idx * CHUNK_SIZE), "Invalid chunk length")
+        pieces.append(part)
+    if not pieces:
+        return None
+    raw = b"".join(pieces)
+    require(len(pieces) == identity[2] and hashlib.sha256(raw).hexdigest() == identity[1], "Incomplete or corrupt surface")
+    return surface_bytes(kind, raw)
+
+
+def record_phase_failure(adb, phase, proof, source, directory):
+    deadline = time.monotonic() + 12
+    def remaining(cap):
+        value = min(cap, deadline - time.monotonic())
+        require(value > 0, "Diagnostic deadline reached")
+        return value
+
+    files, missing = {}, {}
+    def save(kind, raw, timing):
+        path = directory / f"{phase}-{timing}-{kind}.{EXTENSIONS[kind]}"
+        path.write_bytes(raw)
+        files[kind] = {"file": path.name, "timing": timing, "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+
+    original = directory / (phase + ".txt")
+    lines = []
+    if original.is_file() and original.stat().st_size <= TRANSCRIPT_LIMIT:
+        lines = [s[len(SURFACE_PREFIX):] for s in original.read_text(errors="replace").splitlines() if s.startswith(SURFACE_PREFIX)]
+    for kind in SURFACE_LIMITS:
+        try:
+            raw = live_surface(lines, kind, proof, source, phase)
+            if raw is not None:
+                save(kind, raw, "before-teardown")
+        except (ValueError, RuntimeError, ET.ParseError, struct.error) as err:
+            missing[kind] = type(err).__name__ + ": invalid instrumentation surface"
+
+    probes = {
+        "foreground": ("dumpsys window displays | grep -m1 mCurrentFocus", 2048),
+        "logcat": ("logcat -d -t 100 -v threadtime ActivityTaskManager:I WindowManager:I DocumentsUI:I AndroidRuntime:E TestRunner:E '*:S'", 48 * 1024),
+        "screenshot": ("screencap -p", SURFACE_LIMITS["screenshot"]),
+        "hierarchy": ("uiautomator dump /proc/self/fd/1", SURFACE_LIMITS["hierarchy"]),
+    }
+    try:
+        require(BOOT_ID.fullmatch(adb.boot_id or ""), "No original emulator boot identity")
+        for kind, (command, limit) in probes.items():
+            if kind in files:
+                continue
+            require(adb.original_present(remaining(2)), "Original transport unavailable")
+            require(adb.command("get-state", timeout=remaining(2)) == "device", "Original transport unavailable")
+            require(BOOT_ID.fullmatch(adb.boot_id or "") and adb.command("shell", "cat", BOOT_PATH, timeout=remaining(2)) == adb.boot_id,
+                    "Original emulator boot unavailable")
+            try:
+                raw = adb.probe(command, limit, remaining(4))
+                if kind == "hierarchy":
+                    xml, end, suffix = raw.partition(b"</hierarchy>")
+                    require(end and (not suffix.strip() or suffix.strip().startswith((b"UI hierchary dumped to:", b"UI hierarchy dumped to:"))), "Missing UI document")
+                    raw = surface_bytes(kind, xml + end)
+                elif kind == "screenshot":
+                    raw = surface_bytes(kind, raw)
+                elif kind == "foreground":
+                    require(b"mCurrentFocus=" in raw, "Missing focused window")
+                save(kind, raw, "after-phase")
+            except (OSError, ValueError, RuntimeError, ET.ParseError, struct.error, subprocess.SubprocessError) as err:
+                missing[kind] = type(err).__name__ + ": post-phase diagnostic unavailable"
+    except (OSError, RuntimeError, subprocess.SubprocessError) as err:
+        missing["transport"] = type(err).__name__ + ": original device unavailable"
+    report = {"phase": phase, "proof": proof, "sourceCommit": source, "originalTransport": adb.transport, "originalBootId": adb.boot_id,
+              "files": files, "unavailable": missing}
+    (directory / (phase + "-failure-evidence.json")).write_text(json.dumps(report, indent=2) + "\n")
+
+
+@contextmanager
+def observing_phase(adb, phase, proof, source, directory):
+    try:
+        yield
+    except Exception:
+        try:
+            record_phase_failure(adb, phase, proof, source, directory)
+        except Exception:
+            pass  # A diagnostic failure must preserve the original exception and its traceback.
+        raise
+
+
 def proof_run(adb, source, proof, directory, expected):
     adb.bind()
     require(adb.command("shell", "getprop", "ro.kernel.qemu") == "1"
@@ -157,6 +349,12 @@ def proof_run(adb, source, proof, directory, expected):
     require(not (packages(adb) & APKS.keys()), "Use a fresh emulator, never remove a pre-existing installation")
     document = f"/sdcard/Download/EG-reinstall-{proof}.egbackup"
     adb.command("shell", "test", "!", "-e", document)
+    # Only diagnostic fallback needs this additional identity. A missing boot ID cannot block the reinstall proof.
+    try:
+        baseline_boot = adb.command("shell", "cat", BOOT_PATH, timeout=3)
+        adb.boot_id = baseline_boot if BOOT_ID.fullmatch(baseline_boot) else None
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        adb.boot_id = None
     # The runner has booted its disposable AVD. Test-owned mutations start only
     # after checking the actual APKs, serial, AVD, user, packages and destination.
     adb.command("shell", "settings", "put", "system", "screen_off_timeout", "1800000")
@@ -168,10 +366,11 @@ def proof_run(adb, source, proof, directory, expected):
     adb.command("shell", "svc", "data", "disable")
     require(adb.command("shell", "settings", "get", "global", "airplane_mode_on") == "1", "Offline provisioning required")
     source_apks = install_pair(adb, expected)
-    seed = run_phase(adb, "export", proof, source, directory)
-    encrypted = device_hash(adb, document)
-    signature = adb.command("shell", "run-as", APP, "cat", f"no_backup/eg-backup-{proof}")
-    require(signature == f"{proof}/{source}/{seed['digest']}", "Source installation did not authorize removal")
+    with observing_phase(adb, "export", proof, source, directory):
+        seed = run_phase(adb, "export", proof, source, directory)
+        encrypted = device_hash(adb, document)
+        signature = adb.command("shell", "run-as", APP, "cat", f"no_backup/eg-backup-{proof}")
+        require(signature == f"{proof}/{source}/{seed['digest']}", "Source installation did not authorize removal")
     require(all(installed_hash(adb, pkg) == expected[pkg] for pkg in APKS), "Installed package changed before removal")
     # Only the exact two fresh installs made by this invocation can reach this point.
     for package in (TEST, APP):
@@ -179,8 +378,9 @@ def proof_run(adb, source, proof, directory, expected):
     require(not (packages(adb) & APKS.keys()), "Packages or retained package data survived uninstall")
     require(device_hash(adb, document) == encrypted, "The external encrypted document did not survive uninstall")
     fresh_apks = install_pair(adb, expected)
-    restored = run_phase(adb, "restore", proof, source, directory)
-    require(restored["digest"] == seed["digest"], "Restored IDs, quantities or original rows differ")
+    with observing_phase(adb, "restore", proof, source, directory):
+        restored = run_phase(adb, "restore", proof, source, directory)
+        require(restored["digest"] == seed["digest"], "Restored IDs, quantities or original rows differ")
     activity = APP + "/" + APP + ".MainActivity"
 
     def launch_pid():
@@ -195,9 +395,10 @@ def proof_run(adb, source, proof, directory, expected):
     require(not adb.command("shell", "pidof", APP, allow_missing=True), "App remained alive after force-stop")
     after = launch_pid()
     require(after != before, "Default activity did not use a new process")
-    checked = run_phase(adb, "verify", proof, source, directory)
-    require(checked["digest"] == seed["digest"] and restored["pid"] != checked["pid"], "Post-restart retry changed the original state")
-    require(device_hash(adb, document) == encrypted, "The external original changed")
+    with observing_phase(adb, "verify", proof, source, directory):
+        checked = run_phase(adb, "verify", proof, source, directory)
+        require(checked["digest"] == seed["digest"] and restored["pid"] != checked["pid"], "Post-restart retry changed the original state")
+        require(device_hash(adb, document) == encrypted, "The external original changed")
     return {"format": "android-standard-backup-reinstall-v1", "status": "PASS", "sourceCommit": source, "proofId": proof,
             "actualSdk": 35, "serial": adb.serial, "adbTransportId": adb.transport, "apkSha256": expected, "encryptedFileSha256": encrypted,
             "installedBeforeUninstall": source_apks, "installedAfterReinstall": fresh_apks,
@@ -293,7 +494,10 @@ def main():
     try:
         result = checked_run(adb, source, proof, directory, aapt2, standard)
     except Exception as failure:
-        (directory / "failure.txt").write_text(str(failure) + "\n")
+        try:
+            (directory / "failure.txt").write_text(str(failure) + "\n")
+        except OSError:
+            pass
         raise
     (directory / "result.json").write_text(json.dumps(result, indent=2) + "\n")
     print(f"Validated default-app reinstall on API 35: {directory / 'result.json'}")

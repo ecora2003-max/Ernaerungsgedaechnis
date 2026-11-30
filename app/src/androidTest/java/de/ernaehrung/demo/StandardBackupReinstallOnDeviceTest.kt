@@ -1,10 +1,13 @@
 package de.ernaehrung.demo
 
 import android.content.pm.ApplicationInfo
+import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Process
+import android.os.SystemClock
+import android.util.Base64
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -13,21 +16,43 @@ import androidx.test.uiautomator.UiDevice
 import de.ernaehrung.demo.data.backup.BackupArchiveCodec
 import de.ernaehrung.demo.data.backup.BackupCell
 import de.ernaehrung.demo.data.local.*
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.security.MessageDigest
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.RuleChain
+import org.junit.rules.TestWatcher
+import org.junit.runner.Description
 import org.junit.runner.RunWith
 
 /** Three explicit host phases across fresh APK installs. All UI uses the real MainActivity and its default Room store. */
 @RunWith(AndroidJUnit4::class)
 class StandardBackupReinstallOnDeviceTest {
-    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+    private val compose = createAndroidComposeRule<MainActivity>()
+    private var disposableVerified = false
+    // The inner watcher observes the failure before the outer ActivityScenario closes the picker.
+    @get:Rule val rules: RuleChain = RuleChain.outerRule(compose).around(object : TestWatcher() {
+        override fun failed(failure: Throwable, description: Description) {
+            if (!disposableVerified) return
+            val phase = when (description.methodName) {
+                "exportStandardBackup" -> "export"
+                "restoreIntoNewInstallation" -> "restore"
+                "verifyPersistedRestoreAndRetry" -> "verify"
+                else -> return
+            }
+            runCatching { publishFailureSurface(phase) }
+        }
+    })
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val args = InstrumentationRegistry.getArguments()
     private val context = instrumentation.targetContext
@@ -53,6 +78,58 @@ class StandardBackupReinstallOnDeviceTest {
         try { assertNull(context.getSystemService(ConnectivityManager::class.java).activeNetwork) }
         finally { automation.dropShellPermissionIdentity() }
         prepareUnlockedTestDevice()
+        disposableVerified = true
+    }
+
+    private fun publishFailureSurface(phase: String) {
+        val active = AtomicBoolean(true)
+        val deadline = SystemClock.elapsedRealtime() + 8_000
+        fun live() = active.get() && SystemClock.elapsedRealtime() < deadline && !Thread.currentThread().isInterrupted
+        val executor = Executors.newSingleThreadExecutor { task -> Thread(task, "reinstall-failure-surface").apply { isDaemon = true } }
+        val task = executor.submit {
+            if (!live()) return@submit
+            val avd = device.executeShellCommand("getprop ro.boot.qemu.avd_name").trim().ifEmpty {
+                if (!live()) return@submit
+                device.executeShellCommand("getprop ro.kernel.qemu.avd_name").trim()
+            }
+            if (!live() || avd != "eg_backup_reinstall" || device.executeShellCommand("getprop ro.kernel.qemu").trim() != "1") return@submit
+            fun publish(kind: String, bytes: ByteArray) {
+                if (!live()) return
+                val chunkSize = 24 * 1024
+                val count = (bytes.size + chunkSize - 1) / chunkSize
+                val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+                for (index in 0 until count) {
+                    if (!live()) return
+                    val offset = index * chunkSize
+                    val data = Base64.encodeToString(bytes, offset, minOf(chunkSize, bytes.size - offset), Base64.NO_WRAP)
+                    val record = listOf(proof, source, phase, kind, bytes.size, hash, index, count, data).joinToString("|")
+                    if (live()) instrumentation.sendStatus(2, Bundle().apply { putString("EG_REINSTALL_SURFACE", record) })
+                }
+            }
+            fun output(limit: Int) = object : ByteArrayOutputStream() {
+                override fun write(b: ByteArray, off: Int, len: Int) {
+                    check(len <= limit - size()); super.write(b, off, len)
+                }
+                override fun write(b: Int) { check(size() < limit); super.write(b) }
+            }
+            if (live()) runCatching { device.currentPackageName?.takeIf { it.length in 1..255 }?.let { publish("foreground", it.toByteArray()) } }
+            if (!live()) return@submit
+            runCatching {
+                val bitmap = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+                try {
+                    val png = output(2 * 1024 * 1024)
+                    if (live() && bitmap.compress(Bitmap.CompressFormat.PNG, 100, png)) publish("screenshot", png.toByteArray())
+                } finally { bitmap.recycle() }
+            }
+            if (live()) runCatching {
+                val xml = output(512 * 1024)
+                device.dumpWindowHierarchy(xml)
+                publish("hierarchy", xml.toByteArray())
+            }
+        }
+        try { task.get(8, TimeUnit.SECONDS) }
+        catch (interrupted: InterruptedException) { Thread.currentThread().interrupt() }
+        finally { active.set(false); task.cancel(true); executor.shutdownNow() }
     }
 
     private fun waitTag(tag: String) = compose.waitUntil(60_000) {

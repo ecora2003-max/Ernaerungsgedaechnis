@@ -50,3 +50,5 @@ git log -5 --oneline -- app/src/main/java/de/ernaehrung/demo/data/offers
 ```
 
 Bei geändertem Verhalten die bestehende Themenzeile mit Grund, verworfenem Ansatz und Originalbeleg aktualisieren. Eine neue Zeile braucht nur ein neues Thema. Datierte Befunde gelten für den bezeichneten Code, Markt, Test oder Gerätetyp.
+
+- **§24 Reinstall-Picker und Fehleroberfläche:** [separater Originalfehler 46348786266](https://github.com/ecora2003-max/Ernaerungsgedaechnis/actions/runs/46348786266) zeigte fünf sichtbare Downloads-Treffer, keine Einzelidentitäten oder Tap. Roots-/Dateiliste nach AOSP getrennt, eindeutige echte Zeilen-/Pane-Identitäten und zwei frische stabil gleiche Trefferflächen vor einem Tap. Bewusste Mehrdeutigkeit bleibt Abbruch, drei tatsächliche Robolectric-Gegenproben im regulären Hosttest (sharedTest-Helfer). K2 der Picker-/vor-Teardown-Diagnose auf realen APIs kompiliert; Hostdiagnose 18/18 mit Android-SDK, inklusive echter Teilpipe-Timeout/Exit und Boot-ID-Ersatztransport-Abweisung. Vorher-/Nachher-Diagnose nie als erfolgreiche Neuinstallation ausgeben. Neuer echter Export/Uninstall/Restore/Restart erforderlich.
