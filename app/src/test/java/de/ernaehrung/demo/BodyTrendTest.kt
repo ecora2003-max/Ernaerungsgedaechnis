@@ -1,6 +1,7 @@
 package de.ernaehrung.demo
 
 import de.ernaehrung.demo.data.fitness.*
+import java.time.Instant
 import java.time.LocalDate
 import org.junit.Assert.*
 import org.junit.Test
@@ -58,5 +59,41 @@ class BodyTrendTest {
         val input = (0..8).map { reading(it, (it + 60).toString()) }
         val points = summarize(input).groups.single().points
         assertEquals(listOf("63", "64", "65"), points.map { it.median.toPlainString() })
+    }
+
+    @Test fun selectedCalendarWindowsUseOneDailyMedianAcrossRepeatedLocalHoursAndUtcDateChanges() {
+        val now = Instant.parse("2026-11-01T00:00:00Z")
+        val acrossUtcDate = reading(2, "62") {
+            it.copy(localTime = "00:30", zoneId = "Pacific/Kiritimati")
+        }
+        val summer = reading(3, "62") {
+            it.copy(localTime = "02:30", zoneId = "Europe/Berlin", explicitOffset = "+02:00")
+        }
+        val winter = reading(3, "66") {
+            it.copy(localTime = "02:30", zoneId = "Europe/Berlin", explicitOffset = "+01:00")
+        }
+        assertEquals("2026-10-23T10:30:00Z", BodyMeasurementRules.normalize(acrossUtcDate.input, now).utc)
+        assertEquals("2026-10-25T00:30:00Z", BodyMeasurementRules.normalize(summer.input, now).utc)
+        assertEquals("2026-10-25T01:30:00Z", BodyMeasurementRules.normalize(winter.input, now).utc)
+
+        val rows = listOf(reading(-2, "5000"), reading(-1, "5000") { it.copy(excludedFromTrend = true) },
+            reading(-1, "5000") { it.copy(device = "Waage B") }, acrossUtcDate, summer, winter) +
+            listOf(0, 1, 4, 5, 6, 7, 8, 9).map { reading(it, (60 + it).toString()) }
+        val end = LocalDate.parse("2026-10-30")
+        fun expectedPoint(date: String, median: Int, low: Int, high: Int) = BodyTrendPoint(
+            LocalDate.parse(date), median.toBigDecimal(), low.toBigDecimal(), high.toBigDecimal(), observations = 8
+        )
+        // The autumn overlap contributes one daily median of 64, from two observations.
+        val expected = listOf(
+            expectedPoint("2026-10-28", median = 64, low = 60, high = 66),
+            expectedPoint("2026-10-29", median = 64, low = 61, high = 67),
+            expectedPoint("2026-10-30", median = 65, low = 62, high = 68)
+        )
+        for (period in BodyHistoryPeriod.entries.filterNot { it == BodyHistoryPeriod.ALL }) {
+            val series = BodyRawHistory.select(rows, period, end).series.single()
+            val group = BodyTrend.summarize(series).groups.single { it.source.device == "Waage A" }
+            assertEquals(period.name, if (period == BodyHistoryPeriod.DAYS_7) expected.takeLast(1) else expected,
+                group.points)
+        }
     }
 }
