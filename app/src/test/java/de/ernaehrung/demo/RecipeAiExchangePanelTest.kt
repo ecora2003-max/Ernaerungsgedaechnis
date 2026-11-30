@@ -21,12 +21,14 @@ import de.ernaehrung.demo.data.local.AppCalendar
 import de.ernaehrung.demo.data.local.BatchInput
 import de.ernaehrung.demo.data.local.FoodDatabase
 import de.ernaehrung.demo.data.local.FoodStore
+import de.ernaehrung.demo.data.local.PrivateRecipeDraftEncryptedImportCheckpoint
 import de.ernaehrung.demo.data.local.ProductInput
 import de.ernaehrung.demo.data.local.Quality
 import de.ernaehrung.demo.data.local.ReleaseStatus
 import de.ernaehrung.demo.data.local.WasteInput
 import de.ernaehrung.demo.ui.DemoTheme
 import de.ernaehrung.demo.ui.screens.RecipeDraftImportPanel
+import de.ernaehrung.nano.NanoRuntime
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -42,9 +44,11 @@ import org.robolectric.shadow.api.Shadow
 import org.robolectric.util.ReflectionHelpers.ClassParameter
 import kotlinx.coroutines.runBlocking
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import javax.crypto.KeyGenerator
 
 /** Hold one synthetic reply at the real bounded decoder while the test changes the form. */
 @Implements(RecipeDraftBoundedJson::class, isInAndroidSdk = false)
@@ -83,15 +87,41 @@ internal class PausedRecipeDecoder {
     }
 }
 
+/** Replace the SDK boundary only. The normal generation, decoding and destination callbacks still run. */
+@Implements(NanoRuntime::class, isInAndroidSdk = false)
+internal class DelayedPanelNanoRuntime {
+    companion object {
+        var response = CompletableFuture<NanoRuntime.Reply>()
+        val calls = AtomicInteger()
+        fun complete(text: String) {
+            val constructor = NanoRuntime.Reply::class.java.getDeclaredConstructor(String::class.java, Int::class.javaObjectType)
+            constructor.isAccessible = true
+            check(response.complete(constructor.newInstance(text, 0)))
+        }
+    }
+    @Implementation fun __constructor__(previewFast: Boolean) { check(!previewFast) }
+    @Implementation fun checkStatus() = CompletableFuture.completedFuture(NanoRuntime.AVAILABLE)
+    @Implementation fun modelName() = CompletableFuture.completedFuture("nano-3")
+    @Implementation fun tokenLimit() = CompletableFuture.completedFuture(4096)
+    @Implementation fun countTokens(prompt: String, outputTokens: Int) = CompletableFuture.completedFuture(20)
+    @Implementation fun generate(prompt: String, outputTokens: Int): CompletableFuture<NanoRuntime.Reply> {
+        calls.incrementAndGet()
+        return response
+    }
+    @Implementation fun close() = Unit
+}
+
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h800dp-mdpi", shadows = [PausedRecipeDecoder::class])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class RecipeAiExchangePanelTest {
     @get:Rule val rule = createAndroidComposeRule<MainActivity>()
-    private fun mount(owner: LifecycleOwner = rule.activity, onDiscard: () -> Unit = {}) {
+    private fun mount(owner: LifecycleOwner = rule.activity, checkpoint: PrivateRecipeDraftEncryptedImportCheckpoint? = null,
+        onDiscard: () -> Unit = {}) {
         rule.runOnUiThread { rule.activity.setContent { CompositionLocalProvider(LocalLifecycleOwner provides owner) { DemoTheme {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                RecipeDraftImportPanel(emptyList(), onInvalidate = {}, onDiscardPending = onDiscard, onReview = { _, _, _, _ -> fail("AI response alone cannot request a save") })
+                RecipeDraftImportPanel(emptyList(), checkpointStore = checkpoint, onInvalidate = {}, onDiscardPending = onDiscard,
+                    onReview = { _, _, _, _ -> fail("AI response alone cannot request a save") })
             }
         } } } }
         rule.onNodeWithText("Rezeptvorschläge und JSON-Import").performClick()
@@ -234,6 +264,53 @@ class RecipeAiExchangePanelTest {
         waitFor(hasTestTag("recipe_draft_manual_review"))
         rule.onNodeWithTag("recipe_draft_json").assertTextContains(raw)
         rule.onNodeWithTag("recipe_draft_manual_review_checkbox").assertIsOff()
+    }
+
+    @Test
+    @Config(shadows = [DelayedPanelNanoRuntime::class, PausedRecipeDecoder::class])
+    fun lateNanoReplyPreservesManualDraftAndEncryptedCheckpointUntilAnotherGenerationTap() {
+        val key = KeyGenerator.getInstance("AES").generateKey()
+        val checkpoint = PrivateRecipeDraftEncryptedImportCheckpoint(rule.activity, System::currentTimeMillis,
+            { key }, "synthetic-nano-draft-${UUID.randomUUID()}")
+        DelayedPanelNanoRuntime.response = CompletableFuture()
+        DelayedPanelNanoRuntime.calls.set(0)
+        try {
+            mount(checkpoint = checkpoint)
+            waitFor(hasTestTag("direct_ai_check") and isEnabled())
+            tap("direct_ai_check")
+            waitFor(hasText("Status: Gewähltes Modell bereit"))
+            prepare()
+            val raw = prompt().substringAfter("ANTWORTVORLAGE:\n")
+            tap("direct_ai_generate")
+            rule.waitUntil(5_000) { DelayedPanelNanoRuntime.calls.get() == 1 }
+            val manual = """{"note":"Mein späterer manueller Entwurf"}"""
+            type("recipe_draft_json", manual)
+            tap("recipe_draft_encrypted_save")
+            assertEquals(manual, checkpoint.load())
+
+            PausedRecipeDecoder.observe(raw)
+            try {
+                DelayedPanelNanoRuntime.complete(raw)
+                rule.waitUntil(5_000) { PausedRecipeDecoder.started.count == 0L }
+            } finally {
+                PausedRecipeDecoder.release.countDown()
+            }
+            waitFor(hasTestTag("direct_ai_generate") and isEnabled())
+            rule.onNodeWithTag("recipe_draft_json").assertTextContains(manual)
+            rule.onNodeWithTag("recipe_draft_manual_review").assertDoesNotExist()
+            assertEquals(manual, checkpoint.load())
+
+            DelayedPanelNanoRuntime.response = CompletableFuture()
+            tap("direct_ai_generate")
+            rule.waitUntil(5_000) { DelayedPanelNanoRuntime.calls.get() == 2 }
+            DelayedPanelNanoRuntime.complete(raw)
+            waitFor(hasTestTag("recipe_draft_manual_review"))
+            rule.onNodeWithTag("recipe_draft_json").assertTextContains(raw)
+            rule.onNodeWithTag("recipe_draft_manual_review_checkbox").assertIsOff()
+            assertNull(checkpoint.load())
+        } finally {
+            checkpoint.discard()
+        }
     }
 
     @Test fun validatedReplyWaitsForStartedOwnerBeforeChangingTheDraft() {

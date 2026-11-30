@@ -216,11 +216,15 @@ def similar_edges(first, second):
             and len(first & second) >= .80 * len(first | second))
 
 
-def launcher_baseline(adb, shell, home, reference=None):
+class LauncherNotReady(ValueError):
+    pass
+
+
+def launcher_baseline(adb, shell, home, reference=None, timeout_seconds=20):
     expected = launcher_edges(reference) if reference is not None else None
     previous = None
     hierarchy = None
-    deadline = time.monotonic() + 20
+    deadline = time.monotonic() + timeout_seconds
     while time.monotonic() < deadline:
         if launcher_focused(shell, home):
             if hierarchy is None:
@@ -242,7 +246,41 @@ def launcher_baseline(adb, shell, home, reference=None):
             previous = None
             hierarchy = None
         time.sleep(.15)
-    raise ValueError("No stable, focused system launcher with visible launcher controls before dispatch")
+    raise LauncherNotReady("No stable, focused system launcher with visible launcher controls before dispatch")
+
+
+def enroll_launcher(adb, shell, report):
+    def resolve_home():
+        raw = shell("cmd", "package", "resolve-activity", "--brief", "--user", "0",
+                    "-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME", timeout=4)
+        lines = raw.splitlines()
+        return lines[-1] if lines else ""
+
+    began = time.monotonic()
+    deadline = began + 60
+    history = report["homeResolutionHistory"] = []
+    shell("input", "keyevent", "KEYCODE_HOME")
+    while time.monotonic() < deadline:
+        home = resolve_home()
+        if not history or history[-1]["resolvedComponent"] != home:
+            history.append({"resolvedComponent": home, "elapsedMs": round((time.monotonic() - began) * 1000),
+                            "deviceProvisioned": shell("settings", "get", "global", "device_provisioned", timeout=3),
+                            "userSetupComplete": shell("settings", "get", "secure", "user_setup_complete", timeout=3)})
+            if len(history) > 1:
+                shell("input", "keyevent", "KEYCODE_HOME")
+        # On the fresh API 35 image Android can temporarily resolve HOME to its
+        # setup activity. Never use that surface as a launcher reference.
+        if (re.fullmatch(r"[\w.]+/[\w.$]+", home)
+                and home.split("/")[0] not in (PACKAGE, "com.google.android.googlesdksetup")):
+            try:
+                baseline = launcher_baseline(adb, shell, home, timeout_seconds=min(20, deadline - time.monotonic()))
+            except LauncherNotReady:
+                pass
+            else:
+                if resolve_home() == home:
+                    return home, baseline
+        time.sleep(.25)
+    raise LauncherNotReady("Android did not expose a stable verified default HOME workspace before APK installation")
 
 
 def measure(adb, shell, directory, case, before, baseline):
@@ -657,15 +695,9 @@ def main():
         require(all(profile[k] for k in ("fingerprint", "displaySize", "density", "configuration"))
                 and profile["fontScale"] == 1 and all(v == 1 for v in profile["animationScales"].values())
                 and "night mode: no" in profile["uiMode"].lower(), "Unexpected diagnostic device profile")
-        resolved = shell("cmd", "package", "resolve-activity", "--brief", "-a", "android.intent.action.MAIN",
-                         "-c", "android.intent.category.HOME").splitlines()
-        home = resolved[-1] if resolved else ""
-        require(re.fullmatch(r"[\w.]+/[\w.$]+", home) and home.split("/")[0] != PACKAGE,
-                "Cannot identify system launcher")
+        home, (launcher_image, _, hierarchy) = enroll_launcher(adb, shell, report)
         report["launcherPackage"] = home.split("/")[0]
         report["launcherComponent"] = home
-        shell("input", "keyevent", "KEYCODE_HOME")
-        launcher_image, _, hierarchy = launcher_baseline(adb, shell, home)
         launcher_image.save(OUT / "launcher-reference.png")
         (OUT / "launcher-reference.xml").write_text(hierarchy)
         report["baselineReference"] = "Two stable, focused launcher screenshots with visible launcher controls before APK installation"

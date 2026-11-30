@@ -98,6 +98,10 @@ internal fun RecipeAiExchangePanel(
     val latestKey by rememberUpdatedState(inputKey)
     val latestEnabled by rememberUpdatedState(editingEnabled)
     val latestResponse by rememberUpdatedState(onResponse)
+    // A manual edit can change the destination without changing the prepared model request.
+    var directDestination by remember(prepared?.requestId, editingEnabled, directState.binding) {
+        mutableStateOf<((String, RecipeDraftV1Import.Imported) -> Unit)?>(null)
+    }
     LaunchedEffect(pending, lifecycle) {
         val candidate = pending ?: return@LaunchedEffect
         val request = prepared ?: return@LaunchedEffect
@@ -147,12 +151,16 @@ internal fun RecipeAiExchangePanel(
     DisposableEffect(inputKey, editingEnabled, directState.binding) {
         onDispose { directModel.cancelRequest() }
     }
-    LaunchedEffect(directState.completed?.id) {
-        directState.completed?.let { completion ->
+    val completed = directState.completed
+    LaunchedEffect(completed?.id) {
+        completed?.let { completion ->
+            if (directModel.state.value.completed?.id != completion.id) return@LaunchedEffect
+            val destination = directDestination
+            directDestination = null
             val current = latestPrepared; val key = latestKey
-            if (latestEnabled && current?.requestId == completion.requestId && key == completion.inputBinding &&
+            if (destination != null && latestEnabled && current?.requestId == completion.requestId && key == completion.inputBinding &&
                 directModel.state.value.binding == completion.configurationBinding) {
-                pending = PendingRecipeReply(latestResponse,
+                pending = PendingRecipeReply(destination,
                     "Modellantwort passt nicht zum aktuellen v1-Auftrag. Keine Übernahme; keine Mengen, IDs oder Nährwerte automatisch repariert.",
                     completion.reply.verifiedModel) { completion.reply.text }
             }
@@ -223,7 +231,9 @@ internal fun RecipeAiExchangePanel(
             OutlinedTextField(request.prompt, {}, readOnly = true,
                 modifier = Modifier.fillMaxWidth().testTag("recipe_ai_prompt"), label = { Text("Vorbereitete KI-Anfrage prüfen") },
                 minLines = 4, maxLines = 10)
-            DirectRecipeGenerationControls(directModel, directState, request, inputKey, editingEnabled && !busy)
+            DirectRecipeGenerationControls(directModel, directState, request, inputKey, editingEnabled && !busy) {
+                directDestination = latestResponse
+            }
             Row {
                 Checkbox(approved, { approved = it }, enabled = editingEnabled && !busy,
                     modifier = Modifier.testTag("recipe_ai_export_approval"))

@@ -151,6 +151,36 @@ class LauncherDiagnosticTest(unittest.TestCase):
             with self.subTest(records=records, windows=windows):
                 self.assertEqual(expected, startup.launcher_focused(Mock(side_effect=[records, windows]), home))
 
+    def test_enrollment_rechecks_default_home_and_keeps_setup_out_of_measured_launches(self):
+        setup = "com.google.android.googlesdksetup/.DefaultActivity"  # Original API 35 resolver on #334.
+        home = "com.google.android.apps.nexuslauncher/.NexusLauncherActivity"
+        other = "com.android.launcher/.Home"
+        candidates = iter([setup, home, other, other, other])
+        calls = []
+        def shell(*args, **kwargs):
+            calls.append(args)
+            return next(candidates) if "resolve-activity" in args else "1"
+        report = {}
+        with patch.object(startup, "launcher_baseline", return_value=("image", (360, 800), "workspace")) as verify, \
+                patch.object(startup.time, "sleep"):
+            accepted, _ = startup.enroll_launcher([], shell, report)
+        self.assertEqual(accepted, other)
+        self.assertEqual([setup, home, other], [entry["resolvedComponent"] for entry in report["homeResolutionHistory"]])
+        self.assertEqual([home, other], [call.args[2] for call in verify.call_args_list])
+        self.assertFalse(any("start" in call or "install" in call for call in calls))
+
+    def test_persistent_setup_fails_closed_before_installation(self):
+        setup = "com.google.android.googlesdksetup/.DefaultActivity"
+        def shell(*args, **kwargs):
+            return setup if "resolve-activity" in args else "0"
+        report = {}
+        with patch.object(startup.time, "monotonic", side_effect=[0, 1, 2, 61]), \
+                patch.object(startup.time, "sleep"), patch.object(startup, "launcher_baseline") as verify, \
+                self.assertRaisesRegex(startup.LauncherNotReady, "before APK installation"):
+            startup.enroll_launcher([], shell, report)
+        self.assertEqual(report["homeResolutionHistory"][0]["resolvedComponent"], setup)
+        verify.assert_not_called()
+
     def test_semantic_enrollment_requires_an_actionable_visible_workspace_item(self):
         xml = ('<hierarchy><node package="launcher" resource-id="launcher:id/hotseat">'
                '<node package="launcher" text="Camera" clickable="true" enabled="true" bounds="[1,8][9,18]" />'

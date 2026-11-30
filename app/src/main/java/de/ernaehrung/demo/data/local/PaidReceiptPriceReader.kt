@@ -41,9 +41,9 @@ data class PaidPricePreview(
 
 /** Apply the same original-line evidence to new reviews and previously recorded prices. */
 internal fun ReceiptLineEntity.paidPriceSourceRejection(): String? {
-    val raw = originalText ?: return null
-    if (raw.length > 4_096) return "UNCLASSIFIABLE_LINE"
-    val proposal = ProductReceiptClassifier.propose(raw)
+    val sourceText = originalText?.takeIf(String::isNotBlank) ?: interpretedName ?: return null
+    if (sourceText.length > 4_096) return "UNCLASSIFIABLE_LINE"
+    val proposal = ProductReceiptClassifier.propose(sourceText)
     return when (proposal.kind) {
         ProductReceiptClassifier.Kind.NON_FOOD, ProductReceiptClassifier.Kind.DEPOSIT,
         ProductReceiptClassifier.Kind.DISCOUNT, ProductReceiptClassifier.Kind.RETURN -> "NON_FOOD_DISCOUNT_DEPOSIT_OR_RETURN"

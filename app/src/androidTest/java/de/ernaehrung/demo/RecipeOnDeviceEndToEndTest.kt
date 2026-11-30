@@ -4,7 +4,9 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ApplicationInfo
 import android.os.Looper
+import android.os.SystemClock
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
@@ -32,8 +34,12 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.isEnabled
-import androidx.compose.ui.focus.FocusManager
-import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.room.Room
@@ -123,12 +129,31 @@ class RecipeOnDeviceEndToEndTest {
         val db = Room.inMemoryDatabaseBuilder(target, FoodDatabase::class.java).build()
         val store = FoodStore(db)
         val model = LocalDataViewModel(store)
-        var focus: FocusManager? = null
-        fun finishEditing() = finishDeviceTextEditing(compose) { focus?.clearFocus(force = true) }
+        val formFocus = FocusRequester()
+        var formFocused = false
+        fun finishEditing() {
+            // Returning from the picker can restore focus to the first text field and reopen Gboard.
+            // Give focus to the non-editable form and wait for the actual IME insets to settle.
+            compose.runOnUiThread {
+                formFocus.requestFocus()
+                val window = compose.activity.window
+                WindowCompat.getInsetsController(window, window.decorView).hide(WindowInsetsCompat.Type.ime())
+            }
+            var hiddenSince: Long? = null
+            compose.waitUntil(10_000) {
+                val hidden = compose.runOnUiThread {
+                    formFocused && ViewCompat.getRootWindowInsets(compose.activity.window.decorView)
+                        ?.isVisible(WindowInsetsCompat.Type.ime()) == false
+                }
+                val now = SystemClock.uptimeMillis()
+                hiddenSince = if (hidden) hiddenSince ?: now else null
+                hiddenSince?.let { now - it >= 500 } == true
+            }
+        }
         fun tap(tag: String) {
             val enabled = hasTestTag(tag) and isEnabled()
             compose.waitUntil(25_000) { compose.onAllNodes(enabled).fetchSemanticsNodes().size == 1 }
-            compose.onNodeWithTag(tag).performScrollTo().assertIsEnabled().performClick()
+            compose.onNodeWithTag(tag).performScrollTo().assertIsDisplayed().assertIsEnabled().performClick()
         }
         try {
             val product = ProductInput("Apfel", packageAmount = 500_000L, source = Source.USER, quality = Quality.CONFIRMED)
@@ -138,8 +163,8 @@ class RecipeOnDeviceEndToEndTest {
                 productId, "Neue Produktfassung", original)
             val baseline = db.foodDao().operationCount()
             compose.runOnUiThread { compose.activity.setContent { DemoTheme {
-                focus = LocalFocusManager.current
-                Column(Modifier.systemBarsPadding().imePadding().verticalScroll(rememberScrollState())) {
+                Column(Modifier.focusRequester(formFocus).onFocusChanged { formFocused = it.isFocused }
+                    .focusable().systemBarsPadding().imePadding().verticalScroll(rememberScrollState())) {
                     LocalDataContent(model, "Küche")
                 }
             } } }
@@ -164,7 +189,9 @@ class RecipeOnDeviceEndToEndTest {
             val currentVersion = "Apfel geprüft · v2 · $version"
             compose.onNodeWithText(picker).performScrollTo().performClick()
             compose.onNode(hasText(currentVersion) and hasAnyAncestor(isPopup())).performClick()
+            compose.waitUntil(10_000) { compose.onAllNodes(isPopup()).fetchSemanticsNodes().isEmpty() }
             compose.onNode(hasText(picker) and hasText(currentVersion)).assertExists()
+            finishEditing()
             tap("recipe_draft_basis_apple_PIECE")
             compose.onNodeWithTag("recipe_draft_basis_apple_PIECE").assertIsSelected()
             tap("recipe_draft_state_apple_RAW")

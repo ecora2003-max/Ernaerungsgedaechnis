@@ -1,6 +1,7 @@
 package de.ernaehrung.demo
 
 import android.content.Context
+import de.ernaehrung.demo.data.backup.BackupArchiveCodec
 import de.ernaehrung.demo.data.integration.RetailerPolicy as Policy
 import de.ernaehrung.demo.data.integration.ExternalPriceBridge as Price
 import de.ernaehrung.demo.data.integration.ShoppingOfferGate as OfferGate
@@ -174,6 +175,132 @@ class PaidPriceHostIntegrationTest {
         assertEquals("RÜCKGELD 0,00", dao.receiptLine(legacyLine.id)?.originalText)
         assertTrue(dao.prices().isEmpty())
     }
+    @Test fun manualReceiptDescriptionsWithoutOriginalTextGatePrivatePricesAndPreserveOriginalPriority() = runBlocking {
+        val version = tofu()
+        data class Case(val raw: String?, val name: String, val rejection: String?)
+        val cases = listOf(
+            Case(null, "PFAND", "NON_FOOD_DISCOUNT_DEPOSIT_OR_RETURN"),
+            Case(null, "KARTENZAHLUNG", "PAYMENT_OR_TOTAL_ROW"),
+            Case(null, "Tofu Natur", null),
+            Case("PFAND 3,98", "Tofu Natur", "NON_FOOD_DISCOUNT_DEPOSIT_OR_RETURN"),
+            Case("TOFU 3,98", "PFAND", null)
+        )
+        val kept = mutableSetOf<String>()
+        for ((index, case) in cases.withIndex()) {
+            val purchaseKey = "manual-$index"
+            val paid = purchase(version)
+            val input = paid.lines.single().copy(originalText = case.raw, interpretedName = case.name)
+            val id = store.savePurchase(purchaseKey, paid.copy(lines = listOf(input)), true)
+            val line = dao.receiptLines(id).single()
+            val request = review(purchaseKey, line.id, version).copy(basisReason = "Zwei Stück geprüft")
+            val preview = store.previewHistoricalPaidPrice(request)
+            val key = "price-$index"
+            assertEquals(case.rejection, preview.rejectionReason)
+            if (case.rejection == null) {
+                assertEquals(199L, preview.unitPriceCents)
+                kept += store.saveHistoricalPaidPrice(key, request, true)
+            } else {
+                val before = dao.operationCount()
+                assertTrue(runCatching { store.saveHistoricalPaidPrice(key, request, true) }.exceptionOrNull() is IllegalArgumentException)
+                assertNull(dao.operation(key))
+                assertEquals(before, dao.operationCount())
+            }
+            assertEquals(case.raw, line.originalText)
+            assertEquals(case.name, line.interpretedName)
+            assertEquals(line, dao.receiptLine(line.id))
+            assertEquals(398L, dao.receipt(id)?.totalCents)
+        }
+        assertEquals(2, kept.size)
+        assertEquals(kept, store.activeHistoricalPaidPrices().map { it.id }.toSet())
+        assertTrue(dao.prices().isEmpty())
+        assertTrue(dao.stockMovementSnapshotRows().isEmpty())
+    }
+
+    @Test fun legacyManualPaymentDescriptionsStayAuditableButCannotEnterActiveOrComparedPrices() = runBlocking {
+        val version = tofu()
+        val paid = purchase(version)
+        val names = listOf("Tofu Natur", "Altposition A", "Altposition B")
+        val receipt = store.savePurchase("manual", paid.copy(paidCents = 1194, lines = names.map { name ->
+            paid.lines.single().copy(originalText = null, interpretedName = name)
+        }), true)
+        val rows = dao.receiptLines(receipt).associateBy { it.interpretedName }
+        val requests = names.associateWith { review("manual", rows.getValue(it).id, version)
+            .copy(basisReason = "Synthetischer historischer Preisbeleg") }
+        val ids = requests.mapValues { (name, request) -> store.saveHistoricalPaidPrice("price-$name", request, true) }
+        // Reconstruct two source descriptions admitted by the older classifier; their price ledger stays intact.
+        for ((old, name) in listOf("Altposition A" to "PFAND", "Altposition B" to "KARTENZAHLUNG")) {
+            db.openHelper.writableDatabase.execSQL("UPDATE receipt_lines SET interpretedName = ? WHERE id = ?",
+                arrayOf(name, rows.getValue(old).id))
+        }
+        val originalLines = dao.receiptLines(receipt)
+        val audit = store.historicalPaidPriceAudit()
+        val before = dao.operationCount()
+        assertEquals(ids.values.toSet(), audit.map { it.id }.toSet())
+        for ((name, request) in requests) {
+            assertEquals(ids.getValue(name), store.saveHistoricalPaidPrice("price-$name", request, true))
+        }
+        val kept = ids.getValue("Tofu Natur")
+        assertEquals(listOf(kept), store.activeHistoricalPaidPrices().map { it.id })
+        val at = requireNotNull(dao.operation("manual")).recordedAt
+        val comparison = store.historicalPaidComparison(HistoricalPaidComparisonScope(version, day, at))
+        assertEquals(listOf(kept), comparison.references.map { it.observationId })
+        assertEquals(199L, comparison.lowestHistoricalUnitPriceCents)
+        assertEquals(audit, store.historicalPaidPriceAudit())
+        assertEquals(originalLines, dao.receiptLines(receipt))
+        assertEquals(before, dao.operationCount())
+        assertTrue(dao.prices().isEmpty())
+        assertTrue(dao.stockMovementSnapshotRows().isEmpty())
+    }
+
+    @Test fun blankReceiptOriginalsSurviveBackupRestoreAndUseTheReviewedDescriptionForPriceChecks() = runBlocking {
+        val version = tofu()
+        val paid = purchase(version)
+        val originalTexts = mapOf("PFAND" to "", "KARTENZAHLUNG" to " \t", "Tofu Natur" to "  ")
+        val receipt = store.savePurchase("blank", paid.copy(paidCents = 1194, lines = originalTexts.map { (name, raw) ->
+            paid.lines.single().copy(originalText = raw, interpretedName = name)
+        }), true)
+        val lines = dao.receiptLines(receipt)
+        assertEquals(originalTexts, lines.associate { it.interpretedName to it.originalText })
+        val appId = "de.ernaehrung.demo"
+        val bytes = BackupArchiveCodec.encode(store.captureBackup(appId, false, true))
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val restored = Room.inMemoryDatabaseBuilder(context, FoodDatabase::class.java).build()
+        try {
+            val target = FoodStore(restored) { Instant.parse("2026-10-30T12:00:00Z").toEpochMilli() }
+            val restoredDao = restored.foodDao()
+            assertEquals(BackupRestoreStatus.RESTORED, target.restoreBackup("restore", BackupArchiveCodec.decode(bytes),
+                BackupArchiveCodec.digest(bytes), appId, true).status)
+            assertEquals(lines, restoredDao.receiptLines(receipt))
+            val before = restoredDao.operationCount()
+            for (line in lines) {
+                val request = review("blank", line.id, version).copy(basisReason = "Wiederhergestellte Position geprüft")
+                val preview = target.previewHistoricalPaidPrice(request)
+                val key = "restored-price-${line.id}"
+                when (line.interpretedName) {
+                    "Tofu Natur" -> {
+                        assertEquals(199L, preview.unitPriceCents)
+                        target.saveHistoricalPaidPrice(key, request, true)
+                    }
+                    else -> {
+                        val reason = if (line.interpretedName == "PFAND") "NON_FOOD_DISCOUNT_DEPOSIT_OR_RETURN" else "PAYMENT_OR_TOTAL_ROW"
+                        assertEquals(reason, preview.rejectionReason)
+                        assertTrue(runCatching { target.saveHistoricalPaidPrice(key, request, true) }.exceptionOrNull() is IllegalArgumentException)
+                        assertNull(restoredDao.operation(key))
+                    }
+                }
+            }
+            assertEquals(before + 1, restoredDao.operationCount())
+            assertEquals(199L, target.activeHistoricalPaidPrices().single().unitPriceCents)
+            assertEquals(lines, restoredDao.receiptLines(receipt))
+            assertTrue(restoredDao.prices().isEmpty())
+            assertTrue(restoredDao.stockMovementSnapshotRows().isEmpty())
+        } finally {
+            restored.close()
+        }
+        assertEquals(lines, dao.receiptLines(receipt))
+        assertTrue(store.historicalPaidPriceAudit().isEmpty())
+    }
+
     @Test fun explicitHistoricalPriceWriteIsAtomicIdempotentAndPurchaseReversalIsTombstone() = runBlocking {
         val v = tofu()
         val first = store.savePurchase("paid-one", purchase(v), true)
