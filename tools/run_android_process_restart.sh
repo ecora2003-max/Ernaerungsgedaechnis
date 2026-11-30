@@ -72,7 +72,7 @@ timeout 10s "${adb_cmd[@]}" shell pidof "$subject_package" > "$device_evidence/p
 run_phase read
 python3 - "$device_evidence" "$source_sha" "$proof_id" "$subject_apk" "$test_apk" <<'PY'
 from pathlib import Path
-import sys, json, hashlib
+import sys, json, hashlib, re, uuid
 directory, source, proof, subject_apk, test_apk = sys.argv[1:]
 root = Path(directory)
 first = (root / 'process-restart-first-pid.txt').read_text().strip()
@@ -86,15 +86,25 @@ def phase(name):
 seed, read = phase('seed'), phase('read')
 assert seed['EG_RESTART_PID'] != read['EG_RESTART_PID']
 assert seed['EG_RESTART_SDK'] == read['EG_RESTART_SDK']
+food_trace = json.loads(seed['EG_RESTART_FOOD_TRACE'])
+assert food_trace == json.loads(read['EG_RESTART_FOOD_TRACE']), 'Food trace identities changed after restart'
+uuid_fields = {'product', 'original', 'revision', 'alias', 'plan', 'receipt', 'line', 'stock',
+               'recipe', 'output', 'outputVersion', 'rawMeal', 'cookedMeal'}
+assert set(food_trace) == uuid_fields | {'price'}, 'Incomplete food trace'
+assert all(str(uuid.UUID(food_trace[field])) == food_trace[field] and uuid.UUID(food_trace[field]).version == 4
+           for field in uuid_fields), 'Invalid synthetic row identity'
+assert len(set(food_trace.values())) == len(food_trace), 'Distinct food trace rows share an identity'
+assert re.fullmatch(r'receipt-[0-9a-f]{32}', food_trace['price']), 'Invalid historical price identity'
 data = dict(format='android-actual-process-restart-v1', status='PASS', sourceCommit=source, proofId=proof, actualSdk=int(read['EG_RESTART_SDK']),
             subjectPackage='de.ernaehrung.demo', mainPidBefore=int(first), mainPidAfter=int(second),
             seedPid=int(seed['EG_RESTART_PID']), readPid=int(read['EG_RESTART_PID']),
-            forceStopObserved=True, subjectApkSha256=hashlib.sha256(Path(subject_apk).read_bytes()).hexdigest(),
+            forceStopObserved=True, purchasedRecipeTrace=food_trace, subjectApkSha256=hashlib.sha256(Path(subject_apk).read_bytes()).hexdigest(),
             testApkSha256=hashlib.sha256(Path(test_apk).read_bytes()).hexdigest(),
             checks=['confirmed stock/consumption', 'historical versions', 'null != 0', 'idempotent retry',
                     'unconfirmed operation rejected', 'FK', 'actual network absence',
                     'private OAuth keystore persistence/replay rejection', 'interrupted OAuth renewal recovery only on explicit action', 'durable automatic-refresh floor/default deny', 'private Gemini key/mode persistence without inference',
-                    'synthetic deferred health intervals/raw times/retry/aggregate/disabled consent persist'])
+                    'synthetic deferred health intervals/raw times/retry/aggregate/disabled consent persist',
+                    'same paid item to stock, recipe, production and actual meals with distinct forecast, historical alias and depleted catalog'])
 (root / 'process-restart.json').write_text(json.dumps(data, indent=2) + '\n')
 print('ANDROID_ACTUAL_PROCESS_RESTART_PASS:', data['actualSdk'], first, '->', second)
 PY

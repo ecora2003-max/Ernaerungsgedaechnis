@@ -77,3 +77,30 @@ Zusammen mit dem ersten Worktree rund 1,35 GB zusätzlicher freier Speicher in g
 ### Offline-Werkzeugprüfung ohne erneuten Download
 
 Der integratorische Tooltest verlangt unter anderem einen echten Gradle-Prozess für fünf UTP-Fixture-Modi. Im netzbeschränkten Executor scheiterte der ungeänderte Wrapper am Distributionsdownload. Mit `EG_TEST_GRADLE` auf der vorhandenen Gradle-8.13-Distribution, vorhandener JDK-17-Installation und exklusiv reserviertem gemeinsamem Gradle-Home wurden die Tests tatsächlich erneut ausgeführt: 53/53 Tooltests in 11,627 s, Sheets 28/28, Visualanalyse 7/7, unabhängige Referenzen 8/8. Keine neuen Cachekopien. Der erste negative Lauf bleibt als Infrastrukturfehler eingeordnet.
+
+
+### Zweites abgeschlossenes privates Originalarchiv
+
+Für [#326](https://github.com/ecora2003-max/Ernaerungsgedaechnis/pull/326) (`6b8c0650bcea3cc30ed8d1a24e6e2efcc5e640ce`, integrierter Baum `dece43d4ea9922e18cdf81939de8982bf5b87bed`) wurden 9 GitHub-ZIPs (Host, API26/35, vier animierte Szenarien, Renderkontrolle, Live) mit 61.673.962 B in einen eigenen privaten Drive-Unterordner kopiert. Alle Originale und der 5.446 B große Index vollständig zurückgelesen und bytegenau verifiziert; alle neun SHA256 stimmen mit GitHub überein. Index SHA256 `6a05d77adf25febc48a3279fa2f04745418f01cd0f2450fd3ae3279630d03f80`. Eigentümer-only laut tatsächlicher Berechtigungsrücklesung. Keine Freigabeänderung, keine lokalen Löschungen, keine produktiven Nutzerdaten. Beleg für Netto bleibt HTTP403/0, nicht durch Sicherung umgewertet.
+
+### Phasenbezogene Runner-Beobachtung
+
+Die neue [runner_resource_observation.py](../tools/runner_resource_observation.py) umhüllt genau einen echten Build-, Capture-, Analyse- bzw. Renderkontrollaufruf. Linux-Gesamt-CPU-Zähler (Benutzer-/Systemticks ohne doppelte Guest-Ticks, Idle einschließlich IO-Wait), MemAvailable, freie Bytes auf Workspace und temporärem Dateisystem werden beim Start, alle zwei Sekunden und am Ende gelesen. Rohmessungen und Zeitbezug bleiben erhalten. Der Prozess bleibt synchron; keine Dauerausführung, kein Argument-/Umgebungsdump. Die Ausgabe ist separat vom Kernnachweis und erhält Git-Head, Run/Attempt, Szenario sowie APK-Artefakt-ID, Manifest-Hash und Producer-Attempt; die Build-Messung wird nach Upload an den echten Producer-Manifesthash gebunden. Fehlende Samples sind INCOMPLETE; sie fälschen weder den App-Exitcode noch einen Leistungsnachweis. Aufzeichnen und Renderkontrolle bleiben separate frische AVDs mit 1×-Animationen.
+
+Vier lokale Tests prüfen reale Childprozess-Exitcodes, Linux-Zählerberechnung, fehlende Messwerte und unmögliche Tickdifferenz; actionlint grün. Der tatsächliche lokale Kurzlauf (2,115 s, 3 Samples, 9 logische CPUs, 79,003 % beobachtete Host-CPU, 3.922.972.672 B minimal verfügbarer RAM, 1.380.655.104 B minimaler tmpfs-Freiraum) fand parallel zu weiterer Entwicklung statt; das ist **keine** isolierte Build- oder Renderleistungsmessung und kein Kausalbeweis. Erste tatsächliche GitHub-Runner-Messung wird am später publizierten Folgehead geprüft; es ändern sich keine fachlichen Abnahmeschwellen. Samplerwerte bleiben hostweit und diskret, keine Prozessspitzen oder Emulator-FPS.
+
+
+### Erste reale Build-once-Messung
+
+[Original-Visualrun #327](https://github.com/ecora2003-max/Ernaerungsgedaechnis/actions/runs/46330218861), Head `a4a76077f3c90a1130c51e1215ffb5897429e009`: Produzent [15337129518](https://github.com/ecora2003-max/Ernaerungsgedaechnis/actions/runs/46330218861/artifacts/15337129518) lieferte 69.795.015 B, SHA256 `3b746f76b49a42a720910c01e72c8fefbf415082c42839ae5a766ef30e295a66` (vollständig aus Original geprüft). App `150bcbfeeefd35ccb81b06962f7562bb5ba450c5a797c5529a580b7bc56b1da1`, Instrumentierung `0e497984327a4e9680108a5431b087dbe6513ea34818658e3854b7056cc4cfea`, Producer-Manifest `6823a495a5bd7529f5659418f6fd7380a5f90008629f7a7ea7e9bdd6ca15a471`. Alle sechs Konsumenten haben das tatsächlich installierte Paar mit Original-ZIP, 1× Animationen, Geräteuhr und insgesamt 114/114 Markern verifiziert; Katalogreferenz MATCH. Zu jeder Sichtabnahme eigenes Review.
+
+| Tatsächliche Beobachtung aus Logs | #326 | #327 |
+| --- | ---: | ---: |
+| Gradle APK-Builds | 4 | 1 |
+| Summierte Gradle-Buildzeit | 826 s | 191 s |
+| Summe von erster bis letzter Logzeile der Jobs | 1.845,1 s | 1.712,2 s |
+| Früheste bis späteste Logzeile | 489,2 s | 612,8 s |
+| Szenarien | 4 | 6 |
+| APK-Downloadzeit über Konsumenten | nicht vergleichbar | 23,7 s |
+
+635 s bzw. 76,9 % weniger summierte Buildzeit; 132,9 s weniger summierte Log-Jobzeit bei zwei weiteren Szenarien, aber 123,7 s mehr verstrichene Logspanne. Keine Abrechnungs-, Wallclock-kritischer-Pfad- oder CPU-Kausalbehauptung. Renderkontrolle [15338370937](https://github.com/ecora2003-max/Ernaerungsgedaechnis/actions/runs/46330218861/artifacts/15338370937) SHA256 `973e80865335fd07683da2c843df85abbef024d93bed305d20f567273ea3259a` bei demselben Paar/Profil: 247/259 janky mit Aufzeichnung vs. 185/193 ohne, 95,37 % vs 95,85 %, P95 300/350 ms, je 120 HWUI-Zeilen, 20 Marker. Hohe beobachtete Jankwerte auch ohne Video; **kein** Nachweis flüssiger Animationen und kein isolierter Video-Overhead-Beweis. Weitere kritische Prüfung erforderlich; Qualitätsgates bleiben.

@@ -12,6 +12,14 @@ import de.ernaehrung.demo.data.integration.RecipeDraftHostGate as Gate
  * used as evidence. No FoodStore write or network call is possible here.
  */
 internal object RecipeDraftManualReview {
+    fun latestKnownVersionIds(catalog: List<ProductVersionEntity>, nowMillis: Long): Map<String, String?> =
+        catalog.groupBy { it.productId }.mapValues { (_, versions) ->
+            // A future-dated revision can neither displace a current row nor authorize itself.
+            val known = versions.filter { it.recordedAt in 0L..nowMillis }
+            val highest = known.maxOfOrNull { it.revision }
+            known.filter { it.revision == highest }.singleOrNull()?.id
+        }
+
     data class Choice(
         val versionId: String,
         val basis: Gate.Basis?,
@@ -73,13 +81,7 @@ internal object RecipeDraftManualReview {
         val diets = restrictions.filter { it.startsWith("DIET:") }
             .map { it.removePrefix("DIET:").uppercase() }.toSet()
         val byId = catalog.groupBy { it.id }
-        // Select the latest version known at this review instant. A future-dated
-        // revision must neither displace a currently valid row nor authorize itself.
-        val latestByProduct = catalog.groupBy { it.productId }.mapValues { (_, versions) ->
-            val known = versions.filter { it.recordedAt in 0L..nowMillis }
-            val highest = known.maxOfOrNull { it.revision }
-            known.filter { it.revision == highest }.singleOrNull()?.id
-        }
+        val latestByProduct = latestKnownVersionIds(catalog, nowMillis)
         val confirmations = linkedMapOf<String, RecipeCatalogEvidence.ConfirmedLine>()
         val reviewedStates = linkedMapOf<String, Gate.State>()
         val selectedVersionIds = mutableSetOf<String>()

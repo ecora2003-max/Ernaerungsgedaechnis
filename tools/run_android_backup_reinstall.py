@@ -17,6 +17,7 @@ APKS = {
     APP: Path("app/build/outputs/apk/debug/app-debug.apk"),
     TEST: Path("app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"),
 }
+REINSTALL_AVD = "eg_backup_reinstall"
 DIGEST = re.compile(r"[0-9a-f]{64}")
 
 
@@ -135,12 +136,22 @@ def proof_run(adb, source, proof, directory, expected):
     require(devices == [[adb.serial, "device"]] and re.fullmatch(r"emulator-\d+", adb.serial), "Exactly one emulator is required")
     require(adb.command("shell", "getprop", "ro.kernel.qemu") == "1"
             and adb.command("shell", "getprop", "ro.build.version.sdk") == "35", "Expected a disposable API 35 emulator")
+    require(avd_name(adb) == REINSTALL_AVD, "Unexpected reinstall AVD name")
     users = re.findall(r"UserInfo\{(\d+):", adb.command("shell", "pm", "list", "users"))
     require(users == ["0"] and adb.command("shell", "am", "get-current-user") == "0", "Expected the sole Android user to own the test install")
-    require(adb.command("shell", "settings", "get", "global", "airplane_mode_on") == "1", "Offline provisioning required")
     require(not (packages(adb) & APKS.keys()), "Use a fresh emulator, never remove a pre-existing installation")
     document = f"/sdcard/Download/EG-reinstall-{proof}.egbackup"
     adb.command("shell", "test", "!", "-e", document)
+    # The runner has booted its disposable AVD. Test-owned mutations start only
+    # after checking the actual APKs, serial, AVD, user, packages and destination.
+    adb.command("shell", "settings", "put", "system", "screen_off_timeout", "1800000")
+    adb.command("shell", "svc", "power", "stayon", "true")
+    adb.command("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+    adb.command("shell", "wm", "dismiss-keyguard")
+    adb.command("shell", "cmd", "connectivity", "airplane-mode", "enable")
+    adb.command("shell", "svc", "wifi", "disable")
+    adb.command("shell", "svc", "data", "disable")
+    require(adb.command("shell", "settings", "get", "global", "airplane_mode_on") == "1", "Offline provisioning required")
     source_apks = install_pair(adb, expected)
     seed = run_phase(adb, "export", proof, source, directory)
     encrypted = device_hash(adb, document)
@@ -178,28 +189,85 @@ def proof_run(adb, source, proof, directory, expected):
             "mainPidBefore": before, "mainPidAfter": after, "phases": [seed, restored, checked]}
 
 
-def checked_run(adb, source, proof, directory, aapt2):
+def expected_source(checkout):
+    expected = os.environ.get("GITHUB_SHA", checkout)
+    if os.environ.get("GITHUB_EVENT_NAME") == "pull_request":
+        # GITHUB_SHA is the synthetic merge commit; actions/checkout explicitly selects the PR head.
+        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+        expected = event["pull_request"]["head"]["sha"]
+    require(re.fullmatch(r"[0-9a-f]{40}", checkout) and checkout == expected, "Checkout and workflow commit differ")
+    return checkout
+
+
+def avd_name(adb):
+    lines = adb.command("emu", "avd", "name").splitlines()
+    require(len(lines) == 2 and lines[1] == "OK" and re.fullmatch(r"[A-Za-z0-9_.-]+", lines[0]), "Cannot identify running AVD")
+    return lines[0]
+
+
+def record_standard_apks(adb, source, diagnostics):
+    suite = json.loads((diagnostics / "instrumentation-suite.json").read_text())
+    require(suite.get("status") == "PASS" and suite.get("sourceCommit") == source and suite.get("actualSdk") == 35
+            and suite.get("testSelection") == "default", "A passing full API 35 suite on this head is required")
+    built = {APP: suite["subjectApkSha256"], TEST: suite["testApkSha256"]}
+    installed = {pkg: installed_hash(adb, pkg) for pkg in APKS}
+    require(installed == built, "Standard AVD has a different APK pair than its suite")
+    record = {"sourceCommit": source, "avd": avd_name(adb), "installed": installed}
+    (diagnostics / "backup-reinstall-apks.json").write_text(json.dumps(record, indent=2) + "\n")
+
+
+def check_inputs(source, aapt2, standard):
     expected = {pkg: sha256(path) for pkg, path in APKS.items()}
     manifests = inspect_apk_pair(aapt2)
+    if standard is not None:
+        require(standard.get("sourceCommit") == source and standard.get("installed") == expected
+                and re.fullmatch(r"[A-Za-z0-9_.-]+", standard.get("avd", ""))
+                and standard["avd"] != REINSTALL_AVD,
+                "PR reinstall requires a separate fresh AVD and the exact APK pair from its standard run")
+    return expected, manifests
+
+
+def checked_run(adb, source, proof, directory, aapt2, standard=None):
+    expected, manifests = check_inputs(source, aapt2, standard)
     result = proof_run(adb, source, proof, directory, expected)
+    if standard is not None:
+        result["standardRun"] = standard
+        result["reinstallAvd"] = REINSTALL_AVD
     result["apkManifests"] = manifests
     return result
 
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--serial", required=True)
-    cli.add_argument("--disposable", action="store_true", required=True, help="Confirm a fresh dedicated synthetic test emulator")
+    cli.add_argument("--serial")
+    mode = cli.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--check-inputs", action="store_true", help="Validate the checkout and both APKs without starting or contacting a device")
+    mode.add_argument("--disposable", action="store_true", help="Confirm a fresh dedicated synthetic test emulator")
+    mode.add_argument("--record-standard-apks", action="store_true", help="Read the APK hashes from the standard suite AVD")
     args = cli.parse_args()
-    source = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-    require(re.fullmatch(r"[0-9a-f]{40}", source) and os.environ.get("GITHUB_SHA", source) == source, "Checkout and workflow commit differ")
+    if not args.check_inputs and not args.serial:
+        cli.error("--serial is required for device operations")
+    source = expected_source(subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip())
+    diagnostics = Path("app/build/outputs/device-diagnostics")
+    adb = Adb(args.serial)
+    if args.record_standard_apks:
+        record_standard_apks(adb, source, diagnostics)
+        return
+    sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
+    require(sdk, "Android SDK is required for APK manifest validation")
+    aapt2 = Path(sdk) / "build-tools/35.0.0/aapt2"
+    standard = None
+    if os.environ.get("GITHUB_EVENT_NAME") == "pull_request":
+        standard = json.loads((diagnostics / "backup-reinstall-apks.json").read_text())
+        require(isinstance(standard, dict), "Missing PR standard APK evidence")
+    if args.check_inputs:
+        check_inputs(source, aapt2, standard)
+        return
     proof = str(uuid.uuid4())
     directory = Path("app/build/outputs/backup-reinstall") / proof
     directory.mkdir(parents=True, exist_ok=False)
     try:
-        sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
-        require(sdk, "Android SDK is required for APK manifest validation")
-        result = checked_run(Adb(args.serial), source, proof, directory, Path(sdk) / "build-tools/35.0.0/aapt2")
+        result = checked_run(adb, source, proof, directory, aapt2, standard)
     except Exception as failure:
         (directory / "failure.txt").write_text(str(failure) + "\n")
         raise

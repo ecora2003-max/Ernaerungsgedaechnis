@@ -50,7 +50,9 @@ jobs:
   recipe-device:
     if: ${{ inputs.backup_reinstall || inputs.api_level != '26' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[backup-reinstall]') && 55 || 40 }}
+    env:
+      EG_PR_BACKUP_REINSTALL: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[backup-reinstall]') }}
     steps:
       - name: Checkout exact PR code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -76,9 +78,6 @@ jobs:
         run: |
           test -e /dev/kvm
           sudo chmod 666 /dev/kvm
-      - name: Check opt-in reinstall safety and evidence parser
-        if: ${{ inputs.backup_reinstall }}
-        run: python3 -m unittest discover -s tools -p test_android_backup_reinstall.py
       - name: Prepare Android test runtime and APKs before starting the emulator
         # These are the same APKs connectedDebugAndroidTest installs. Keep the
         # heavy compiler off the emulator's boot/launcher CPU time, no upload.
@@ -122,33 +121,7 @@ jobs:
             test -n "$EG_FOCUSED_TEST" || python3 tools/check_published_source_test_assets.py app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk app/build/outputs/device-diagnostics/published-source-assets.json
             test -n "$EG_FOCUSED_TEST" || python3 tools/check_signed_apk_smoke.py downloads/EG-Watch-Test-v0.13.0.json downloads/EG-Watch-Test-v0.12.0.json
             test -n "$EG_FOCUSED_TEST" || bash tools/run_android_process_restart.sh
-      - name: Verify default-app backup across full uninstall and fresh install
-        if: ${{ inputs.backup_reinstall }}
-        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
-        with:
-          api-level: 35
-          target: google_apis
-          arch: x86_64
-          profile: pixel_6
-          disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          script: |
-            adb shell settings put system screen_off_timeout 1800000
-            adb shell svc power stayon true
-            adb shell input keyevent KEYCODE_WAKEUP
-            adb shell wm dismiss-keyguard
-            adb shell cmd connectivity airplane-mode enable
-            adb shell svc wifi disable
-            adb shell svc data disable
-            python3 tools/run_android_backup_reinstall.py --serial emulator-5554 --disposable
-      - name: Upload original reinstall phases and installed APK hashes
-        if: ${{ always() && inputs.backup_reinstall }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: android-api35-backup-reinstall-results
-          path: app/build/outputs/backup-reinstall/
-          if-no-files-found: error
-          retention-days: 7
+            test "$EG_PR_BACKUP_REINSTALL" != true || python3 tools/run_android_backup_reinstall.py --serial emulator-5554 --record-standard-apks
       - name: Verify actual API 35 process-restart evidence
         if: ${{ !inputs.backup_reinstall && inputs.test_class == '' }}
         run: |
@@ -170,6 +143,36 @@ jobs:
             app/build/reports/androidTests/connected/
             app/build/outputs/device-diagnostics/
           if-no-files-found: ignore
+          retention-days: 7
+      - name: Check opt-in reinstall safety and evidence parser
+        if: ${{ inputs.backup_reinstall || env.EG_PR_BACKUP_REINSTALL == 'true' }}
+        run: |
+          python3 -m unittest discover -s tools -p test_android_backup_reinstall.py
+          python3 tools/run_android_backup_reinstall.py --check-inputs
+      - name: Verify default-app backup across full uninstall and fresh install
+        if: ${{ inputs.backup_reinstall || env.EG_PR_BACKUP_REINSTALL == 'true' }}
+        id: reinstall_device
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          avd-name: eg_backup_reinstall
+          force-avd-creation: true
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          # Runner bootstrap wakes its fresh AVD. The harness handles test-owned
+          # device provisioning only after its read-only identity checks.
+          disable-animations: false
+          disable-spellchecker: false
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: python3 tools/run_android_backup_reinstall.py --serial emulator-5554 --disposable
+      - name: Upload original reinstall phases and installed APK hashes
+        if: ${{ always() && (steps.reinstall_device.outcome == 'success' || steps.reinstall_device.outcome == 'failure') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-api35-backup-reinstall-results
+          path: app/build/outputs/backup-reinstall/
+          if-no-files-found: error
           retention-days: 7
   api26-core:
     # Verify the declared minSdk on its actual older Android/SQLite runtime.

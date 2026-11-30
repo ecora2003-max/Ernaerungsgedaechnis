@@ -8,7 +8,7 @@ import unittest
 
 SCRIPT = Path(__file__).resolve().with_name("run_android_process_restart.sh")
 FAKE_ADB = r'''#!/usr/bin/env python3
-import json, os, sys
+import json, os, sys, uuid
 from pathlib import Path
 args = sys.argv[3:]
 mode = os.environ['EG_PROOF_TEST_MODE']
@@ -26,6 +26,19 @@ elif args[:3] == ['shell', 'am', 'instrument']:
     if mode == 'wrong-source': source = 'b' * 40
     values = dict(STATUS='PASS', PHASE=phase, PROOF=proof, SOURCE=source,
                   PID='10' if phase == 'seed' else '30', SDK='35')
+    fields = ('product', 'original', 'revision', 'alias', 'plan', 'receipt', 'line', 'stock',
+              'recipe', 'output', 'outputVersion', 'rawMeal', 'cookedMeal')
+    # Stable synthetic UUID4 shapes across fake ADB processes, unrelated to real Room evidence.
+    trace = {name: str(uuid.UUID(int=i + 1, version=4)) for i, name in enumerate(fields)}
+    trace['price'] = 'receipt-' + 'a' * 32
+    if mode == 'changed-trace' and phase == 'read':
+        trace['rawMeal'] = str(uuid.uuid4())
+    if mode == 'incomplete-trace':
+        del trace['original']
+    if mode == 'reused-trace-row':
+        trace['rawMeal'] = trace['cookedMeal']
+    if mode != 'missing-trace':
+        values['FOOD_TRACE'] = json.dumps(trace)
     for key, value in values.items(): print('INSTRUMENTATION_RESULT: EG_RESTART_' + key + '=' + value)
     print('INSTRUMENTATION_CODE: ' + ('0' if mode == 'shell-zero-failure' else '-1'))
 elif args[:3] == ['shell', 'am', 'start']:
@@ -72,6 +85,7 @@ class ProcessRestartShellTest(unittest.TestCase):
                 data = json.loads(evidence.read_text())
                 self.assertNotEqual(data["mainPidBefore"], data["mainPidAfter"])
                 self.assertNotEqual(data["seedPid"], data["readPid"])
+                self.assertEqual(14, len(data["purchasedRecipeTrace"]))
             else:
                 self.assertNotEqual(0, result.returncode, result.stdout)
                 self.assertFalse(evidence.exists())
@@ -83,6 +97,10 @@ class ProcessRestartShellTest(unittest.TestCase):
     def test_shell_zero_does_not_hide_instrumentation_failure(self): self.run_case("shell-zero-failure")
     def test_wrong_source_is_refused(self): self.run_case("wrong-source")
     def test_surviving_process_is_refused(self): self.run_case("survived")
+    def test_missing_food_trace_is_refused(self): self.run_case("missing-trace")
+    def test_changed_food_trace_is_refused(self): self.run_case("changed-trace")
+    def test_partial_food_trace_is_refused(self): self.run_case("incomplete-trace")
+    def test_reused_food_trace_identity_is_refused(self): self.run_case("reused-trace-row")
     def test_reused_pid_is_refused(self): self.run_case("same-pid")
 
 

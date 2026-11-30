@@ -1,10 +1,12 @@
 package de.ernaehrung.demo.ui.screens
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.math.BigInteger
 import de.ernaehrung.demo.data.local.*
@@ -69,9 +71,26 @@ internal fun LocalShoppingScreen(data: LocalDataState, blocked: Boolean, operati
         KV("Bestätigte Budgetobergrenze", report.budget.usableLimitCents?.let(Money::format) ?: "Ungeklärt")
         report.budget.issue?.let { Text(it) }
         val excess = report.budget.knownCostsOverLimitCents
-        if (excess != null && excess > 0) Hint("Bekannte Einkaufskosten und erfasste Ausgaben überschreiten die Budgetobergrenze um ${Money.format(excess)}.")
+        val expenseStatus = when {
+            report.budget.issue != null -> "Ausgabenabgleich: gültiges Budget erforderlich."
+            report.budget.expensesThroughOn == null -> "Für diese Budgetfassung liegt kein auswertbarer Ausgabenzeitraum bis heute vor."
+            report.budget.paidTotalCents != null -> "Ausgaben bis ${report.budget.expensesThroughOn} vollständig abgeglichen."
+            else -> "Ausgaben bis ${report.budget.expensesThroughOn} nicht vollständig abgeglichen."
+        }
+        if (excess != null && excess > 0) {
+            val exactInputs = report.estimatedTotalCents != null && report.budget.paidTotalCents != null
+            val amount = Money.format(excess)
+            val warning = if (exactInputs)
+                "Voraussichtlicher Einkauf und vollständig abgeglichene Ausgaben überschreiten die Budgetobergrenze um $amount."
+            else "Bekannte Einkaufskosten und erfasste Ausgaben überschreiten die Budgetobergrenze um mindestens $amount."
+            Box(Modifier.testTag("shopping_budget_excess").semantics(mergeDescendants = true) {}) { Hint(warning) }
+        }
         KV("Erfasste Ausgaben im Budgetzeitraum bis ${report.budget.expensesThroughOn ?: "ungeklärt"}", report.budget.knownPaidCents?.let(Money::format) ?: "Ungeklärt")
-        Text("Verbleibendes Budget: ${report.budget.remainingBudgetCents?.let(Money::format) ?: "ungeklärt. Ausgaben unter Käufe für den Budgetzeitraum bis heute vollständig abgleichen."}", Modifier.testTag("shopping_budget_remaining"))
+        Text(expenseStatus, Modifier.testTag("shopping_budget_expense_status"))
+        val remaining = report.budget.remainingBudgetCents?.let(Money::format) ?: if (
+            report.budget.issue == null && report.budget.expensesThroughOn != null
+        ) "ungeklärt. Ausgaben unter Käufe für den Budgetzeitraum bis heute vollständig abgleichen." else "ungeklärt."
+        Text("Verbleibendes Budget: $remaining", Modifier.testTag("shopping_budget_remaining"))
         KV("Nach offenem geplantem Einkauf", report.budget.afterPlannedCents?.let(Money::format) ?: "Ungeklärt")
     }
     if (report.items.isEmpty()) Text("Keine aktuelle Produktfehlmenge in diesem Ausschnitt. Das bestätigt keine vollständig geplante Ernährung.")

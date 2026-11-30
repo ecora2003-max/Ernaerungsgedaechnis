@@ -54,6 +54,59 @@ class BodyMeasurementOnDeviceTest {
         compose.onNodeWithTag("body_confirm").assertDoesNotExist()
     }
 
+    @Test fun waterPercentPresetPreservesOtherDraftsAndSavesOnlyExplicitOriginals() = runBlocking {
+        assertTrue("Requires a disposable emulator", Build.FINGERPRINT.contains("generic") || Build.MODEL.contains("sdk_gphone"))
+        val db = FoodDatabase.localSandbox(compose.activity.applicationContext)
+        assertTrue(db.bodyDao().versions().isEmpty() && db.bodyDao().legacy().isEmpty())
+        val food = db.foodDao().operationCount()
+        fun value(tag: String, expected: String) = compose.onNodeWithTag(tag)
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString(expected)))
+        try {
+            tap("workspace_tab_MORE"); tap("workspace_go_BODY"); tap("body_metric_OTHER")
+            field("body_input_name", "Körperwasser · anderes Maß"); field("body_input_unit", "l")
+            field("body_input_value", "2,50"); field("body_input_device", "Synthetisches Gerät A")
+            tap("body_method_BIA"); tap("body_confirm")
+            compose.onNodeWithTag("body_save").assertIsEnabled()
+            tap("body_preset_water_percent")
+            value("body_input_value", ""); value("body_input_device", "")
+            compose.onNodeWithText("Originalwert in %").assertExists()
+            compose.onNodeWithTag("body_method_UNKNOWN").assertIsSelected()
+            compose.onNodeWithTag("body_quality_UNKNOWN").assertIsSelected()
+            compose.onNodeWithTag("body_confirm").assertIsOff()
+            field("body_input_value", "051,20"); tap("body_confirm")
+            tap("body_metric_OTHER")
+            value("body_input_name", "Körperwasser · anderes Maß"); value("body_input_unit", "l")
+            value("body_input_value", "2,50"); value("body_input_device", "Synthetisches Gerät A")
+            compose.onNodeWithTag("body_method_BIA").assertIsSelected()
+            compose.onNodeWithTag("body_confirm").assertIsOff()
+            tap("body_preset_water_percent")
+            value("body_input_value", "051,20")
+            compose.onNodeWithTag("body_confirm").assertIsOff()
+            assertTrue(db.bodyDao().versions().isEmpty())
+            tap("body_confirm"); tap("body_save"); waitTag("body_saved")
+            val original = db.bodyDao().versions().single()
+            assertEquals("OTHER", original.metric); assertEquals("Körperwasseranteil", original.name)
+            assertEquals("%", original.unit); assertEquals("051,20", original.rawValue); assertEquals("51.2", original.decimalValue)
+            assertEquals("UNKNOWN", original.method); assertEquals("UNKNOWN", original.quality); assertNull(original.device)
+            tap("body_correct_${original.id}")
+            compose.onNodeWithTag("body_preset_water_percent").assertDoesNotExist()
+            field("body_input_value", "0,00"); field("body_input_reason", "Synthetische Korrektur")
+            tap("body_confirm"); tap("body_save"); waitTag("body_saved")
+            val corrected = db.bodyDao().versions().single { it.previousId == original.id }
+            assertEquals("0,00", corrected.rawValue); assertEquals("0", corrected.decimalValue)
+            assertEquals(original.name, corrected.name); assertEquals(original.unit, corrected.unit)
+            assertEquals(original, db.bodyDao().version(original.id))
+            tap("body_new"); tap("body_preset_water_percent"); tap("body_value_unknown")
+            tap("body_confirm"); tap("body_save"); waitTag("body_saved")
+            val unknown = db.bodyDao().versions().single { it.seriesId != original.seriesId }
+            assertEquals("Körperwasseranteil", unknown.name); assertEquals("%", unknown.unit)
+            assertNull(unknown.rawValue); assertNull(unknown.decimalValue)
+            assertEquals(food, db.foodDao().operationCount())
+        } finally {
+            FoodStore(db).purgeBodyMeasurements("synthetic-water-preset-${UUID.randomUUID()}", true)
+        }
+    }
+
     @Test fun measurementProtocolFollowsTheSelectedMetricAndMethodInTheManualForm() = runBlocking {
         val db = FoodDatabase.localSandbox(compose.activity.applicationContext)
         val versions = db.bodyDao().versions()

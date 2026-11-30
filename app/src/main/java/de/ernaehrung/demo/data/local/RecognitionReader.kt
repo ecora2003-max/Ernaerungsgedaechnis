@@ -21,7 +21,10 @@ internal class RecognitionReader(private val db: FoodDatabase) {
     suspend fun snapshot(): String = WriteRules.fingerprint("RECOGNITION_CATALOG_1", dao.aliases().map { it.toString() },
         dao.aliasDecisions().map { it.toString() }, dao.allVersions().map { it.id })
 
-    suspend fun match(text: String, merchant: String?, kind: AliasKind): AliasMatch = db.withTransaction {
+    suspend fun match(text: String, merchant: String?, kind: AliasKind): AliasMatch =
+        match(text, merchant, kind, countedLabel = null)
+
+    private suspend fun match(text: String, merchant: String?, kind: AliasKind, countedLabel: String?): AliasMatch = db.withTransaction {
         require(text.isNotBlank()) { "Aliastext fehlt." }
         val versions = dao.allVersions(); val byId = versions.associateBy { it.id }
         val latest = versions.groupBy { it.productId }.mapValues { (_, rows) -> rows.maxBy { it.revision } }
@@ -29,16 +32,27 @@ internal class RecognitionReader(private val db: FoodDatabase) {
         val replaced = decisions.values.mapNotNull { it.supersedesId }.toSet()
         val canonical = if (kind == AliasKind.BARCODE) Gtin.parse(text).canonical else null
         val normalized = AliasText.normalize(text); val shop = AliasText.merchant(merchant)
-        val matching = dao.aliases().filter { alias ->
+        val shortLabel = countedLabel?.takeIf { shop != null }?.let(AliasText::normalize)
+        val active = dao.aliases().filter { alias ->
             alias.id !in replaced && decisions[alias.id]?.active != false &&
-                (decisions[alias.id]?.kind ?: if (alias.barcode != null) "BARCODE" else "RECEIPT") == kind.name &&
-                if (kind == AliasKind.BARCODE) alias.barcode?.let { runCatching { Gtin.parse(it).canonical }.getOrNull() } == canonical
-                else AliasText.normalize(alias.text) == normalized &&
-                    (AliasText.merchant(alias.merchant) == null || AliasText.merchant(alias.merchant) == shop)
+                (decisions[alias.id]?.kind ?: if (alias.barcode != null) "BARCODE" else "RECEIPT") == kind.name
+        }
+        val matching = if (kind == AliasKind.BARCODE) {
+            active.filter { alias -> alias.barcode?.let { runCatching { Gtin.parse(it).canonical }.getOrNull() } == canonical }
+        } else {
+            val applicable = active.filter { alias -> AliasText.merchant(alias.merchant).let { it == null || it == shop } }
+            val exact = applicable.filter { AliasText.normalize(it.text) == normalized }
+            if (shortLabel == null) exact else {
+                val shortened = applicable.filter { AliasText.normalize(it.text) == shortLabel }
+                if (exact.isNotEmpty() || shortened.any { AliasText.merchant(it.merchant) == shop }) exact + shortened else exact
+            }
         }
         var candidates = matching.mapNotNull { alias ->
             (alias.versionId?.let(byId::get) ?: latest[alias.productId])?.let { version ->
-                AliasCandidate(version, alias, alias.quality == Quality.CONFIRMED && alias.versionId != null,
+                // An unscoped short label can reveal a conflict, but cannot confirm a merchant's version.
+                val unscopedShort = shortLabel != null && AliasText.merchant(alias.merchant) == null &&
+                    AliasText.normalize(alias.text) == shortLabel
+                AliasCandidate(version, alias, alias.quality == Quality.CONFIRMED && alias.versionId != null && !unscopedShort,
                     latest[version.productId]?.id == version.id)
             }
         }.groupBy { it.version.id }.values.map { rows -> rows.sortedByDescending { it.confirmed }.first() }
@@ -71,6 +85,6 @@ internal class RecognitionReader(private val db: FoodDatabase) {
             }
         }
         ReceiptReview(ReceiptScanView(scan, null), parsed,
-            parsed.lines.map { match(it.name, parsed.merchant, AliasKind.RECEIPT) }, snapshot(), proposals)
+            parsed.lines.map { match(it.name, parsed.merchant, AliasKind.RECEIPT, it.countedItem?.label) }, snapshot(), proposals)
     }
 }

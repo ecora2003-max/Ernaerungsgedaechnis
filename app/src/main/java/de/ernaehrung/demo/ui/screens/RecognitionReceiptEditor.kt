@@ -59,10 +59,13 @@ private fun ReceiptReviewEditor(report: ReceiptReview, data: LocalDataState, blo
     val current = rememberUpdatedState(report); val catalog = rememberUpdatedState(data)
     var merchant by rememberSaveable { mutableStateOf(report.parsed.merchant.orEmpty()) }
     var day by rememberSaveable { mutableStateOf(report.parsed.purchasedOn.orEmpty()) }
-    var total by rememberSaveable { mutableStateOf(report.parsed.totalCents?.let { java.math.BigDecimal.valueOf(it, 2).toPlainString().replace('.', ',') }.orEmpty()) }
+    var total by rememberSaveable { mutableStateOf(report.parsed.totalCents.asPriceInput()) }
     var originals by rememberSaveable { mutableStateOf(report.parsed.lines.map { it.originalText }) }
     var names by rememberSaveable { mutableStateOf(report.parsed.lines.map { it.name }) }
-    var prices by rememberSaveable { mutableStateOf(report.parsed.lines.map { it.totalCents?.let { cents -> java.math.BigDecimal.valueOf(cents, 2).toPlainString().replace('.', ',') }.orEmpty() }) }
+    var prices by rememberSaveable { mutableStateOf(report.parsed.lines.map { it.totalCents.asPriceInput() }) }
+    var unitPrices by rememberSaveable { mutableStateOf(report.parsed.lines.map { line ->
+        line.printedUnitPrice?.cents.asPriceInput()
+    }) }
     var versions by rememberSaveable { mutableStateOf(report.matches.map { it.reusableVersionId.orEmpty() }) }
     var manualVersions by rememberSaveable { mutableStateOf(report.matches.map { false }) }
     var include by rememberSaveable { mutableStateOf(report.parsed.lines.map { true }) }
@@ -97,8 +100,12 @@ private fun ReceiptReviewEditor(report: ReceiptReview, data: LocalDataState, blo
                 }
                 Text(if (AliasText.merchant(merchant) != AliasText.merchant(current.value.parsed.merchant) || names[index] != current.value.parsed.lines.getOrNull(index)?.name)
                     "Aliasgrundlage geändert · Produktzuordnung neu prüfen" else match?.let { matchLabel(it.status) } ?: "Manuell ergänzte Position")
+                val sourceLine = current.value.parsed.lines.getOrNull(index)
                 Field("Gelesener Originaltext ${index + 1} · optional", originals[index], { text ->
                     originals = originals.toMutableList().apply { this[index] = text }; confirmed = false
+                    if (sourceLine?.printedUnitPrice != null) unitPrices = unitPrices.toMutableList().apply {
+                        this[index] = sourceLine.printedUnitPrice.cents.asPriceInput()
+                    }
                     if (!manualVersions[index]) versions = versions.toMutableList().apply { this[index] = "" }
                 })
                 Field("Geprüfte Positionsbezeichnung ${index + 1}", names[index], { text ->
@@ -106,6 +113,21 @@ private fun ReceiptReviewEditor(report: ReceiptReview, data: LocalDataState, blo
                     if (!manualVersions[index]) versions = versions.toMutableList().apply { this[index] = "" }
                 })
                 Field("Geprüfter Positionsbetrag ${index + 1} in EUR · optional", prices[index], { text -> prices = prices.toMutableList().apply { this[index] = text }; confirmed = false })
+                val printed = sourceLine?.takeIf { it.originalText == originals[index] }?.printedUnitPrice
+                if (printed != null) {
+                    Field("Einzelpreis zur Prüfung ${index + 1} in EUR", unitPrices[index], { text ->
+                        unitPrices = unitPrices.toMutableList().apply { this[index] = text }; confirmed = false
+                    }, modifier = Modifier.testTag("receipt_unit_price_$index"))
+                    val calculated = runCatching { Money.parse(unitPrices[index]) }.getOrNull()?.let(printed::extended)
+                    val currentLine = runCatching { Money.parse(prices[index]) }.getOrNull()
+                    Text("Gedruckte Anzahl ${printed.count} · Rechenwert ${calculated?.let(Money::format) ?: "unbekannt"}. Für den Kauf gilt der geprüfte Positionsbetrag.")
+                    if (calculated != null && calculated != currentLine) OutlinedButton({
+                        prices = prices.toMutableList().apply { this[index] = calculated.asPriceInput() }
+                        confirmed = false
+                    }, modifier = Modifier.testTag("receipt_apply_unit_$index")) { Text("Rechenwert als Positionsvorschlag übernehmen") }
+                } else if (sourceLine != null) {
+                    Text("Einzelpreis aus der Bonzeile ungeklärt.")
+                }
                 IdPicker("Produktvorschlag der Bonposition ${index + 1}", listOf("" to "Produktversion ungeklärt") + catalog.value.versions.map {
                     it.id to "${it.name} · v${it.revision} · ${it.id.take(8)}"
                 }, versions[index]) { id ->
@@ -120,7 +142,7 @@ private fun ReceiptReviewEditor(report: ReceiptReview, data: LocalDataState, blo
         }
         Action("Geprüfte Bonposition ergänzen", true) {
             if (originals.size < 200) {
-                originals = originals + ""; names = names + ""; prices = prices + ""; versions = versions + ""; manualVersions = manualVersions + false; include = include + true; confirmed = false
+                originals = originals + ""; names = names + ""; prices = prices + ""; unitPrices = unitPrices + ""; versions = versions + ""; manualVersions = manualVersions + false; include = include + true; confirmed = false
             }
         }
         Field("Grund / Herkunft der Bonbestätigung", reason, { reason = it; confirmed = false; discard = false })
@@ -149,6 +171,8 @@ private fun ReceiptReviewEditor(report: ReceiptReview, data: LocalDataState, blo
         }
     }
 }
+
+private fun Long?.asPriceInput(): String = this?.let { java.math.BigDecimal.valueOf(it, 2).toPlainString().replace('.', ',') }.orEmpty()
 
 private fun captureLabel(method: String) = when (method) {
     "CAMERA_OCR" -> "Kamerafoto · Texterkennung"

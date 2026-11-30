@@ -3,6 +3,8 @@ package de.ernaehrung.demo.ui.screens
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import de.ernaehrung.demo.data.local.*
 import de.ernaehrung.demo.ui.*
 
@@ -73,7 +75,7 @@ internal fun ShoppingBudgetEditor(report: State<ShoppingReport>, blocked: State<
         Field("Budgetobergrenze in EUR · optional", amount, { amount = it; confirmed = false })
         Check("Diese Budgetobergrenze bewusst bestätigen", confirmed) { confirmed = it }
         Field("Änderungsgrund des Budgets", reason, { reason = it })
-        Text("Das ist die Obergrenze für den Zeitraum. Bereits bezahlte Ausgaben sind noch nicht vollständig abgeglichen; ein freies Restbudget wird nicht erfunden. Überlappende Budgets werden nicht addiert.")
+        Text("Das ist die Obergrenze für den Zeitraum. Ausgaben gelten als vollständig abgeglichen, wenn der Erfassungsstatus aktuell bestätigt ist und alle Beträge geklärt sind. Ein freies Restbudget wird nicht erfunden. Überlappende Budgets werden nicht addiert.", Modifier.testTag("shopping_budget_editor_note"))
         SaveButton("Budgetfassung lokal speichern", blocked.value) {
             val key = operation.value; val prev = previous.takeIf(String::isNotEmpty); val name = label; val first = start; val last = end
             val cents = amount; val accepted = confirmed; val note = reason

@@ -1,5 +1,7 @@
 import json
+import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -19,14 +21,17 @@ class SyntheticAdb:
     def __init__(self):
         self.installed = set()
         self.calls = []
-        self.overrides = {}
+        self.overrides = {("emu", "avd", "name"): harness.REINSTALL_AVD + "\nOK"}
         self.pid = 30
         self.stopped = False
 
     def command(self, *args, **options):
         self.calls.append(args)
         if args in self.overrides:
-            return self.overrides[args]
+            value = self.overrides[args]
+            if isinstance(value, Exception):
+                raise value
+            return value
         if args == ("devices",):
             return "List of devices attached\nemulator-5554\tdevice"
         if args[:2] == ("shell", "getprop"):
@@ -35,8 +40,11 @@ class SyntheticAdb:
             return "Users:\n UserInfo{0:Owner:13} running"
         if args[:3] == ("shell", "am", "get-current-user"):
             return "0"
-        if args[:2] == ("shell", "settings"):
+        if args[:3] == ("shell", "settings", "get"):
             return "1"
+        if args[:3] == ("shell", "settings", "put") or args[:2] in {
+                ("shell", "svc"), ("shell", "input"), ("shell", "wm"), ("shell", "cmd")}:
+            return ""
         if args[:4] == ("shell", "pm", "list", "packages"):
             return "\n".join("package:" + p for p in sorted(self.installed | {"android"}))
         if args[0] == "install":
@@ -121,6 +129,97 @@ class ReinstallHarnessTest(unittest.TestCase):
                             harness.checked_run(adb, SOURCE, PROOF, root, Path("aapt2"))
                         self.assertEqual([], adb.calls)
 
+    @unittest.skipUnless(os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT"),
+                         "Android SDK required for real binary manifest fixtures")
+    def test_real_binary_manifests_reject_unrelated_app_and_runner_without_contacting_adb(self):
+        sdk = Path(os.environ.get("ANDROID_HOME") or os.environ["ANDROID_SDK_ROOT"])
+        aapt2 = sdk / "build-tools/35.0.0/aapt2"
+        platform = sdk / "platforms/android-36/android.jar"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            paths = {harness.APP: root / "subject.apk", harness.TEST: root / "test.apk"}
+            metadata = {"applicationId": harness.APP, "elements": [{"outputFile": "subject.apk", "versionCode": 14,
+                                                                    "versionName": "0.14.0"}]}
+            (root / "output-metadata.json").write_text(json.dumps(metadata))
+
+            def apk(package, output, instrumentation=""):
+                manifest = root / "AndroidManifest.xml"
+                manifest.write_text(f'<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="{package}" '
+                                    f'android:versionCode="14" android:versionName="0.14.0">'
+                                    f'<application android:debuggable="true"/>{instrumentation}</manifest>')
+                subprocess.run([aapt2, "link", "-I", platform, "--manifest", manifest, "-o", output], check=True, timeout=20)
+
+            for app, runner, target in [(harness.APP, harness.CLASS, harness.APP),
+                                        ("unrelated.existing.app", harness.RUNNER.split("/")[1], harness.APP),
+                                        (harness.APP, harness.RUNNER.split("/")[1], "unrelated.target"),
+                                        (harness.APP, harness.RUNNER.split("/")[1], harness.APP)]:
+                apk(app, paths[harness.APP])
+                apk(harness.TEST, paths[harness.TEST], f'<instrumentation android:name="{runner}" android:targetPackage="{target}" />')
+                with self.subTest(app=app, runner=runner, target=target), patch.dict(harness.APKS, paths, clear=True):
+                    if app == target == harness.APP and runner == harness.RUNNER.split("/")[1]:
+                        _, manifests = harness.check_inputs(SOURCE, aapt2, None)
+                        self.assertEqual(manifests[harness.TEST]["instrumentation"]["targetPackage"], harness.APP)
+                    else:
+                        adb = SyntheticAdb()
+                        with self.assertRaises(RuntimeError):
+                            harness.checked_run(adb, SOURCE, PROOF, root, aapt2)
+                        self.assertEqual(adb.calls, [])
+
+    def test_pr_uses_event_head_not_synthetic_merge_but_dispatch_still_uses_github_sha(self):
+        merge = "f" * 40
+        with tempfile.TemporaryDirectory() as directory:
+            event = Path(directory) / "event.json"
+            event.write_text(json.dumps({"pull_request": {"head": {"sha": SOURCE}}}))
+            with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_EVENT_PATH": str(event), "GITHUB_SHA": merge}):
+                self.assertEqual(SOURCE, harness.expected_source(SOURCE))
+                for wrong in (merge, "0" * 40):
+                    with self.assertRaises(RuntimeError):
+                        harness.expected_source(wrong)
+            with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_SHA": merge}):
+                self.assertEqual(merge, harness.expected_source(merge))
+                with self.assertRaises(RuntimeError):
+                    harness.expected_source(SOURCE)
+
+    def test_pr_binds_both_installed_standard_apks_and_a_separate_fresh_avd(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            suite = {"sourceCommit": SOURCE, "subjectApkSha256": EXPECTED[harness.APP],
+                     "testApkSha256": EXPECTED[harness.TEST], "status": "PASS", "actualSdk": 35, "testSelection": "default"}
+            (root / "instrumentation-suite.json").write_text(json.dumps(suite))
+            first = SyntheticAdb()
+            first.installed.update(harness.APKS)
+            name = ("emu", "avd", "name")
+            first.overrides[name] = "test\nOK"
+            harness.record_standard_apks(first, SOURCE, root)
+            self.assertFalse(any(call[0] in ("uninstall", "install") for call in first.calls))
+            reference = json.loads((root / "backup-reinstall-apks.json").read_text())
+            hashes = {path: EXPECTED[pkg] for pkg, path in harness.APKS.items()}
+            with patch.object(harness, "inspect_apk_pair", return_value={}), patch.object(harness, "sha256", side_effect=hashes.__getitem__):
+                for avd, evidence in [
+                    ("test", reference), ("eg_backup_reinstall", dict(reference, installed={harness.APP: ROWS, harness.TEST: EXPECTED[harness.TEST]})),
+                    ("eg_backup_reinstall", dict(reference, installed={harness.APP: EXPECTED[harness.APP], harness.TEST: ROWS})),
+                    ("eg_backup_reinstall", dict(reference, sourceCommit="f" * 40)),
+                    ("eg_backup_reinstall", dict(reference, avd="eg_backup_reinstall")), ("eg_backup_reinstall", reference),
+                ]:
+                    adb = SyntheticAdb()
+                    adb.overrides[name] = avd + "\nOK"
+                    if avd != "test" and evidence == reference:
+                        result = harness.checked_run(adb, SOURCE, PROOF, root, Path("aapt2"), evidence)
+                        self.assertEqual(result["standardRun"]["installed"], result["installedAfterReinstall"])
+                        self.assertEqual("eg_backup_reinstall", result["reinstallAvd"])
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            harness.checked_run(adb, SOURCE, PROOF, root, Path("aapt2"), evidence)
+                        if evidence != reference:
+                            self.assertEqual(adb.calls, [])
+                        else:
+                            self.assert_read_only(adb)
+            for field, value in (("status", "FAILED"), ("testSelection", "focused"), ("actualSdk", 26),
+                                 ("sourceCommit", "0" * 40), ("testApkSha256", ROWS)):
+                (root / "instrumentation-suite.json").write_text(json.dumps(dict(suite, **{field: value})))
+                with self.subTest(field=field), self.assertRaises(RuntimeError):
+                    harness.record_standard_apks(first, SOURCE, root)
+
     def test_three_phases_use_a_real_uninstall_and_compare_restart_and_both_apks(self):
         adb = SyntheticAdb()
         result = self.run_fake(adb)
@@ -133,12 +232,24 @@ class ReinstallHarnessTest(unittest.TestCase):
         self.assertEqual(result["installedBeforeUninstall"], EXPECTED)
         self.assertEqual(result["installedAfterReinstall"], EXPECTED)
 
-    def test_preexisting_either_package_or_unexpected_device_never_installs_or_removes(self):
+    def assert_read_only(self, adb):
+        allowed = {("devices",), ("emu", "avd", "name"), ("shell", "getprop", "ro.kernel.qemu"),
+                   ("shell", "getprop", "ro.build.version.sdk"), ("shell", "pm", "list", "users"),
+                   ("shell", "am", "get-current-user"), ("shell", "pm", "list", "packages", "-u"),
+                   ("shell", "test", "!", "-e", f"/sdcard/Download/EG-reinstall-{PROOF}.egbackup")}
+        self.assertFalse(set(adb.calls) - allowed)
+
+    def test_unexpected_device_existing_package_or_document_gets_no_harness_writes(self):
         for package, override in [(harness.APP, {}), (harness.TEST, {}),
                                   (None, {("devices",): "List of devices attached\nR58AY3\tdevice"}),
+                                  (None, {("devices",): "List of devices attached\nemulator-5556\tdevice"}),
+                                  (None, {("emu", "avd", "name"): "test\nOK"}),
                                   (None, {("shell", "getprop", "ro.kernel.qemu"): "0"}),
-                                  (None, {("shell", "settings", "get", "global", "airplane_mode_on"): "0"}),
-                                  (None, {("shell", "pm", "list", "users"): "UserInfo{0:Owner:13}\nUserInfo{10:Other:12}"})]:
+                                  (None, {("shell", "getprop", "ro.build.version.sdk"): "26"}),
+                                  (None, {("shell", "am", "get-current-user"): "10"}),
+                                  (None, {("shell", "pm", "list", "users"): "UserInfo{0:Owner:13}\nUserInfo{10:Other:12}"}),
+                                  (None, {("shell", "test", "!", "-e", f"/sdcard/Download/EG-reinstall-{PROOF}.egbackup"):
+                                          RuntimeError("document already exists")})]:
             with self.subTest(package=package, override=override):
                 adb = SyntheticAdb()
                 adb.overrides.update(override)
@@ -146,7 +257,14 @@ class ReinstallHarnessTest(unittest.TestCase):
                     adb.installed.add(package)
                 with self.assertRaises(RuntimeError):
                     self.run_fake(adb)
-                self.assertFalse(any(c[0] in ("install", "uninstall") for c in adb.calls))
+                self.assert_read_only(adb)
+
+    def test_airplane_mode_must_be_enabled_before_installation(self):
+        adb = SyntheticAdb()
+        adb.overrides[("shell", "settings", "get", "global", "airplane_mode_on")] = "0"
+        with self.assertRaisesRegex(RuntimeError, "Offline provisioning required"):
+            self.run_fake(adb)
+        self.assertFalse(any(c[0] in ("install", "uninstall") for c in adb.calls))
 
     def test_failed_export_hash_private_marker_or_installed_hash_never_uninstalls(self):
         adb = SyntheticAdb()

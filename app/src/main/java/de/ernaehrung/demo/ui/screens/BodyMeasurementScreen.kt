@@ -196,39 +196,55 @@ internal fun BodyMeasurementDetails(row: BodyMeasurementVersionEntity, tag: Stri
     row.correctionReason?.let { Text("Korrekturgrund: $it") }
 }
 
+/** Both drafts stay in this editor's memory. Changing the preset must not relabel a previous value or device. */
+@Composable
+private fun <T> rememberBodyDraftField(useWaterPreset: Boolean, initial: () -> T): MutableState<T> {
+    val general = remember { mutableStateOf(initial()) }
+    val water = remember { mutableStateOf(initial()) }
+    return if (useWaterPreset) water else general
+}
+
 @Composable
 private fun BodyMeasurementEditor(previous: BodyMeasurementVersionEntity?, blocked: Boolean, legacyInput: BodyMeasurementInput? = null,
     save: (BodyMeasurementInput, Boolean) -> Unit) {
     val original = previous?.input() ?: legacyInput
     val correcting = previous != null || legacyInput != null
     var metric by remember { mutableStateOf(original?.metric ?: BodyMetric.WEIGHT) }
-    var raw by remember { mutableStateOf(original?.rawValue ?: "") }
-    var unknown by remember { mutableStateOf(original != null && original.rawValue == null) }
-    var date by remember { mutableStateOf(original?.localDate ?: LocalDate.now().toString()) }
-    var time by remember { mutableStateOf(original?.localTime ?: "") }
-    var zone by remember { mutableStateOf(original?.zoneId ?: if (original == null) ZoneId.systemDefault().id else "") }
-    var offset by remember { mutableStateOf(original?.explicitOffset ?: "") }
+    var useWaterPreset by remember { mutableStateOf(false) }
+    var raw by rememberBodyDraftField(useWaterPreset) { original?.rawValue ?: "" }
+    var unknown by rememberBodyDraftField(useWaterPreset) { original != null && original.rawValue == null }
+    var date by rememberBodyDraftField(useWaterPreset) { original?.localDate ?: LocalDate.now().toString() }
+    var time by rememberBodyDraftField(useWaterPreset) { original?.localTime ?: "" }
+    var zone by rememberBodyDraftField(useWaterPreset) { original?.zoneId ?: if (original == null) ZoneId.systemDefault().id else "" }
+    var offset by rememberBodyDraftField(useWaterPreset) { original?.explicitOffset ?: "" }
     var name by remember { mutableStateOf(original?.name ?: "") }
     var unit by remember { mutableStateOf(original?.customUnit ?: "") }
-    var device by remember { mutableStateOf(original?.device ?: "") }
-    var model by remember { mutableStateOf(original?.model ?: "") }
-    var method by remember { mutableStateOf(original?.method ?: BodyMethod.UNKNOWN) }
-    var methodDetail by remember { mutableStateOf(original?.methodDetail ?: "") }
-    var conditions by remember { mutableStateOf(original?.conditions ?: "") }
-    var quality by remember { mutableStateOf(original?.quality ?: BodyQuality.UNKNOWN) }
-    var excluded by remember { mutableStateOf(original?.excludedFromTrend ?: false) }
+    var device by rememberBodyDraftField(useWaterPreset) { original?.device ?: "" }
+    var model by rememberBodyDraftField(useWaterPreset) { original?.model ?: "" }
+    var method by rememberBodyDraftField(useWaterPreset) { original?.method ?: BodyMethod.UNKNOWN }
+    var methodDetail by rememberBodyDraftField(useWaterPreset) { original?.methodDetail ?: "" }
+    var conditions by rememberBodyDraftField(useWaterPreset) { original?.conditions ?: "" }
+    var quality by rememberBodyDraftField(useWaterPreset) { original?.quality ?: BodyQuality.UNKNOWN }
+    var excluded by rememberBodyDraftField(useWaterPreset) { original?.excludedFromTrend ?: false }
     var reason by remember { mutableStateOf("") }
     fun optional(text: String) = text.takeIf(String::isNotBlank)
+    val customName = if (useWaterPreset) LegacyBodyField.WATER.customName else optional(name)
+    val customUnit = if (useWaterPreset) LegacyBodyField.WATER.unit else optional(unit)
     val input = BodyMeasurementInput(metric, if (unknown) null else raw, date, optional(time), optional(zone), optional(offset),
-        if (metric == BodyMetric.OTHER) optional(name) else null, if (metric == BodyMetric.OTHER) optional(unit) else null,
+        customName.takeIf { metric == BodyMetric.OTHER }, customUnit.takeIf { metric == BodyMetric.OTHER },
         optional(device), optional(model), method, optional(methodDetail), optional(conditions),
         if (method == BodyMethod.BIA) BodyQuality.DEVICE_ESTIMATE else quality, excluded,
         optional(reason).takeIf { correcting })
     Text(if (previous != null) "Korrektur zu Version ${previous.revision}" else if (legacyInput != null) "Korrektur eines früheren Messfeldes" else "Neue manuelle Messung",
         Modifier.testTag("body_editor_title"), style = MaterialTheme.typography.titleMedium)
-    if (!correcting) BodyMetric.entries.forEach { candidate ->
-        FilterChip(metric == candidate, { metric = candidate }, label = { Text(candidate.label) },
-            modifier = Modifier.testTag("body_metric_${candidate.name}"))
+    if (!correcting) {
+        BodyMetric.entries.forEach { candidate ->
+            FilterChip(!useWaterPreset && metric == candidate, { metric = candidate; useWaterPreset = false },
+                label = { Text(candidate.label) }, modifier = Modifier.testTag("body_metric_${candidate.name}"))
+        }
+        FilterChip(useWaterPreset, { metric = BodyMetric.OTHER; useWaterPreset = true },
+            label = { Text("${LegacyBodyField.WATER.customName} (${LegacyBodyField.WATER.unit})") },
+            modifier = Modifier.testTag("body_preset_water_percent"))
     } else Text("${original?.name ?: metric.label} · ${original?.customUnit ?: metric.unit} · Original bleibt erhalten")
     if (legacyInput != null) Text("Ursprüngliches Ortsdatum ist nicht überliefert. Datum ausdrücklich neu prüfen und eingeben; es wird nichts aus UTC vorbelegt.")
     when (metric) {
@@ -237,10 +253,10 @@ private fun BodyMeasurementEditor(previous: BodyMeasurementVersionEntity?, block
         else -> Unit
     }
     fun Modifier.field(tag: String) = fillMaxWidth().testTag(tag)
-    OutlinedTextField(raw, { raw = it }, enabled = !unknown, label = { Text("Originalwert in ${if (metric == BodyMetric.OTHER) unit else metric.unit}") },
+    OutlinedTextField(raw, { raw = it }, enabled = !unknown, label = { Text("Originalwert in ${if (metric == BodyMetric.OTHER) customUnit.orEmpty() else metric.unit}") },
         modifier = Modifier.field("body_input_value"), singleLine = true)
     Row { Checkbox(unknown, { unknown = it }, Modifier.testTag("body_value_unknown")); Text("Wert ausdrücklich unbekannt") }
-    if (metric == BodyMetric.OTHER && !correcting) {
+    if (metric == BodyMetric.OTHER && !correcting && !useWaterPreset) {
         OutlinedTextField(name, { name = it }, label = { Text("Körpermaß eindeutig benennen") }, modifier = Modifier.field("body_input_name"))
         OutlinedTextField(unit, { unit = it }, label = { Text("Originaleinheit") }, modifier = Modifier.field("body_input_unit"))
     }
@@ -266,7 +282,7 @@ private fun BodyMeasurementEditor(previous: BodyMeasurementVersionEntity?, block
     if (date.isNotBlank()) validation.exceptionOrNull()?.message?.let { Text(it) }
     // Keep fields stable while editing; only the approval subtree changes key.
     // Every input change and immutable predecessor requires a fresh gesture.
-    key(input, previous?.id) {
+    key(input, previous?.id, useWaterPreset) {
         var approved by remember { mutableStateOf(false) }
         Row { Checkbox(approved, { approved = it }, Modifier.testTag("body_confirm")); Text("Diese Messung mit den angezeigten Angaben ausdrücklich bestätigen") }
         Button({ val accepted = approved; approved = false; save(input, accepted) }, enabled = approved && !blocked && validation.isSuccess && (!correcting || reason.isNotBlank()),

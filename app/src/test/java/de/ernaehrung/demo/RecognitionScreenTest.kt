@@ -130,6 +130,34 @@ class RecognitionScreenTest {
         }
     }
 
+    @Test fun printedUnitAmountIsCorrectableWithoutSilentlyReplacingPaymentLineOrCreatingHistoricalPrices() {
+        val original = "TESTMARKT\n30.10.2026\nTOFU 2 x 1,49 € 2,98 A\nPFAND 2 x 0,25 € 0,50 A\nSUMME 3,48"
+        runBlocking { FoodStore(db) { clock }.saveReceiptScan("unit-test-scan", original, "MANUAL_TEXT", null) }
+        val model = mount()
+        tap("Bon & OCR"); tap("Bonentwurf prüfen unit-tes")
+        rule.waitUntil(15_000) { rule.waitForIdle(); model.receiptReview.value.review != null }
+        tap("Bonposition 1 prüfen")
+        rule.onNodeWithTag("receipt_unit_price_0").performScrollTo().assertTextContains("1,49")
+        rule.onNodeWithTag("receipt_unit_price_0").performTextReplacement("1,39")
+        rule.onNodeWithText("Geprüfter Positionsbetrag 1 in EUR · optional").assertTextContains("2,98")
+        rule.onNodeWithText("Geprüfter bezahlter Gesamtbetrag in EUR · optional").assertTextContains("3,48")
+        rule.onNodeWithTag("receipt_apply_unit_0").performScrollTo().performClick()
+        rule.onNodeWithText("Geprüfter Positionsbetrag 1 in EUR · optional").assertTextContains("2,78")
+        rule.onNodeWithText("Geprüfter bezahlter Gesamtbetrag in EUR · optional").assertTextContains("3,48")
+        rule.onNodeWithText("Gelesener Originaltext 1 · optional").assertTextContains("TOFU 2 x 1,49 € 2,98 A")
+        field("Gelesener Originaltext 1 · optional", "Manuell geänderte Position")
+        rule.onNodeWithTag("receipt_unit_price_0").assertDoesNotExist()
+        rule.onNodeWithText("Einzelpreis aus der Bonzeile ungeklärt.").assertExists()
+        field("Gelesener Originaltext 1 · optional", "TOFU 2 x 1,49 € 2,98 A")
+        rule.onNodeWithTag("receipt_unit_price_0").assertTextContains("1,49")
+        assertEquals(original, model.receiptReview.value.review?.draft?.scan?.rawText)
+        runBlocking {
+            assertTrue(db.foodDao().purchases().isEmpty())
+            assertTrue(db.foodDao().allPaidPrices().isEmpty())
+            assertTrue(db.foodDao().stockMovementSnapshotRows().isEmpty())
+        }
+    }
+
     @Test @Config(qualifiers = "w320dp-h640dp-mdpi")
     fun multilineReceiptReviewUsesMerchantAliasKeepsUnresolvedLineAndWritesOnlyEditedConfirmedPayment() {
         val version = runBlocking {

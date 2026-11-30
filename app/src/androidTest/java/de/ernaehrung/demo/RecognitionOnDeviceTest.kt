@@ -1,6 +1,10 @@
 package de.ernaehrung.demo
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.google.zxing.BarcodeFormat
@@ -29,6 +33,38 @@ class RecognitionOnDeviceTest {
             assertTrue(result.imageHash.matches(Regex("[a-f0-9]{64}")))
         } finally { files.remove(name) }
     }
+    @Test fun bundledMlKitSeparatesPrintedCountPriceAndTotalOnOneMerchandiseLine() = runBlocking {
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val files = CaptureFiles(target)
+        val name = files.create()
+        val image = Bitmap.createBitmap(940, 330, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(image)
+            canvas.drawColor(Color.WHITE)
+            val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.BLACK
+                typeface = Typeface.MONOSPACE
+                textSize = 46f
+            }
+            listOf("TESTMARKT", "30.10.2026", "TOFU  2 x 1,49  2,98 A", "SUMME  2,98").forEachIndexed { index, row ->
+                canvas.drawText(row, 40f, 65f + 65f * index, ink)
+            }
+            target.contentResolver.openOutputStream(files.uri(name))!!.use { output ->
+                assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, output))
+            }
+            val source = AndroidPhotoRecognition(target).receiptText(files.uri(name)).text
+            val receipt = ReceiptParser.parse(source)
+            val line = receipt.lines.single()
+            assertTrue(source, line.name.contains("TOFU", ignoreCase = true))
+            assertEquals(source, PrintedReceiptUnitPrice(2, 149), line.printedUnitPrice)
+            assertEquals(source, 298L, line.totalCents)
+            assertEquals(source, 298L, receipt.totalCents)
+        } finally {
+            image.recycle()
+            files.remove(name)
+        }
+    }
+
     @Test fun systemImageUriBarcodePipelineReturnsActualCodeOnDevice() = runBlocking {
         val target = InstrumentationRegistry.getInstrumentation().targetContext; val files = CaptureFiles(target); val name = files.create()
         val bits = EAN13Writer().encode("4006381333931", BarcodeFormat.EAN_13, 800, 300)

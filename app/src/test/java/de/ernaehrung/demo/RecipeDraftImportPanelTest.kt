@@ -215,6 +215,9 @@ class RecipeDraftImportPanelTest {
         rule.runOnUiThread { epoch++; render() }
         rule.onNodeWithText("Rezeptvorschläge und JSON-Import").performClick()
         rule.onNodeWithTag("recipe_draft_encrypted_restore").performScrollTo().performClick()
+        rule.waitUntil(10_000) {
+            rule.onAllNodes(hasTestTag("recipe_draft_json") and hasText("{draft}")).fetchSemanticsNodes().isNotEmpty()
+        }
         rule.onNodeWithTag("recipe_draft_json").assertTextContains("{draft}")
         rule.onNodeWithTag("recipe_draft_manual_review").assertDoesNotExist()
         rule.runOnIdle { assertEquals(0, reviews) }
@@ -370,6 +373,9 @@ class RecipeDraftImportPanelTest {
         rule.onNodeWithTag("recipe_draft_json").performTextInput(json)
         inspectAndWait("recipe_draft_manual_review")
         rule.onNodeWithTag("recipe_draft_evidence_restore").performScrollTo().performClick()
+        rule.waitUntil(10_000) {
+            rule.onAllNodes(hasTestTag("recipe_draft_restrictions") and hasText("ALLERGEN:SOY")).fetchSemanticsNodes().isNotEmpty()
+        }
         rule.onNodeWithTag("recipe_draft_restrictions").assertTextContains("ALLERGEN:SOY")
         rule.onNodeWithTag("recipe_draft_manual_review").assertIsNotEnabled()
         rule.runOnIdle { assertEquals(0, reviews) }

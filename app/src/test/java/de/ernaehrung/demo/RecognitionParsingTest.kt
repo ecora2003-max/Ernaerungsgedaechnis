@@ -70,6 +70,42 @@ class RecognitionParsingTest {
         assertNull(refund.totalCents); assertNull(refund.purchasedOn); assertTrue(refund.lines.isEmpty())
         assertEquals(0L, ReceiptParser.parse("TESTMARKT\nSUMME 0,00").totalCents)
     }
+    @Test fun onlyPrintedConsistentCountAndUnitPriceSuggestAnEditableExtendedAmount() {
+        for (row in listOf("TOFU 2 x 1,49 € 2,98 A", "2 × 1.49 TOFU 2.98 EUR", "TOFU 2 Stk. à 1,49 = 2,98", "2 Stück je 1,49 TOFU 2,98")) {
+            val parsed = ReceiptParser.parse("TESTMARKT\n$row")
+            val line = parsed.lines.single()
+            assertEquals(row, line.originalText)
+            assertNull(parsed.totalCents)
+            assertEquals(298L, line.totalCents)
+            val unit = requireNotNull(line.printedUnitPrice) { row }
+            assertEquals(PrintedReceiptUnitPrice(2, 149), unit)
+            assertEquals(278L, unit.extended(139))
+            assertEquals(0L, unit.extended(0))
+            assertNull(unit.extended(-1))
+            assertNull(unit.extended(Money.MAX_CENTS))
+            assertNull(unit.extended(Long.MAX_VALUE))
+        }
+        val free = ReceiptParser.parse("TOFU 1 x 0,00 € 0,00").lines.single()
+        assertEquals(PrintedReceiptUnitPrice(1, 0), free.printedUnitPrice)
+    }
+
+    @Test fun damagedWeightedConflictingAndNonMerchandiseRowsDoNotSupplyAUnitPrice() {
+        val conflict = ReceiptParser.parse("TOFU 2 x 1,49 € 2,99 A").lines.single()
+        assertEquals(299L, conflict.totalCents)
+        assertNull(conflict.printedUnitPrice)
+        assertNull(conflict.copy(totalCents = 298).printedUnitPrice)
+        for (row in listOf("TOFU 2,98", "TOFU 2 Stück 2,98", "TOFU 2 x 149 2,98", "TOFU 2 x 1,49 €",
+            "TOFU 0 x 1,49 0,00", "TOFU -2 x 1,49 2,98", "TOFU − 2 x 1,49 2,98", "TOFU 2 x 1,49 −2,98",
+            "TOFU 0,50 kg x 5,96 2,98", "TOFU 2 x 1,49 €/kg 2,98", "2 x 1,49 kg TOFU 2,98",
+            "TOFU 2 x 1,49 2 x 1,49 2,98", "TOFU 2×3 2 x 1,49 2,98", "TOFU 2 x 1,49 + 0,25 2,98", "TOFU 1,79 2 x 1,49 2,98",
+            "TOFU 9223372036854775808 x 0,00 0,00", "TOFU 9999999999 x 9999999999,99 2,98",
+            "PFAND 2 x 0,25 0,50", "FLASCHENPFAND 2 x 0,25 0,50", "LEERGUT 2 x 0,25 0,50",
+            "GUTSCHEIN 2 x 1,49 2,98", "NACHLASS 2 x 1,49 2,98", "RÜCKGABE 2 x 1,49 2,98",
+            "SUMME 2 x 1,49 2,98", "TOFU BARZAHLUNG 2 x 1,49 2,98")) {
+            assertTrue(row, ReceiptParser.parse(row).lines.none { it.printedUnitPrice != null })
+        }
+    }
+
     @Test fun receiptInputIsBoundedAndDuplicateProductLinesAreNotCollapsed() {
         val r = ReceiptParser.parse("TESTMARKT\nTOFU 1,99\nTOFU 1,99\nSUMME 3,98")
         assertEquals(2, r.lines.size); assertEquals(398L, r.totalCents)
