@@ -197,9 +197,15 @@ class RecipeAiExchangePanelTest {
         inspect(stale)
         try {
             rule.waitUntil(5_000) { PausedRecipeDecoder.started.count == 0L }
+            // Robolectric can retain the sandbox singleton across test methods with different application paths.
+            val databasePath = requireNotNull(db.openHelper.writableDatabase.path)
+            assertTrue(File(databasePath).isAbsolute)
             val other = Room.databaseBuilder(rule.activity.applicationContext, FoodDatabase::class.java,
-                FoodDatabase.TEST_DATABASE_NAME).build()
+                databasePath).build()
             try {
+                assertEquals(databasePath, other.openHelper.writableDatabase.path)
+                assertEquals(batch, other.foodDao().batch(batch)?.id)
+                assertEquals(500_000L, other.foodDao().balance(batch))
                 FoodStore(other).waste("$token-waste", WasteInput(batch, 100_000L, day, "Synthetischer Bestandswechsel"), true)
             } finally {
                 other.close()
