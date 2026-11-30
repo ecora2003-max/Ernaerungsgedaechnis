@@ -47,13 +47,15 @@ class VisualWorkoutHistoryOnDeviceTest {
         val page = By.pkg(pkg).scrollable(true)
         val deadline = SystemClock.uptimeMillis() + timeout
         var swiped = false
-        do {
+        while (true) {
             val viewport = bounds(page)
             val row = bounds(selector)
             if (viewport != null && row != null && row.top >= viewport.top + 4 && row.bottom <= viewport.bottom - 4) {
                 assertTrue("Expected real scrolling to reach $label", !requireSwipe || swiped)
                 return
             }
+            // Observe the last completed swipe even if it used the remaining time.
+            if (SystemClock.uptimeMillis() >= deadline) break
             if (viewport == null) {
                 SystemClock.sleep(50)
             } else {
@@ -64,7 +66,7 @@ class VisualWorkoutHistoryOnDeviceTest {
                 swiped = true
                 device.waitForIdle(250)
             }
-        } while (SystemClock.uptimeMillis() < deadline)
+        }
         throw AssertionError("Unable to reveal $label while scrolling down=$down")
     }
 
