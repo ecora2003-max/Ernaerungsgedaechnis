@@ -6,7 +6,7 @@ import json
 import math
 
 
-def source_keys(sheets, headers, sheet, keys, identity_fields, unresolved=()):
+def source_keys(sheets, headers, sheet, keys, identity_fields, unresolved=(), optional_keys=()):
     """Validate a synthetic header and return only opaque key tuples and unused-cell counts."""
     if not isinstance(sheets, dict):
         raise ValueError("Expected synthetic worksheets")
@@ -32,6 +32,8 @@ def source_keys(sheets, headers, sheet, keys, identity_fields, unresolved=()):
                 unused[field] += 1
         for field in keys:
             value = row[field]
+            if field in optional_keys and value in (None, ""):
+                continue
             if not isinstance(value, str) or not value or value != value.strip():
                 raise ValueError(f"{sheet}.{field}: missing or invalid source key")
         identity = tuple(row[field] for field in identity_fields)

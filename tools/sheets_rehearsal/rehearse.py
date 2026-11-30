@@ -11,9 +11,11 @@ from pathlib import Path
 if __package__:
     from .source_event_links import check_source_event_links, example_event_sheets
     from .source_plan_links import check_source_plan_links, example_plan_sheets
+    from .source_stock_links import check_source_stock_links, example_stock_sheets
 else:
     from source_event_links import check_source_event_links, example_event_sheets
     from source_plan_links import check_source_plan_links, example_plan_sheets
+    from source_stock_links import check_source_stock_links, example_stock_sheets
 
 HERE = Path(__file__).resolve().parent
 SCHEMA = HERE.parents[1] / "app/schemas/de.ernaehrung.demo.data.local.FoodDatabase/20.json"
@@ -303,14 +305,17 @@ def rehearse(db, fixture):
     source_format = fixture.get("format")
     header_evidence = {}
     source_counts = {}
-    if source_format in ("EG synthetic rehearsal 3", "EG synthetic rehearsal 4"):
+    if source_format in ("EG synthetic rehearsal 3", "EG synthetic rehearsal 4", "EG synthetic rehearsal 5"):
         source_sheets = fixture.get("sheets")
         headers = load_source_headers()
         header_evidence["source_event_links"] = check_source_event_links(source_sheets, headers)
         names = ("Vorgaenge", "Bonpositionen")
-        if source_format == "EG synthetic rehearsal 4":
+        if source_format in ("EG synthetic rehearsal 4", "EG synthetic rehearsal 5"):
             header_evidence["source_plan_links"] = check_source_plan_links(source_sheets, headers)
             names += ("Plan", "Bedarf")
+        if source_format == "EG synthetic rehearsal 5":
+            header_evidence["source_stock_links"] = check_source_stock_links(source_sheets, headers)
+            names += ("Chargen", "Bewegungen", "Verzehr")
         source_counts = {name: len(source_sheets[name]["rows"]) for name in names}
         # Their keys were checked in the source only. Stage no corresponding Room operations or purchases.
         fixture = {**fixture, "format": "EG synthetic rehearsal 2",
@@ -356,15 +361,20 @@ def main():
                         help="also check fixed synthetic source event and receipt-position references")
     parser.add_argument("--source-plan-links", action="store_true",
                         help="also check fixed synthetic versioned plan references from demand rows")
+    parser.add_argument("--source-stock-links", action="store_true",
+                        help="also check explicit synthetic consumption/movement/batch references")
     options = parser.parse_args()
     fixture = load_fixture()
-    if options.source_event_links or options.source_plan_links:
+    if options.source_event_links or options.source_plan_links or options.source_stock_links:
         headers = load_source_headers()
         fixture["format"] = "EG synthetic rehearsal 3"
         fixture["sheets"].update(example_event_sheets(headers))
-        if options.source_plan_links:
+        if options.source_plan_links or options.source_stock_links:
             fixture["format"] = "EG synthetic rehearsal 4"
             fixture["sheets"].update(example_plan_sheets(headers))
+        if options.source_stock_links:
+            fixture["format"] = "EG synthetic rehearsal 5"
+            fixture["sheets"].update(example_stock_sheets(headers))
     with closing(sqlite3.connect(":memory:")) as db:
         create_schema(db)
         print(json.dumps(rehearse(db, fixture), ensure_ascii=False, indent=2))

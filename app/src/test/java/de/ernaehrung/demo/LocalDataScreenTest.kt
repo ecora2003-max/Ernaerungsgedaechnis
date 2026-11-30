@@ -219,10 +219,12 @@ class LocalDataScreenTest {
         field("Mahlzeit / Beschreibung", "Mittag"); field("Gegessene Menge in g", "50")
         tap("Tatsächlich gegessen · lokal speichern"); tap("Verzehr lokal buchen"); saved(model); waitDay(model, 1)
         rule.onNodeWithTag("day_ENERGY").assertTextContains("62,5 kcal", substring = true)
+        rule.onNodeWithTag("active_meal_count").assertTextEquals("1 aktiver Verzehr")
         val firstMeal = model.daily.value.report!!.meals.single().event.id
         tap("Neuen Vorgang beginnen")
         field("Mahlzeit / Beschreibung", "Unterwegs"); field("Gegessene Menge in g", "")
         tap("Tatsächlich gegessen · lokal speichern"); tap("Verzehr lokal buchen"); saved(model); waitDay(model, 2)
+        rule.onNodeWithTag("active_meal_count").assertTextEquals("2 aktive Verzehre")
         rule.onNodeWithTag("day_ENERGY").assertTextContains("Teilsumme: 62,5 kcal", substring = true)
         tap("Neuen Vorgang beginnen"); tap("Erfassung als vollständig bestätigen")
         rule.onNodeWithTag("confirm_day_status").assertIsNotEnabled()

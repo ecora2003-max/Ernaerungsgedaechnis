@@ -158,7 +158,17 @@ recheck_tap review_ready preview_tap amount_visible basis_inspect conversion_vis
 consent_inspect consent_off""".split()),
     ("piece_json_scroll_begin",),
 )
+TIMED_FEFO_MEAL = Scenario(
+    "timed-fefo-meal", "de.ernaehrung.demo.VisualTimedFefoMealOnDeviceTest",
+    "reviewTimedFefoAndBookOnlyAfterFreshConsent",
+    tuple("fefo_" + suffix for suffix in """launch_begin home_ready menu_tap menu_ready
+nutrition_tap nutrition_ready day_edit day_ready editor_open product_ready
+amount_edit date_proposal_ready approve_tap date_approved time_scroll_begin time_options_ready
+time_edit historical_ready invalid_edit invalid_ready repair_edit fresh_approval_ready
+confirm_tap confirmed book_tap booked""".split()),
+    ("fefo_time_scroll_begin",),
+)
 SCENARIOS = {scenario.name: scenario for scenario in (
     CATALOG, BACKUP, FITNESS, CATALOG_IME_SCROLL, BODY_CORRECTION, WORKOUT_HISTORY,
-    PLANNING_SHOPPING, RECEIPT_REVIEW, RECIPE_CHECKPOINT, NUTRITION_DIARY, SHOPPING_BUDGET_UNRESOLVED, DATA_QUALITY_HANDOFF, RECIPE_PIECE_REVIEW,
+    PLANNING_SHOPPING, RECEIPT_REVIEW, RECIPE_CHECKPOINT, NUTRITION_DIARY, SHOPPING_BUDGET_UNRESOLVED, DATA_QUALITY_HANDOFF, RECIPE_PIECE_REVIEW, TIMED_FEFO_MEAL,
 )}

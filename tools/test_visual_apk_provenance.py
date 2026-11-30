@@ -155,9 +155,9 @@ class VisualApkTest(unittest.TestCase):
         self.assertIn("retention-days: 7", build)
         self.assertIn("permissions:\n  contents: read\n", build)
         self.assertNotIn("github-token:", consumers)
-        self.assertIn('["catalog","backup","fitness"{0}{1}{2}{3}{4}{5}{6}{7}{8}{9}]', consumers)
+        self.assertIn('["catalog","backup","fitness"{0}{1}{2}{3}{4}{5}{6}{7}{8}{9}{10}]', consumers)
         for marker in ("[ime-scroll]", "[body-correction]", "[workout-history]",
-                       "[planning-shopping]", "[receipt-review]", "[recipe-checkpoint]", "[nutrition-diary]", "[shopping-budget-unresolved]", "[data-quality-handoff]", "[recipe-piece-review]"):
+                       "[planning-shopping]", "[receipt-review]", "[recipe-checkpoint]", "[nutrition-diary]", "[shopping-budget-unresolved]", "[data-quality-handoff]", "[recipe-piece-review]", "[timed-fefo-meal]"):
             self.assertIn(marker, consumers)
         self.assertIn("inputs.startup_diagnostic", diagnostic)
         self.assertIn("'[startup-diagnostic]'", diagnostic)

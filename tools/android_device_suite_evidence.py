@@ -74,6 +74,50 @@ def restore_fresh_emulator(adb):
         raise ValueError("Verified suite packages or retained data still present")
 
 
+def restart_apks(phase, source, suite_hash, proof_id):
+    output = Path("app/build/outputs")
+    directory = output / "device-diagnostics"
+    original = directory / "instrumentation-suite.json"
+    raw = original.read_bytes()
+    suite = json.loads(raw)
+    if (phase not in ("prepare", "before-seed", "after-read") or hashlib.sha256(raw).hexdigest() != suite_hash
+            or suite.get("format") != "android-instrumentation-v1" or suite.get("status") != "PASS"
+            or suite.get("gradleExit") != 0 or suite.get("sourceCommit") != source
+            or not re.fullmatch(r"[0-9a-f]{40}", source) or not suite.get("runId") or not suite.get("runAttempt")
+            or suite["runId"] != os.environ.get("GITHUB_RUN_ID") or suite["runAttempt"] != os.environ.get("GITHUB_RUN_ATTEMPT")
+            or suite.get("installedApksMatched") is not True or suite.get("verifiedSuiteInstallsRemoved") is not True
+            or suite.get("packagesAbsentBeforeGradle") != list(SUITE_APKS)):
+        raise ValueError("Missing verified suite evidence from this checkout, run and attempt")
+    report_dir = output / "androidTest-results/connected"
+    report_paths = {str(p.relative_to(report_dir)): p for p in report_dir.rglob("TEST-*.xml")}
+    reports = suite.get("junitReports", [])
+    if (not reports or not suite.get("caseOutcomes") or set(suite["caseOutcomes"].values()) != {"passed"}
+            or any(r["file"] not in report_paths or sha256(report_paths[r["file"]]) != r["sha256"] for r in reports)):
+        raise ValueError("Restart requires the suite's original passing JUnit evidence")
+    sdk = str(suite["actualSdk"])
+    expected = {"serial": suite["serial"], "sdk": sdk, "transportId": suite["adbTransportId"]}
+    record = {"phase": phase, "proofId": proof_id, "suiteSha256": suite_hash, **expected}
+    for package, (field, relative) in SUITE_APKS.items():
+        built = sha256(output / relative)
+        original_apk = suite["installedApks"][package]
+        if (original_apk["status"] != "MATCHED" or suite[field] != built
+                or original_apk["installedSha256"] != built or original_apk["buildPath"] != relative):
+            raise ValueError("Restart input differs from suite APK: " + package)
+        record[field] = built
+    adb = SuiteDevice(suite["serial"], sdk, expected=expected)
+    if phase == "prepare":
+        present = packages(adb)
+        if "android" not in present or present.intersection(SUITE_APKS):
+            raise ValueError("Restart requires the suite's verified fresh post-cleanup installation state")
+        print(adb.transport)
+        return
+    matched = inspect_suite_apks(adb, record)
+    record["status"] = "MATCHED" if matched else "NOT_EVIDENCED"
+    (directory / f"process-restart-apks-{phase}.json").write_text(json.dumps(record, indent=2) + "\n")
+    if not matched:
+        raise ValueError("Installed restart APK differs or is unavailable at " + phase)
+
+
 def sha256(path):
     with path.open("rb") as source:
         return hashlib.file_digest(source, "sha256").hexdigest()
@@ -107,8 +151,9 @@ def read_cases(report_dir, started):
 
 # Mandatory acceptance regressions must be present even when a partial
 # report still exceeds the historical suite-size lower bound.
-MIN_DEFAULT_API35_CASES = 74
+MIN_DEFAULT_API35_CASES = 75
 REQUIRED_API35_CASES = {
+    "de.ernaehrung.demo.MultiBatchMealOnDeviceTest#preciseMealUsesHistoricallyReviewedBatchAndLocationAfterAClockEdit",
     "de.ernaehrung.demo.RecognitionOnDeviceTest#bundledMlKitSeparatesPrintedCountPriceAndTotalOnOneMerchandiseLine",
     "de.ernaehrung.demo.BodyMeasurementOnDeviceTest#waterPercentPresetPreservesOtherDraftsAndSavesOnlyExplicitOriginals",
     "de.ernaehrung.demo.RecipeOnDeviceEndToEndTest#explicitCheckpointReadsRespectActivityStopAndCurrentProductVersions",
@@ -126,6 +171,9 @@ REQUIRED_API35_CASES = {
 
 
 def main():
+    if sys.argv[1] == "--restart-apks":
+        restart_apks(*sys.argv[2:])
+        return 0
     if sys.argv[1] == "--begin":
         sdk, serial, start_marker = sys.argv[2:]
         try:

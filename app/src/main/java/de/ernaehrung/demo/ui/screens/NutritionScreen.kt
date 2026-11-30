@@ -48,7 +48,8 @@ internal fun NutritionScreen(state: LocalDataState, blocked: Boolean, operationI
         Panel(Modifier.testTag("nutrition_applied_day_${report.date}"),color = Sage) {
             Section(report.date, "Tageserfassung und Nährwertabdeckung sind getrennte Angaben.")
             Text(dayStatusLabel(report.status), Modifier.testTag("day_status"))
-            Text("${report.meals.size} aktive Verzehre", Modifier.testTag("active_meal_count"))
+            val mealCount = if (report.meals.size == 1) "1 aktiver Verzehr" else "${report.meals.size} aktive Verzehre"
+            Text(mealCount, Modifier.testTag("active_meal_count"))
             if (report.meals.isEmpty()) Text("Keine Verzehre gespeichert. Es werden keine fehlenden Angaben als Kalorien-Nullwerte ausgegeben.")
             else {
                 val qualityCounts = report.meals.groupingBy { it.event.quality }.eachCount()

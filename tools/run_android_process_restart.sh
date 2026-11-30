@@ -4,18 +4,24 @@
 set -euo pipefail
 subject_package=de.ernaehrung.demo
 test_package=de.ernaehrung.demo.test
-device_serial=emulator-5554
 device_evidence=app/build/outputs/device-diagnostics
-adb_cmd=(adb -s "$device_serial")
-qemu=$(timeout 20s "${adb_cmd[@]}" shell getprop ro.kernel.qemu | tr -d '\r')
-[[ "$qemu" == 1 ]] || { echo 'Refusing process proof outside the disposable emulator.' >&2; exit 1; }
 mkdir -p "$device_evidence"
+source_sha=$(git rev-parse HEAD)
+proof_id=$(python3 -c 'import uuid; print(uuid.uuid4())')
+suite_hash=$(sha256sum "$device_evidence/instrumentation-suite.json" | awk '{print $1}')
+restart_apks() {
+  python3 tools/android_device_suite_evidence.py --restart-apks "$1" "$source_sha" "$suite_hash" "$proof_id"
+}
+transport=$(restart_apks prepare)
+[[ "$transport" =~ ^[1-9][0-9]*$ ]]
+adb_cmd=(adb -t "$transport")
 
 capture_failure() {
   local result=$?
   trap - EXIT
   if [[ "$result" -ne 0 ]]; then
     set +e
+    if [[ "$(timeout 5s "${adb_cmd[@]}" get-state 2>/dev/null)" != device ]]; then exit "$result"; fi
     timeout 15s "${adb_cmd[@]}" logcat -d -v threadtime -t 600 > "$device_evidence/process-restart-failure-logcat.txt" 2>&1
     timeout 15s "${adb_cmd[@]}" shell dumpsys activity activities > "$device_evidence/process-restart-activities.txt" 2>&1
     timeout 15s "${adb_cmd[@]}" shell dumpsys connectivity > "$device_evidence/process-restart-connectivity.txt" 2>&1
@@ -23,16 +29,15 @@ capture_failure() {
   exit "$result"
 }
 trap capture_failure EXIT
-source_sha=$(git rev-parse HEAD)
-proof_id=$(python3 -c 'import uuid; print(uuid.uuid4())')
 subject_apk=app/build/outputs/apk/debug/app-debug.apk
 test_apk=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 test -f "$subject_apk"
 test -f "$test_apk"
-# connectedAndroidTest may remove its APKs. Reinstall the existing exact files
-# with -r only; never uninstall or clear data to get around a signing problem.
+# The verified suite restored its fresh emulator. Use these same build files
+# and read the installed bytes back independently before seeding any test data.
 timeout 60s "${adb_cmd[@]}" install -r "$subject_apk"
 timeout 60s "${adb_cmd[@]}" install -r -t "$test_apk"
+restart_apks before-seed
 
 run_phase() {
   local phase=$1
@@ -70,10 +75,11 @@ fi
 timeout 30s "${adb_cmd[@]}" shell am start -W -n "$subject_package/de.ernaehrung.demo.MainActivity" > "$device_evidence/process-restart-second-launch.txt"
 timeout 10s "${adb_cmd[@]}" shell pidof "$subject_package" > "$device_evidence/process-restart-second-pid.txt"
 run_phase read
-python3 - "$device_evidence" "$source_sha" "$proof_id" "$subject_apk" "$test_apk" <<'PY'
+restart_apks after-read
+python3 - "$device_evidence" "$source_sha" "$proof_id" "$subject_apk" "$test_apk" "$suite_hash" <<'PY'
 from pathlib import Path
 import sys, json, hashlib, re, uuid
-directory, source, proof, subject_apk, test_apk = sys.argv[1:]
+directory, source, proof, subject_apk, test_apk, suite_hash = sys.argv[1:]
 root = Path(directory)
 first = (root / 'process-restart-first-pid.txt').read_text().strip()
 second = (root / 'process-restart-second-pid.txt').read_text().strip()
@@ -105,6 +111,16 @@ data = dict(format='android-actual-process-restart-v1', status='PASS', sourceCom
                     'private OAuth keystore persistence/replay rejection', 'interrupted OAuth renewal recovery only on explicit action', 'durable automatic-refresh floor/default deny', 'private Gemini key/mode persistence without inference',
                     'synthetic deferred health intervals/raw times/retry/aggregate/disabled consent persist',
                     'same paid item to stock, recipe, production and actual meals with distinct forecast, historical alias and depleted catalog'])
+data['suiteEvidenceSha256'] = suite_hash
+data['installedApkEvidence'] = {}
+for point in ('before-seed', 'after-read'):
+    path = root / ('process-restart-apks-' + point + '.json')
+    raw = path.read_bytes()
+    observed = json.loads(raw)
+    assert observed['phase'] == point and observed['status'] == 'MATCHED' and observed['proofId'] == proof
+    assert observed['suiteSha256'] == suite_hash and int(observed['sdk']) == data['actualSdk']
+    assert all(observed[field] == data[field] for field in ('subjectApkSha256', 'testApkSha256'))
+    data['installedApkEvidence'][point] = {'file': path.name, 'sha256': hashlib.sha256(raw).hexdigest()}
 (root / 'process-restart.json').write_text(json.dumps(data, indent=2) + '\n')
 print('ANDROID_ACTUAL_PROCESS_RESTART_PASS:', data['actualSdk'], first, '->', second)
 PY

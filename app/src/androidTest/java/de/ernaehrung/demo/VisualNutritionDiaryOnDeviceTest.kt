@@ -241,6 +241,7 @@ class VisualNutritionDiaryOnDeviceTest {
                     val untimed = text("Mahlzeiten ohne Uhrzeit: 0")
                     reveal(untimed)
                     device.awaitVisualNode(quality, 5_000)
+                    device.awaitVisualNode(text("1 aktiver Verzehr"), 5_000)
                     mark("day_quality_ready")
                     mark("coverage_inspect")
                     // The individual meal repeats these labels. Read the two visible day rows

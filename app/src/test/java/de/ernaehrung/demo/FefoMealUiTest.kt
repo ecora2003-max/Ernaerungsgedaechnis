@@ -53,14 +53,14 @@ class FefoMealUiTest {
             val version = store.rememberProduct("timed-product", ProductInput("Reis"))
             val location = store.addLocation("timed-location", "Speisekammer", true)
             val older = store.receive("older", BatchInput(version, location, 100_000, day.toString(),
-                useBy = day.plusDays(2).toString(), release = ReleaseStatus.RELEASED), true)
+                useBy = day.plusDays(3).toString(), release = ReleaseStatus.RELEASED), true)
             val reserve = store.receive("reserve", BatchInput(version, location, 100_000, day.toString(),
-                useBy = day.plusDays(4).toString(), release = ReleaseStatus.RELEASED), true)
+                useBy = day.plusDays(5).toString(), release = ReleaseStatus.RELEASED), true)
             clock = at(11)
             val late = store.receive("late", BatchInput(version, location, 100_000, day.toString(),
-                useBy = day.plusDays(1).toString(), release = ReleaseStatus.RELEASED), true)
+                useBy = day.plusDays(2).toString(), release = ReleaseStatus.RELEASED), true)
             store.reviewBatch("new-expiry", BatchReviewInput(older, null, day.toString(), null,
-                day.plusDays(5).toString(), null, null, ReleaseStatus.RELEASED, "Geprüft", "Spätere Prüfung", true), true)
+                day.plusDays(6).toString(), null, null, ReleaseStatus.RELEASED, "Geprüft", "Spätere Prüfung", true), true)
             store.reviewStorageLocation("new-name", StorageLocationReviewInput(location, null, null,
                 "Keller", true, "Spätere Umbenennung"), true)
             clock = at(13)
@@ -83,7 +83,7 @@ class FefoMealUiTest {
             time.performScrollTo().performTextReplacement("09:00")
             rule.waitUntil(25_000) { rule.onAllNodesWithTag("meal_fefo_$older").fetchSemanticsNodes().size == 1 }
             rule.onNodeWithTag("meal_fefo_$older").assertTextContains("Speisekammer", substring = true)
-            rule.onNodeWithText("Verbrauchsdatum: ${day.plusDays(2)} · MHD: unbekannt").assertExists()
+            rule.onNodeWithText("Verbrauchsdatum: ${day.plusDays(3)} · MHD: unbekannt").assertExists()
             rule.onNodeWithTag("meal_fefo_$late").assertDoesNotExist()
             rule.onNodeWithTag("meal_fefo_limit_$late").assertTextContains("Zugang erst nach der Verzehrzeit", substring = true)
             rule.onNodeWithText("Tatsächlich gegessen · lokal speichern").assertIsOff()

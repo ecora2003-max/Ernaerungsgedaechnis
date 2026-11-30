@@ -24,7 +24,9 @@ internal fun shoppingCandidateBudgetAfter(report: ShoppingReport, item: Shopping
     val otherCosts = otherLines.fold(BigInteger.ZERO) { total, line ->
         total + BigInteger.valueOf(line.calculatedCostCents!!)
     }
-    val balance = BigInteger.valueOf(remaining) - otherCosts - BigInteger.valueOf(cost)
+    val basketCost = otherCosts + BigInteger.valueOf(cost)
+    if (basketCost !in BigInteger.ZERO..BigInteger.valueOf(Money.MAX_CENTS)) return null
+    val balance = BigInteger.valueOf(remaining) - basketCost
     return balance.takeIf { it >= BigInteger.valueOf(Long.MIN_VALUE) &&
         it <= BigInteger.valueOf(Long.MAX_VALUE) }?.toLong()
 }
@@ -156,12 +158,13 @@ private fun ShoppingItem(line: ShoppingLine, report: ShoppingReport, blocked: St
             )
         }
         if (comparable.isNotEmpty() && comparable.none { shoppingCandidateBudgetAfter(report, item, it) != null }) {
-            Hint("Budgetwirkung nicht berechenbar: Budgetausgaben müssen vollständig abgeglichen, Planbedarf geklärt und alle weiteren Listenpositionen bepreist sein.")
+            Hint("Budgetwirkung nicht berechenbar: Budgetausgaben müssen vollständig abgeglichen, Planbedarf geklärt, alle Listenpositionen bepreist und der Gesamtbetrag darstellbar sein.")
         }
         comparable.forEach { candidate ->
             val offer = candidate.offer!!
+            val packCount = if (candidate.exactPackCount == 1L) "1 Packung" else "${candidate.exactPackCount} Packungen"
             Text(
-                "${offer.merchant ?: "Händler unbekannt"} · ${candidate.exactPackCount} Packungen · " +
+                "${offer.merchant ?: "Händler unbekannt"} · $packCount · " +
                     "${Money.format(candidate.costCents!!)} für die bekannte Fehlmenge" +
                     " · Überschuss ${candidate.surplus?.let(Amounts::format) ?: "ungeklärt"} ${item.need.unit.label}" +
                     if (offer.id == selected) " · zur Prüfung ausgewählt" else "",

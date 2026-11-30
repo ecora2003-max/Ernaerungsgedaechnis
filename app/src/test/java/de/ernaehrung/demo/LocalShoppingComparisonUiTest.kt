@@ -114,7 +114,10 @@ class LocalShoppingComparisonUiTest {
         rule.onNodeWithTag("shopping_cheapest_$version").performScrollTo()
             .assertTextContains("3,50 €", substring = true)
         rule.onNodeWithTag("shopping_comparison_$cheaper").performScrollTo()
-            .assertTextContains("Markt B", substring = true)
+            .assertTextContains("Markt B · 1 Packung ·", substring = true)
+        val smallerPack = item.quotes.single { it.costCents == 398L }.offer!!.id
+        rule.onNodeWithTag("shopping_comparison_$smallerPack").performScrollTo()
+            .assertTextContains("Markt A · 2 Packungen ·", substring = true)
         tap("Eigene vergangene Bezahlpreise ansehen")
         rule.waitUntil(15_000) {
             rule.waitForIdle()
@@ -215,6 +218,42 @@ class LocalShoppingComparisonUiTest {
             assertEquals(countBefore, database.foodDao().operationCount())
             assertTrue(database.foodDao().purchases().isEmpty())
         }
+    }
+
+    @Test fun candidateBudgetAndSavedBasketShareTheSameMoneyRange() = runBlocking {
+        val database = database().also { db = it }
+        val store = FoodStore(database) { now }
+        val day = "2026-10-30"
+        val first = plan(store)
+        val second = store.rememberProduct("second", ProductInput("Zweiter Artikel"))
+        store.savePlan("other-need", PlanInput("Zweiter Bedarf", day, day,
+            listOf(PlanEntryInput("one", day, PlanKind.DIRECT_CONSUMPTION, second,
+                amount = 1_000L, unit = BaseUnit.GRAM)), "Geprüft"))
+        fun pack(v: String, size: Long, cents: Long) = PriceInput(v, "Testmarkt", day, size, cents,
+            true, true, "Nutzbares Packungsgewicht", day, day, true, "Synthetischer Grenzfall")
+        val highest = store.savePrice("max", pack(first, 350_000L, Money.MAX_CENTS))
+        val lower = store.savePrice("lower", pack(first, 350_000L, Money.MAX_CENTS - 1))
+        val cent = store.savePrice("cent", pack(second, 1_000L, 1))
+        val budget = store.saveBudget("budget", BudgetInput("Budget", day, day, 500, true, "Geprüft"))
+        val scope = ShoppingScope(day, day, day, budget)
+        val expenses = store.expenseReport(ExpenseScope(day, day))
+        store.setExpenseStatus("complete", ExpenseStatusInput(expenses.scope, true, expenses.snapshot, "Abgeglichen"), true)
+        suspend fun select(v: String, offer: String) {
+            val line = store.shoppingReport(scope).items.single { it.need.versionId == v }
+            store.markShopping("choose-$offer", ShoppingMarkInput(scope, v, offer, false, line.snapshot))
+        }
+        select(first, highest)
+        select(second, cent)
+        val over = store.shoppingReport(scope)
+        val line = over.items.single { it.need.versionId == first }
+        assertNull(over.estimatedTotalCents)
+        assertNull(shoppingCandidateBudgetAfter(over, line, line.quotes.single { it.offer?.id == highest }))
+        val allowed = shoppingCandidateBudgetAfter(over, line, line.quotes.single { it.offer?.id == lower })
+        assertEquals(500L - Money.MAX_CENTS, allowed)
+        select(first, lower)
+        val atLimit = store.shoppingReport(scope)
+        assertEquals(Money.MAX_CENTS, atLimit.estimatedTotalCents)
+        assertEquals(allowed, atLimit.budget.afterPlannedCents)
     }
 
     @Test fun reconciledBudgetPreviewsPackChoicesWithoutAnyPurchase() {
