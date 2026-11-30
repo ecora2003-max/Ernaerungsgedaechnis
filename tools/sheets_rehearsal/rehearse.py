@@ -1,4 +1,4 @@
-"""Rehearse a synthetic catalogue projection against Room 20, always in memory."""
+"""Rehearse synthetic catalogue, recipe and storage projections on a disposable Room 20 schema."""
 
 import json
 import sqlite3
@@ -18,8 +18,12 @@ FIELDS = {
     "Artikel": "product_key version_key revision label barcode base_unit pack_milliunits basis_milliunits created_at recorded_at reason".split(),
     "Produktalias": "key product_key version_key label barcode recorded_at".split(),
     "Preise": "key version_key observed_on currency cents".split(),
+    "Rezepte": "recipe_key version_key revision label yield_milliportions steps active_minutes total_minutes meal_prep created_at recorded_at reason".split(),
+    "Zutaten": "recipe_version_key position product_version_key amount_milliunits unit note".split(),
+    "Lager": "key label".split(),
 }
-TARGETS = ("products", "product_versions", "product_aliases", "price_observations")
+TARGETS = ("products", "product_versions", "product_aliases", "price_observations",
+           "recipes", "recipe_versions", "recipe_ingredients", "storage_locations")
 MAX_AMOUNT = 1_000_000_000_000  # Amounts.MAX and Money.MAX_CENTS
 
 
@@ -53,7 +57,10 @@ def validate_inventory(fixture):
         for row in rows:
             if not isinstance(row, dict) or set(row) != set(FIELDS[sheet]):
                 raise ValueError(f"{sheet}: wrong synthetic columns")
-            key = identifier(row["version_key" if sheet == "Artikel" else "key"])
+            if sheet == "Zutaten":
+                key = (identifier(row["recipe_version_key"]), integer(row["position"], 0, 2**31 - 1))
+            else:
+                key = identifier(row["version_key" if sheet in ("Artikel", "Rezepte") else "key"])
             if key in seen:
                 raise ValueError(f"{sheet}: duplicate row key {key}")
             seen.add(key)
@@ -90,15 +97,17 @@ def create_schema(db):
         db.execute(statement)
 
 
-def stage_row(db, table, **row):
+def stage_row(db, table, key_fields=("id",), **row):
     # Only our mappings supply SQL identifiers. All values from the fixture are parameters.
     columns = ", ".join(row)
-    current = db.execute(f"SELECT {columns} FROM {table} WHERE id = ?", (row["id"],)).fetchone()
+    predicate = " AND ".join(f"{key} = ?" for key in key_fields)
+    key_values = tuple(row[key] for key in key_fields)
+    current = db.execute(f"SELECT {columns} FROM {table} WHERE {predicate}", key_values).fetchone()
     if current is None:
         placeholders = ", ".join("?" for _ in row)
         db.execute(f"INSERT INTO {table} ({columns}) VALUES ({placeholders})", tuple(row.values()))
     elif current != tuple(row.values()):
-        raise ValueError(f"{table}: conflicting values for key {row['id']}")
+        raise ValueError(f"{table}: conflicting values for key {key_values}")
 
 
 def stage(db, sheets):
@@ -131,21 +140,104 @@ def stage(db, sheets):
                   observedOn=day, totalCents=None if cents is None else integer(cents, 0, MAX_AMOUNT),
                   currency="EUR", **provenance)
 
+    # Historical recipe versions must link to exact article versions, without production or stock entries.
+    recipe_records = {row["version_key"]: row for row in sheets["Rezepte"]}
+    products = {row["version_key"]: row for row in sheets["Artikel"]}
+    grouped = {key: [] for key in recipe_records}
+    for row in sheets["Zutaten"]:
+        recipe_key = identifier(row["recipe_version_key"])
+        product_key = identifier(row["product_version_key"])
+        if recipe_key not in grouped or product_key not in products:
+            raise ValueError("Orphan synthetic recipe ingredient")
+        product = products[product_key]
+        if row["unit"] != product["base_unit"]:
+            raise ValueError("Recipe ingredient unit differs from its exact product version")
+        if timestamp(product["recorded_at"]) > timestamp(recipe_records[recipe_key]["recorded_at"]):
+            raise ValueError("Ingredient product version did not yet exist at recipe recording")
+        grouped[recipe_key].append(row)
+    for row in sheets["Rezepte"]:
+        version_key = identifier(row["version_key"])
+        recipe_id = identifier(row["recipe_key"])
+        created, recorded = timestamp(row["created_at"]), timestamp(row["recorded_at"])
+        if recorded < created or not isinstance(row["steps"], str) or type(row["meal_prep"]) is not bool:
+            raise ValueError("Invalid synthetic recipe chronology or metadata")
+        active, total = row["active_minutes"], row["total_minutes"]
+        if active is not None:
+            integer(active, 0, 2**31 - 1)
+        if total is not None:
+            integer(total, 0, 2**31 - 1)
+        if active is not None and total is not None and active > total:
+            raise ValueError("Recipe active preparation time exceeds total")
+        ingredients = grouped[version_key]
+        if (not ingredients or sorted(ingredient["position"] for ingredient in ingredients) != list(range(len(ingredients)))
+                or len({ingredient["product_version_key"] for ingredient in ingredients}) != len(ingredients)):
+            raise ValueError("Recipe ingredients require contiguous positions and distinct product versions")
+        stage_row(db, "recipes", id=recipe_id, createdAt=created)
+        stage_row(db, "recipe_versions", id=version_key, recipeId=recipe_id,
+                  revision=integer(row["revision"], 1, 2**31 - 1), name=identifier(row["label"]),
+                  yieldPortions=integer(row["yield_milliportions"], 1, MAX_AMOUNT),
+                  portionWeightGrams=None, steps=row["steps"], activeMinutes=active, totalMinutes=total,
+                  mealPrep=int(row["meal_prep"]), storageInstructions=None, safetySource=None,
+                  quality="UNKNOWN", recordedAt=recorded, changeReason=identifier(row["reason"]))
+        for ingredient in ingredients:
+            amount = ingredient["amount_milliunits"]
+            note = ingredient["note"]
+            if note is not None and not isinstance(note, str):
+                raise ValueError("Invalid recipe ingredient note")
+            stage_row(db, "recipe_ingredients", key_fields=("recipeVersionId", "position"),
+                      recipeVersionId=version_key, position=ingredient["position"],
+                      productVersionId=ingredient["product_version_key"],
+                      amount=None if amount is None else integer(amount, 1, MAX_AMOUNT),
+                      unit=ingredient["unit"], note=note)
+
+    # A name alone is not evidence that a location or its capacity was confirmed.
+    for row in sheets["Lager"]:
+        stage_row(db, "storage_locations", id=row["key"], name=identifier(row["label"]),
+                  confirmed=0, usableCapacityMl=None, temperatureCelsius=None)
+
 
 def check_projection(db, sheets):
     expected_counts = (
         len({row["product_key"] for row in sheets["Artikel"]}), len(sheets["Artikel"]),
         len(sheets["Produktalias"]), len(sheets["Preise"]),
+        len({row["recipe_key"] for row in sheets["Rezepte"]}), len(sheets["Rezepte"]),
+        len(sheets["Zutaten"]), len(sheets["Lager"]),
     )
     counts = {table: db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] for table in TARGETS}
     if tuple(counts.values()) != expected_counts or db.execute("PRAGMA foreign_key_check").fetchall():
         raise ValueError("Row-count or foreign-key reconciliation failed")
+    # The rehearsal projects complete histories. Room's unique identity/revision index
+    # rejects duplicate revisions, while FoodStore and KitchenOperations append from 1.
+    for table, identity in (("product_versions", "productId"), ("recipe_versions", "recipeId")):
+        gap = db.execute(f"SELECT 1 FROM {table} GROUP BY {identity} "
+                         "HAVING MIN(revision) <> 1 OR MAX(revision) <> COUNT(*) LIMIT 1").fetchone()
+        if gap:
+            raise ValueError(f"{table}: incomplete revision sequence")
+    if db.execute("SELECT 1 FROM product_versions GROUP BY productId "
+                  "HAVING COUNT(DISTINCT baseUnit) > 1 LIMIT 1").fetchone():
+        raise ValueError("Inconsistent product base unit across revisions")
+    if db.execute("""
+        SELECT 1 FROM recipe_versions AS current
+        JOIN recipe_versions AS previous ON previous.recipeId = current.recipeId
+          AND previous.revision = current.revision - 1
+        WHERE current.recordedAt < previous.recordedAt LIMIT 1
+    """).fetchone():
+        raise ValueError("A recipe revision predates its predecessor")
     known = [row["cents"] for row in sheets["Preise"] if row["cents"] is not None]
     known_count, cents = db.execute("SELECT COUNT(totalCents), SUM(totalCents) FROM price_observations").fetchone()
     if (known_count, cents) != (len(known), sum(known) if known else None):
         raise ValueError("Price-cent reconciliation failed")
+    # Reconcile each historical ingredient, not just aggregate totals across incompatible units.
+    expected_items = sorted((row["recipe_version_key"], row["position"], row["product_version_key"],
+                             row["amount_milliunits"], row["unit"], row["note"]) for row in sheets["Zutaten"])
+    actual_items = db.execute("SELECT recipeVersionId, position, productVersionId, amount, unit, note "
+                              "FROM recipe_ingredients ORDER BY recipeVersionId, position").fetchall()
+    if actual_items != expected_items:
+        raise ValueError("Recipe ingredient version/amount reconciliation failed")
     return {"target_rows": counts, "known_prices": known_count, "unknown_prices": len(sheets["Preise"]) - known_count,
-            "known_price_cents_checksum": cents}
+            "known_price_cents_checksum": cents,
+            "known_ingredient_amounts": sum(row["amount_milliunits"] is not None for row in sheets["Zutaten"]),
+            "unknown_ingredient_amounts": sum(row["amount_milliunits"] is None for row in sheets["Zutaten"])}
 
 
 def snapshot(db):

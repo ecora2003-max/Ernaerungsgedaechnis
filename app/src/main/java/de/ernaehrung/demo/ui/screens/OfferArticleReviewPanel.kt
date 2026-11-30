@@ -36,13 +36,15 @@ internal fun OfferArticleReviewPanel(model: LiveOffersViewModel, offer: LiveOffe
     var identity by remember(offer) { mutableStateOf(false) }
     var pack by remember(offer) { mutableStateOf(false) }
     var conditions by remember(offer) { mutableStateOf(false) }
+    var depositForWholeOffer by remember(offer, scope, selected, amount, count, basis) { mutableStateOf(false) }
     var attributes by remember(offer) { mutableStateOf<Map<String, String>>(emptyMap()) }
     var prompt by remember { mutableStateOf<ArticlePrompt?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var alive by remember { mutableStateOf(true) }
     val draft = runCatching { LiveArticleReviewDraft(selected, type, requireNotNull(amount.toLongOrNull()),
         requireNotNull(count.toLongOrNull()), basis, when (organic) { "yes" -> true; "no" -> false; else -> null },
-        LocalDate.parse(from), LocalDate.parse(until), attributes.filterValues { it.isNotBlank() }, identity, pack, conditions) }.getOrNull()
+        LocalDate.parse(from), LocalDate.parse(until), attributes.filterValues { it.isNotBlank() }, identity, pack, conditions,
+        depositForWholeOffer) }.getOrNull()
     val latestDraft by rememberUpdatedState(draft)
     val latestOffer by rememberUpdatedState(offer)
     val latestEnabled by rememberUpdatedState(enabled)
@@ -63,7 +65,7 @@ internal fun OfferArticleReviewPanel(model: LiveOffersViewModel, offer: LiveOffe
             model.acceptArticleReview(completed.challenge.id, proof); latestClose()
         } else {
             completed?.let { model.cancelArticleReview(it.challenge.id) }
-            identity = false; pack = false; conditions = false
+            identity = false; pack = false; conditions = false; depositForWholeOffer = false
             error = "Gerätebestätigung abgebrochen oder Artikelprüfung geändert. Erneut ausdrücklich prüfen."
         }
     }
@@ -98,6 +100,11 @@ internal fun OfferArticleReviewPanel(model: LiveOffersViewModel, offer: LiveOffe
         Check("Einzelmenge, Packungszahl und Mengenbasis geprüft", pack) { pack = it }
         offer.conditions?.let { Text("Quellbedingungen: $it") }
         Check("Preisbedingungen, Filiale und Gültigkeit für diesen Einkauf geprüft", conditions) { conditions = it }
+        offer.depositCents?.let { cents ->
+            Check("Pfand von ${Money.format(cents)} für genau ein vollständiges Angebotsgebinde geprüft", depositForWholeOffer) {
+                depositForWholeOffer = it
+            }
+        }
         Button({
             val reviewed = draft ?: return@Button
             val guard = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
@@ -112,7 +119,7 @@ internal fun OfferArticleReviewPanel(model: LiveOffersViewModel, offer: LiveOffe
                     prompt = ArticlePrompt(challenge, reviewed, offer); error = null
                     runCatching { launcher.launch(intent) }.onFailure {
                         prompt = null; model.cancelArticleReview(challenge.id)
-                        identity = false; pack = false; conditions = false
+                        identity = false; pack = false; conditions = false; depositForWholeOffer = false
                         error = "Gerätebestätigung konnte nicht gestartet werden."
                     }
                 }

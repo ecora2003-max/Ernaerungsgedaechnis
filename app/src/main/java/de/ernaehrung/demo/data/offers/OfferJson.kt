@@ -176,13 +176,25 @@ internal object PublishedOfferDecoders {
             val price = OfferJson.objectValue(row["currentPrice"])
             val amount = if (price == null) OfferJson.euroCents(row["currentPrice"]) else OfferJson.euroCents(price["priceValue"] ?: price["amountRelevant"])
             fun priceDate(p: Map<String, Any?>?, key: String) = date(p?.get(key + "LocalDate")) ?: date(p?.get(key))
-            var from = priceDate(price, "validFrom"); var until = priceDate(price, "validUntil")
-            if (from == null || until == null) {
-                val matches = (row["promotionPrices"] as? List<*>).orEmpty().mapNotNull(OfferJson::objectValue)
-                    .filter { amount != null && OfferJson.euroCents(it["priceValue"]) == amount && priceDate(it, "validFrom") != null && priceDate(it, "validUntil") != null }
-                    .distinctBy { priceDate(it, "validFrom") to priceDate(it, "validUntil") }
-                if (matches.size == 1) { from = priceDate(matches.single(), "validFrom"); until = priceDate(matches.single(), "validUntil") }
-            }
+            val knownFrom = priceDate(price, "validFrom")
+            val knownUntil = priceDate(price, "validUntil")
+            val promotionWindow = if (amount != null && (knownFrom == null || knownUntil == null)) {
+                (row["promotionPrices"] as? List<*>).orEmpty().mapNotNull(OfferJson::objectValue)
+                    .filter { OfferJson.euroCents(it["priceValue"]) == amount }
+                    .map { priceDate(it, "validFrom") to priceDate(it, "validUntil") }
+                    .filter { (start, end) ->
+                        val earliest = knownFrom ?: start
+                        val latest = knownUntil ?: end
+                        (knownFrom == null || start == null || knownFrom == start) &&
+                            (knownUntil == null || end == null || knownUntil == end) &&
+                            (earliest == null || latest == null || earliest <= latest)
+                    }
+                    .distinct().singleOrNull()?.let { (start, end) ->
+                        if (start != null && end != null && start <= end) start to end else null
+                    }
+            } else null
+            val from = knownFrom ?: promotionWindow?.first
+            val until = knownUntil ?: promotionWindow?.second
             if (from != null && until != null && until < from) return@mapNotNull null
             val deposit = OfferJson.euroCents(row["depositValue"])?.takeIf { cents ->
                 when (row["isDepositProduct"]) {

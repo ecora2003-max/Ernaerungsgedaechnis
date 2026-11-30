@@ -42,15 +42,29 @@ internal fun TrainingJournalScreen(onOpenFitness: () -> Unit,
     val writer = rememberManualWorkoutModel()
     val write by writer.state.collectAsStateWithLifecycle()
     var operation by rememberSaveable { mutableStateOf<String?>(null) }
+    var correctionOperation by rememberSaveable { mutableStateOf(false) }
     var correcting by remember { mutableStateOf<ManualWorkoutVersionEntity?>(null) }
     var legacyCorrection by remember { mutableStateOf<TrainingEventEntity?>(null) }
     var expanded by remember { mutableStateOf<String?>(null) }
+    val initialPurgeRevision = remember(writer) { write.purgeRevision }
+    fun closeEditor() {
+        operation = null
+        correctionOperation = false
+        correcting = null
+        legacyCorrection = null
+    }
     LaunchedEffect(operation) { operation?.let(writer::openOperation) }
     LaunchedEffect(write.purgeRevision) {
-        if (write.purgeRevision > 0) { operation = null; correcting = null; legacyCorrection = null; expanded = null }
+        if (write.purgeRevision > initialPurgeRevision) {
+            closeEditor()
+            expanded = null
+        }
     }
     fun begin(row: ManualWorkoutVersionEntity? = null, legacy: TrainingEventEntity? = null) {
-        correcting = row; legacyCorrection = legacy; operation = "workout-${UUID.randomUUID()}"
+        correcting = row
+        legacyCorrection = legacy
+        correctionOperation = row != null || legacy != null
+        operation = "workout-${UUID.randomUUID()}"
     }
     var shown by remember { mutableIntStateOf(20) }
     val current = snapshot?.imported.orEmpty().filter { it.visible }
@@ -77,6 +91,11 @@ internal fun TrainingJournalScreen(onOpenFitness: () -> Unit,
             if (write.keyChecked && write.key == opKey && write.run?.kind != "OPEN") {
                 Text(if (write.run?.kind == "SAVE") "Trainingsversion bereits gespeichert. Derselbe Vorgang erzeugt keine zweite Buchung."
                     else "Dieser Vorgang ist abgeschlossen oder nach einer Löschung gesperrt.", Modifier.testTag("workout_saved"))
+            } else if (correctionOperation && correcting == null && legacyCorrection == null) {
+                if (keyReady && write.run?.kind == "OPEN") {
+                    Text("Korrektur unterbrochen. Wähle das zu korrigierende Training erneut im Journal aus.",
+                        Modifier.testTag("workout_correction_interrupted"))
+                }
             } else key(opKey) {
                 val predecessorCurrent = (correcting == null || manual.any { it.id == correcting?.id }) &&
                     (legacyCorrection == null || snapshot?.let { s -> s.legacy.any { it.id == legacyCorrection?.id } && legacyCorrection?.id !in s.correctedLegacyIds } == true)
@@ -96,7 +115,7 @@ internal fun TrainingJournalScreen(onOpenFitness: () -> Unit,
             }
             if (!write.keyChecked && !write.busy) OutlinedButton({ writer.openOperation(opKey) },
                 Modifier.testTag("workout_retry_key")) { Text("Vorgangsstatus erneut prüfen") }
-            OutlinedButton({ operation = null; correcting = null; legacyCorrection = null }, enabled = !write.busy && keyReady) { Text("Formular schließen") }
+            OutlinedButton({ closeEditor() }, enabled = !write.busy && keyReady) { Text("Formular schließen") }
         }
         when {
             state.readError -> {

@@ -19,7 +19,7 @@ import kotlinx.coroutines.flow.transformLatest
 
 internal data class LiveOfferSelection(val offer: LiveOffer, val scope: LiveOfferScope, val authorization: LiveSourceGrant)
 internal data class LiveNeedPreview(val offerId: String, val report: ShoppingReport,
-    val line: ShoppingLine, val packs: PackCalculation)
+    val line: ShoppingLine, val quote: LiveNeedQuote)
 internal data class LiveComparisonSource(val scope: LiveOfferScope, val result: LiveRefreshResult? = null)
 internal data class LiveOffersUiState(val busy: Boolean = false, val scope: LiveOfferScope? = null,
     val result: LiveRefreshResult? = null, val message: String? = null, val connection: KnusprConnectionInfo? = null,

@@ -33,6 +33,8 @@ class VisualFitnessCoverageOnDeviceTest {
     private val target = instrumentation.targetContext
     private val device = UiDevice.getInstance(instrumentation)
     private val timeout = 10_000L
+    // In the recorded API 35 run the ten-second accessibility budget expired during the day scroll.
+    private val scrollTimeout = 30_000L
 
     private fun text(label: String) = By.pkg(target.packageName).text(label)
 
@@ -47,24 +49,36 @@ class VisualFitnessCoverageOnDeviceTest {
     }
 
     // Short forward swipes keep the date, coverage and adjacent overlap text in view together.
+    // The bounded scroll phase is separate from navigation/read timeouts: each accessibility
+    // lookup can wait for the real scrolling composition to settle while screenrecord runs.
     private fun scrollTo(label: String) {
-        val deadline = SystemClock.uptimeMillis() + timeout
+        val started = SystemClock.uptimeMillis()
+        val deadline = started + scrollTimeout
         val selector = text(label)
         val list = By.pkg(target.packageName).scrollable(true)
-        do {
+        var swipes = 0
+        while (true) {
             val row = bounds(selector)
             val viewport = bounds(list)
-            if (row != null && (viewport == null || row.bottom < viewport.bottom - 8)) return
+            if (row != null && (viewport == null || row.bottom < viewport.bottom - 8)) {
+                Log.i("EG_VISUAL_SCROLL", "Revealed $label after $swipes swipes in ${SystemClock.uptimeMillis() - started}ms")
+                return
+            }
+            // Check the actual destination once more after the final gesture, even when the
+            // previous wait crossed the deadline. Never report success just because time elapsed.
+            if (SystemClock.uptimeMillis() >= deadline || swipes >= 16) {
+                throw AssertionError("Unable to reveal $label after $swipes swipes; row=$row viewport=$viewport")
+            }
             if (viewport == null) {
                 SystemClock.sleep(60)
             } else {
                 val x = viewport.centerX()
                 val y = viewport.centerY()
                 assertTrue(device.swipe(x, y + viewport.height() / 4, x, y, 35))
+                swipes++
                 device.waitForIdle(250)
             }
-        } while (SystemClock.uptimeMillis() < deadline)
-        throw AssertionError("Unable to reveal $label")
+        }
     }
 
     private fun tap(selector: BySelector, marker: String) {

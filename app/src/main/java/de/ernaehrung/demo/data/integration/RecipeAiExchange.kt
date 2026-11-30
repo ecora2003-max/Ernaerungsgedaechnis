@@ -111,13 +111,14 @@ internal object RecipeAiExchange {
         RecipeDraftContractV1.requireValid(template)
         val ids = input.products.map { it.versionId }.toSet()
         fun snapshot(value: Context.Snapshot?): Any? = value?.let {
+            // Even the order of disclosed quantities must be independent of private lot IDs.
             val selected = it.lines.filter { line -> line.versionId in ids }
+                .sortedWith(compareBy({ line -> line.versionId }, { line -> line.unit }, { line -> line.amountMilli }))
             mapOf("capturedAt" to it.capturedAt.toString(),
                 "coverage" to ("Stand ${AppCalendar.today(it.capturedAt)} (Europe/Berlin). " +
                     "Nach Tageswechsel lokalen Kontext erneut prüfen. Nur ausdrücklich ausgewählte Produktversionen. " +
                     "Nicht übermittelte Zeilen sind unbekannt, nicht leer."),
-                "withheldLineCount" to (it.lines.size - selected.size),
-                "selectedProductLines" to selected.sortedBy { line -> line.identity }.map { line ->
+                "selectedProductLines" to selected.map { line ->
                     // No receipt IDs, batch IDs, retailer/store IDs or historical prices.
                     mapOf("productVersionId" to line.versionId, "amountMilli" to line.amountMilli,
                         "unit" to line.unit, "quantityMeaning" to "amountMilli / 1000 in unit; null = unbekannt; 0 = bekannte Null")

@@ -69,6 +69,7 @@ internal class DirectRecipeAiViewModel(context: Context,
             "CLOUD_BILLING" -> "Gemini verlangt eine Prüfung der Abrechnung. Öffne die Abrechnung deines Google-Projekts."
             "CLOUD_NETWORK_UNAVAILABLE" -> "Die Gemini API ist über das aktuelle Netz gerade nicht erreichbar."
             "CLOUD_REQUEST_STALE" -> "Anfrage oder Kontext ist inzwischen abgelaufen. Bereite eine neue Anfrage vor und bestätige die Übertragung erneut."
+            "NANO_REQUEST_STALE" -> "Prüfe den lokalen Kontext und bereite die Nano-Anfrage erneut vor."
             "CLOUD_REQUEST_REJECTED" -> "Gemini hat die Anfrage abgewiesen. Prüfe Modell und Anfrage vor einem neuen Versuch."
             "MODEL_TIMEOUT" -> "Der Modellaufruf hat zu lange gedauert. Prüfe den Status vor einem erneuten Versuch."
             "REQUEST_TOO_LARGE" -> "Der vorbereitete Auftrag ist für das lokale Modell zu lang. Wähle weniger Produktversionen oder kürze den Wunsch."
@@ -146,7 +147,9 @@ internal class DirectRecipeAiViewModel(context: Context,
                 if (config.revision != current.revision || config.model != current.selectedCloudModel) throw DirectModelFailure("CLOUD_CONFIGURATION_CHANGED")
                 withTimeout(120_000) { cloud.generate(requireNotNull(config.key), request, inputBinding, config.revision,
                     requireNotNull(config.model), consent ?: throw DirectModelFailure("CLOUD_CONSENT_REQUIRED")) }
-            } else nano.generate(current.mode, request.prompt)
+            } else nano.generate(current.mode, request) {
+                inputBinding.takeIf { generation == expected && mutable.value.binding == current.binding }
+            }
             if (generation == expected && mutable.value.binding == current.binding) mutable.value = mutable.value.copy(
                 completed = DirectRecipeCompletion(UUID.randomUUID().toString(), request.requestId, inputBinding, current.binding, reply),
                 message = "Antwort vom ausgewählten Modell erhalten. Die unabhängige v1-Prüfung und Zutatenfreigabe folgen; keine Buchung.")

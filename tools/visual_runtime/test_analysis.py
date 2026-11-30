@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 from analyze import MAGIC, analyze, read_events, read_frame_clock
-from scenarios import BACKUP, CATALOG, FITNESS
+from scenarios import BACKUP, CATALOG, CATALOG_IME_SCROLL, FITNESS
 
 
 class ClockTest(unittest.TestCase):
@@ -103,6 +103,35 @@ class ClockTest(unittest.TestCase):
             self.assertGreaterEqual(scroll["changedFrames"], 2)
             with self.assertRaisesRegex(ValueError, "requested Android scenario"):
                 analyze(root, {}, CATALOG)
+
+            ime = CATALOG_IME_SCROLL
+            proof.update(scenario=ime.name, testClass=ime.test_class, testMethod=ime.method)
+            (root / "capture.json").write_text(json.dumps(proof))
+            # Ordinary catalog navigation cannot satisfy the extra open-keyboard scroll.
+            with self.assertRaises(ValueError):
+                read_events("\n".join(f"{event} {i + 1}" for i, event in enumerate(CATALOG.events)), ime)
+            event_ticks = [ticks[1 + i * 4] for i in range(len(ime.events))]
+
+            def ime_log():
+                return "\n".join(f"{event} {when}" for event, when in zip(ime.events, event_ticks))
+
+            with self.assertRaises(ValueError):
+                read_events(ime_log().rsplit("\n", 1)[0], ime)
+            log_path.write_text(ime_log())
+            result = {}
+            analyze(root, result, ime)
+            self.assertEqual(result["status"], "RECORDED_AND_ALIGNED")
+            self.assertEqual(len(result["phases"]), 7)
+            for start in ime.scroll_starts:
+                phase = next(p for p in result["phases"] if p["from"] == start)
+                self.assertGreaterEqual(phase["changedFrames"], 2)
+                i = ime.events.index(start)
+                original = event_ticks[i + 1]
+                event_ticks[i + 1] = event_ticks[i] + 1
+                log_path.write_text(ime_log())
+                with self.assertRaisesRegex(ValueError, f"Insufficient recorded motion for {start}"):
+                    analyze(root, {}, ime)
+                event_ticks[i + 1] = original
 
 
 if __name__ == "__main__":

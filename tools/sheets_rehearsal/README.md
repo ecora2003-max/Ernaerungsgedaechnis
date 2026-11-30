@@ -14,8 +14,11 @@ python3 -m unittest discover -s tools/sheets_rehearsal
 | Artikel | Produktschlüssel und Versionsschlüssel bleiben getrennt. Gleiche Namen können verschiedene Produkte bezeichnen. Revision, Änderungsgrund, Zeit, Einheit, Mengenbasis und historische Packungsgröße bleiben je Fassung erhalten. |
 | Produktalias | Alias-ID und Produktschlüssel bleiben erhalten. Ein optionaler Versionsschlüssel muss zu genau diesem Produkt gehören. Barcodes bleiben Zeichenketten. |
 | Preise | Beobachtungs-ID und Versionsschlüssel bleiben erhalten. EUR-Cents sind ganzzahlig. Ein unbekannter Betrag bleibt NULL. Die Summe der bekannten Testbeträge dient ausschließlich der technischen Abstimmung. |
-| Übrige 20 Blätter | Nur im Inventar enthalten. Bei befüllten Zeilen bricht die Probe ab. |
+| Rezepte | Rezeptidentität, historische Fassungen, Ertrag, Zubereitung und bekannte oder unbekannte Zeitangaben werden ohne Produktion oder Buchung abgebildet. |
+| Zutaten | Jede Zeile bindet die genaue Rezept- und Produktversion, Position, Einheit, bekannte positive Menge oder unbekannten Wert. Spätere Produktversionen und verwaiste Referenzen werden abgelehnt. Produkt-/Rezepthistorien verlangen lückenlose Revisionen und stabile Produktbasiseinheiten; Rezeptfolgefassungen werden nicht rückdatiert. |
+| Lager | Namensbasierter Lagerort bleibt unbestätigt, ohne angenommene Kapazität oder Temperatur. |
+| Übrige 17 Blätter | Nur im Inventar enthalten. Bei befüllten Zeilen bricht die Probe ab. |
 
-Die Probe vergleicht Quell- und Zielanzahlen, Fremdschlüssel, bekannte Cent-Summe und Zahl der fehlenden Preise. Beim zweiten Durchlauf müssen alle projizierten Felder identisch sein und die Zahl der SQLite-Schreibvorgänge darf sich nicht erhöhen. Jede Änderung außerhalb der vier Zieltabellen führt zum Fehler. Auch im Erfolgsfall macht die Probe die gesamte Projektion rückgängig und vergleicht anschließend alle Tabellen mit dem Ausgangsstand.
+Die Probe vergleicht Quell- und Zielanzahlen, Fremdschlüssel, bekannte Cent-Summe, Zahl der fehlenden Preise und jede historische Zutatenzeile. Beim zweiten Durchlauf müssen alle projizierten Felder identisch sein und die Zahl der SQLite-Schreibvorgänge darf sich nicht erhöhen. Jede Änderung außerhalb der acht Zieltabellen führt zum Fehler. Auch im Erfolgsfall macht die Probe die gesamte Projektion rückgängig und vergleicht anschließend alle Tabellen mit dem Ausgangsstand.
 
 Offen bleiben der geprüfte Spalten- und Schlüsselvertrag des tatsächlichen Exports, Zuordnungen und Abgleich aller fachlichen Daten sowie eine separat bestätigte Produktivübernahme mit geprüftem Rückweg. Die Probe überträgt keine Daten an Sheets oder an eine App-Datenbank.

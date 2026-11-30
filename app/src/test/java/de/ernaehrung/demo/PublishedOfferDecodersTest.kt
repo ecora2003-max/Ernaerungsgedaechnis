@@ -1,5 +1,6 @@
 package de.ernaehrung.demo
 
+import de.eg.recipe.JsonOutput
 import de.ernaehrung.demo.data.offers.*
 import java.time.Instant
 import java.time.LocalDate
@@ -25,6 +26,42 @@ class PublishedOfferDecodersTest {
         assertEquals(LiveOfferApplicability.CHAIN_REPORTED, row.applicability); assertNull(row.storeId)
         assertEquals(LiveOfferKind.PROMOTION, row.kind); assertNull(row.quantityBasis)
         assertTrue(runCatching { PublishedOfferDecoders.aldiNordNext(raw.replace("\"week\":\"next\"", "\"week\":\"next\",\"storeId\":\"injected\""), "synthetic", at, "https://feed.example.test/offers") }.isFailure)
+    }
+
+    private fun price(from: LocalDate?, until: LocalDate?, euros: String = "1.99") = buildMap {
+        put("priceValue", euros)
+        from?.let { put("validFromLocalDate", it.toString()) }
+        until?.let { put("validUntilLocalDate", it.toString()) }
+    }
+
+    private fun aldiNordWindow(current: Map<String, String>, vararg promos: Map<String, String>): Pair<LocalDate?, LocalDate?> {
+        val row = JsonOutput.encode(mapOf("name" to "Testartikel", "currentPrice" to current, "promotionPrices" to promos.toList()))
+        val raw = """{"props":{"pageProps":{"apiData":[["OFFER_GET",{"req":{"week":"current"},"res":{"algoliaDataMap":{"one":$row}}}]]}}}"""
+        val offer = PublishedOfferDecoders.aldiNordCurrent(raw, "synthetic", at, "https://feed.example.test/offers").single()
+        return offer.validFrom to offer.validUntil
+    }
+
+    @Test fun samePriceInAnotherWeekCannotOverwriteAPublishedStartOrEnd() {
+        val start = LocalDate.parse("2026-11-30"); val end = start.plusDays(5)
+        val previous = price(start.minusWeeks(1), end.minusWeeks(1))
+        assertEquals(start to null, aldiNordWindow(price(start, null), previous))
+        assertEquals(null to end, aldiNordWindow(price(null, end), previous))
+        assertEquals(start to end, aldiNordWindow(price(start, end), previous))
+    }
+
+    @Test fun onlyOneCompatibleCompletePromotionAtTheSamePriceCanSupplyMissingBounds() {
+        val start = LocalDate.parse("2026-11-30"); val end = start.plusDays(5)
+        val exact = price(start, end); val previous = price(start.minusWeeks(1), end.minusWeeks(1))
+        val otherPrice = price(start, end.plusDays(1), "2.99")
+        assertEquals(start to end, aldiNordWindow(price(start, null), previous, exact, exact, otherPrice))
+        assertEquals(start to end, aldiNordWindow(price(null, end), exact, previous))
+        assertEquals(start to end, aldiNordWindow(price(null, null), exact, exact))
+        assertEquals(null to null, aldiNordWindow(price(null, null), exact, previous))
+        assertEquals(start to null, aldiNordWindow(price(start, null), exact, price(start, end.plusDays(1))))
+        assertEquals(start to null, aldiNordWindow(price(start, null), price(start, null), otherPrice))
+        assertEquals(start to null, aldiNordWindow(price(start, null), price(start, start.minusDays(1))))
+        assertEquals(start to end, aldiNordWindow(price(start, null), exact, price(null, start.minusDays(1))))
+        assertEquals(start to null, aldiNordWindow(price(start, null), exact, price(null, end.plusDays(1))))
     }
     @Test fun kauflandStoreAvailabilityNeverBridgesARealGapOrUsesPrepublicationDatesAsSalesDates() {
         val raw = """{"offerData":{"cycles":[{"categories":[{"offers":[{"klNr":"one","title":"Synthetisch","price":"1,99","unit":"500 g","salesFrom":"2026-11-01","salesTo":"2026-11-14"}]}]}]}}"""

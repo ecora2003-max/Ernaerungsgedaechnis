@@ -3,10 +3,10 @@ on:
   workflow_dispatch:
     inputs:
       scenario:
-        description: 'Aufzuzeichnender Bedienablauf'
+        description: 'Standard: Katalog, Sicherung und Fitness. All umfasst zusätzlich das Scrollen mit Tastatur.'
         type: choice
-        options: [all, catalog, backup, fitness]
-        default: all
+        options: [standard, all, catalog, backup, fitness, catalog-ime-scroll]
+        default: standard
       render_control:
         description: 'Katalog auf frischem Emulator ohne Video zum Rendervergleich wiederholen'
         type: boolean
@@ -36,7 +36,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: ${{ fromJSON(inputs.scenario && inputs.scenario != 'all' && format('["{0}"]', inputs.scenario) || '["catalog","backup","fitness"]') }}
+        scenario: >-
+          ${{ fromJSON((inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[ime-scroll]')))
+              && '["catalog","backup","fitness","catalog-ime-scroll"]'
+              || (inputs.scenario && inputs.scenario != 'standard' && format('["{0}"]', inputs.scenario))
+              || '["catalog","backup","fitness"]') }}
     env:
       EG_VISUAL_SCENARIO: ${{ matrix.scenario }}
     runs-on: ubuntu-24.04

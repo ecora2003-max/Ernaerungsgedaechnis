@@ -1,11 +1,13 @@
 package de.ernaehrung.demo.data.ai
 
+import de.ernaehrung.demo.data.integration.RecipeAiExchange
 import de.ernaehrung.nano.NanoRuntime
+import java.time.OffsetDateTime
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
 
@@ -45,7 +47,8 @@ internal suspend fun <T> CompletableFuture<T>.awaitDirect(): T = suspendCancella
 
 /** Real SDK calls only after an explicit user action. No SDK classes in Kotlin
  * public ABI, implicit download/warmup, background inference or cloud fallback. */
-internal class NanoRecipeEngine(private val factory: (Boolean) -> NanoRuntime = ::NanoRuntime) {
+internal class NanoRecipeEngine(private val factory: (Boolean) -> NanoRuntime = ::NanoRuntime,
+    private val now: () -> OffsetDateTime = OffsetDateTime::now) {
     private suspend fun <T> use(mode: DirectRecipeMode, action: suspend (NanoRuntime) -> T): T {
         require(mode != DirectRecipeMode.CLOUD)
         val runtime = try { factory(mode == DirectRecipeMode.NANO4_FAST) }
@@ -70,7 +73,17 @@ internal class NanoRecipeEngine(private val factory: (Boolean) -> NanoRuntime = 
         client.download { bytes -> progress(bytes) }.awaitDirect()
         Unit
     }
-    suspend fun generate(mode: DirectRecipeMode, prompt: String): DirectModelReply = withTimeout(120_000) {
+    suspend fun generate(mode: DirectRecipeMode, request: RecipeAiExchange.Prepared,
+                         currentInputBinding: () -> String?): DirectModelReply = withTimeout(120_000) {
+        fun currentPrompt(): String {
+            ensureActive()
+            try {
+                RecipeAiExchange.requireSendable(request, currentInputBinding(), now())
+            } catch (_: IllegalArgumentException) {
+                throw DirectModelFailure("NANO_REQUEST_STALE")
+            }
+            return request.prompt
+        }
         use(mode) { client ->
             if (client.checkStatus().awaitDirect() != NanoRuntime.AVAILABLE) throw DirectModelFailure("MODEL_NOT_READY")
             val name = client.modelName().awaitDirect()
@@ -78,9 +91,9 @@ internal class NanoRecipeEngine(private val factory: (Boolean) -> NanoRuntime = 
             val limit = client.tokenLimit().awaitDirect()
             if (limit !in 512..1_000_000) throw DirectModelFailure("UNKNOWN_TOKEN_LIMIT")
             val output = minOf(2048, limit / 2)
-            val input = client.countTokens(prompt, output).awaitDirect()
+            val input = client.countTokens(currentPrompt(), output).awaitDirect()
             if (input < 0 || input.toLong() + output > limit) throw DirectModelFailure("REQUEST_TOO_LARGE")
-            val reply = client.generate(prompt, output).awaitDirect()
+            val reply = client.generate(currentPrompt(), output).awaitDirect()
             if (!reply.complete) throw DirectModelFailure("INCOMPLETE_REPLY")
             if (client.modelName().awaitDirect() != name) throw DirectModelFailure("MODEL_CHANGED")
             DirectModelReply(reply.text, name)

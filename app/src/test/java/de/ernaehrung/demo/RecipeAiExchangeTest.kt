@@ -68,10 +68,53 @@ class RecipeAiExchangeTest {
         assertEquals(2, lines.size)
         assertNull((lines[0] as Map<*, *>)["amountMilli"])
         assertEquals(0, (lines[1] as Map<*, *>)["amountMilli"])
-        assertEquals(1, disclosed["withheldLineCount"])
+        assertFalse(disclosed.containsKey("withheldLineCount"))
         listOf("private-lot", "private-store", "private-other", "unselected-private-version").forEach {
             assertFalse("Private identity must not leave the selected scope", prepared.prompt.contains(it))
         }
+    }
+
+    @Test fun hiddenStockAndShoppingRowsCannotBeCountedFromAnyProductSelection() {
+        val flags = Gate.Flags(true, true, false)
+        val selected = RecipeAiExchange.Product("selected-v1", "Reis", "g")
+        val stock = snapshot(Context.Source.STOCK, listOf(Context.Line("lot-a", selected.versionId, 0, "g")))
+        val shopping = snapshot(Context.Source.SHOPPING, listOf(
+            Context.Line("shopping:selected-v1", selected.versionId, 500, "g")))
+        val otherStock = stock.copy(lines = stock.lines + Context.Line("lot-b", "private-v2", 200, "g"))
+        val otherShopping = shopping.copy(lines = shopping.lines +
+            Context.Line("shopping:private-v3", "private-v3", 1_000, "ml"))
+
+        for (products in listOf(emptyList(), listOf(selected))) {
+            fun request(stockSnapshot: Context.Snapshot, shoppingSnapshot: Context.Snapshot) =
+                prepare(input(flags).copy(products = products, context = context(flags, stockSnapshot, shoppingSnapshot)))
+            val original = request(stock, shopping)
+            for (changed in listOf(request(otherStock, shopping), request(stock, otherShopping))) {
+                assertEquals(original.prompt, changed.prompt)
+                assertNotEquals(original.inputBinding, changed.inputBinding)
+                reject { RecipeAiExchange.requireSendable(original, changed.inputBinding, now) }
+            }
+        }
+    }
+
+    @Test fun privateLotIdsCannotChangeTheOrderOfValuesInTheSharedStock() {
+        val flags = Gate.Flags(true, false, false)
+        val product = RecipeAiExchange.Product("selected-v1", "Reis", "g")
+        val lines = listOf(
+            Context.Line("lot-a", product.versionId, 1_000, "g"),
+            Context.Line("lot-b", product.versionId, null, "g"),
+            Context.Line("lot-c", product.versionId, 0, "g"),
+            Context.Line("lot-d", product.versionId, 1_000, "g"))
+        fun request(rows: List<Context.Line>) = prepare(input(flags).copy(products = listOf(product),
+            context = context(flags, snapshot(Context.Source.STOCK, rows))))
+        val original = request(lines)
+        val other = request(lines.zip(lines.reversed()) { row, replacement ->
+            row.copy(identity = replacement.identity, storeId = "other-location")
+        }.reversed())
+        assertEquals(original.prompt, other.prompt)
+        assertNotEquals(original.inputBinding, other.inputBinding)
+        val stock = requestData(other)["stock"] as Map<*, *>
+        val shared = stock["selectedProductLines"] as List<*>
+        assertEquals(listOf(null, 0, 1_000, 1_000), shared.map { (it as Map<*, *>)["amountMilli"] })
     }
 
     @Test fun allEightContextCombinationsRespectIndependentOfferExportGate() {

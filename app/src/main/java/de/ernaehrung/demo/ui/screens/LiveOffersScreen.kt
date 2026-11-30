@@ -22,6 +22,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import de.ernaehrung.demo.data.local.AppCalendar
 import de.ernaehrung.demo.data.local.Amounts
+import de.ernaehrung.demo.data.local.Money
 import de.ernaehrung.demo.data.local.ShoppingReport
 import de.ernaehrung.demo.data.offers.*
 import de.ernaehrung.demo.ui.*
@@ -347,14 +348,18 @@ internal fun LiveOffersScreen(providedModel: LiveOffersViewModel? = null, onOpen
             if (offer != null) Panel {
                 Section("Livepreis für ${preview.line.need.name}", "Nur bekannte Bedarfsmenge · keine Buchung")
                 Text("${offer.retailer.title} · ${offer.title}")
-                val need = preview.line.need; val quote = preview.packs
+                val need = preview.line.need; val quote = preview.quote.packs
                 Text("${Amounts.format(need.knownMissing)} ${need.unit.label} bekannt fehlend · ${quote.count} Angebotsgebinde", Modifier.testTag("live_need_quantity"))
                 Text("Kaufmenge ${Amounts.format(quote.amount)} ${need.unit.label} · Überschuss ${Amounts.format(quote.surplus)} ${need.unit.label}")
-                Text("Warenkosten für diesen Bedarf: ${quote.costCents?.let(de.ernaehrung.demo.data.local.Money::format) ?: "unbekannt"}", Modifier.testTag("live_need_cost"))
+                Text("Warenkosten für diesen Bedarf: ${quote.costCents?.let(Money::format) ?: "unbekannt"}", Modifier.testTag("live_need_cost"))
+                Text("Pfand für ${quote.count} Angebotsgebinde: ${preview.quote.depositCents?.let(Money::format) ?: "unbekannt"}",
+                    Modifier.testTag("live_need_deposit"))
+                Text("Warenwert mit Pfand: ${preview.quote.goodsWithDepositCents?.let(Money::format) ?: "unbekannt"}",
+                    Modifier.testTag("live_need_with_deposit"))
                 if (need.unknownRequirements > 0) Text("${need.unknownRequirements} weitere Bedarfsmenge(n) unbekannt; kein vollständiger Einkaufsbetrag.")
                 if (preview.line.firstNeededOn?.let { it < preview.report.scope.purchaseOn } == true) Text("Einkauf liegt nach dem ersten Bedarfstermin ${preview.line.firstNeededOn}.")
-                Text("Bekannter Budgetrest vor dieser Live-Vorschau: ${preview.report.budget.remainingBudgetCents?.let(de.ernaehrung.demo.data.local.Money::format) ?: "unbekannt"}")
-                Text("Pfand, weitere Artikel und unbekannte Mengen sind darin nicht abschließend bewertet. Keine Budgetreservierung, kein Marktbestpreis und keine Übernahme als bezahlter historischer Preis.")
+                Text("Bekannter Budgetrest vor dieser Live-Vorschau: ${preview.report.budget.remainingBudgetCents?.let(Money::format) ?: "unbekannt"}")
+                Text("Die Vorschau umfasst nur den bekannten Bedarf für diesen Artikel. Keine Budgetreservierung, kein Marktbestpreis und keine Übernahme als bezahlter historischer Preis.")
             }
         }
         val comparedAcrossSources = state.comparisonSource?.result?.batch?.offers.orEmpty()

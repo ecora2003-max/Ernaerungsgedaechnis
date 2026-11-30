@@ -32,4 +32,13 @@ fitness_entry_tap fitness_entry_ready fitness_coverage_tap fitness_coverage_read
 fitness_scroll_begin fitness_overlap_ready fitness_back fitness_return_ready""".split()),
     ("fitness_scroll_begin",),
 )
-SCENARIOS = {scenario.name: scenario for scenario in (CATALOG, BACKUP, FITNESS)}
+CATALOG_IME_SCROLL = Scenario(
+    "catalog-ime-scroll", "de.ernaehrung.demo.VisualCatalogImeScrollOnDeviceTest",
+    "revealCatalogResultWithTheKeyboardOpenAndReturnToTheQuery",
+    tuple("""catalog_ime_launch_begin catalog_ime_home_ready catalog_ime_menu_tap catalog_ime_menu_ready
+catalog_ime_open catalog_ime_catalog_ready catalog_ime_focus catalog_ime_query_ready
+catalog_ime_scroll_down_begin catalog_ime_result_ready catalog_ime_scroll_up_begin catalog_ime_field_restored
+catalog_ime_back catalog_ime_closed""".split()),
+    ("catalog_ime_scroll_down_begin", "catalog_ime_scroll_up_begin"),
+)
+SCENARIOS = {scenario.name: scenario for scenario in (CATALOG, BACKUP, FITNESS, CATALOG_IME_SCROLL)}

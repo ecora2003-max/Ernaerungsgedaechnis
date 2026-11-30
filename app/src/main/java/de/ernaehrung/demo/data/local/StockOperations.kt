@@ -50,7 +50,8 @@ internal class StockOperations(private val db: FoodDatabase, private val now: ()
         val recordedAt = now()
         require(recordedAt >= 0L) { "Ungültiger Bestandsbuchungszeitpunkt." }
         actualDate(input.date, recordedAt)
-        available(dao, input.batchId, input.amount, input.date, false)
+        val batch = available(dao, input.batchId, input.amount, input.date, false)
+        WriteRules.batchOriginAt(dao, batch, recordedAt)
         dao.insertOperation(OperationEntity(key, "WASTE", hash, recordedAt, input.batchId))
         movement(key, input.batchId, -input.amount, MovementKind.WASTE, input.date, input.reason, recordedAt)
         input.batchId
@@ -66,6 +67,7 @@ internal class StockOperations(private val db: FoodDatabase, private val now: ()
         actualDate(input.date, recordedAt)
         val batch = requireNotNull(dao.batch(input.batchId)) { "Charge nicht gefunden." }
         batchDate(dao, batch, input.date)
+        WriteRules.batchOriginAt(dao, batch, recordedAt)
         require(dao.balance(batch.id) == input.expectedBefore) { "Bestand hat sich geändert. Aktuellen Bestand erneut prüfen." }
         val delta = input.countedAmount - input.expectedBefore
         require(delta != 0L) { "Gezählter und gespeicherter Bestand sind bereits gleich." }
@@ -85,11 +87,15 @@ internal class StockOperations(private val db: FoodDatabase, private val now: ()
         require(original.kind in setOf("RECEIPT", "TRANSFER", "WASTE", "STOCK_COUNT", "PRODUCTION", "CONSUMPTION")) { "Dieser Vorgang kann nicht storniert werden." }
         require(dao.reversal(original.id) == null) { "Ursprungsvorgang wurde bereits storniert." }
         val movements = dao.movements(original.id)
+        require(original.recordedAt in 0L..recordedAt && movements.all { it.recordedAt in 0L..recordedAt }) {
+            "Storno liegt vor der Erfassung des ursprünglichen Vorgangs oder einer seiner Bewegungen."
+        }
         val meal = dao.consumptionForOperation(original.id)
         require(meal == null || meal.date <= input.date) { "Storno liegt vor dem Verzehr." }
         for ((batchId, entries) in movements.groupBy { it.batchId }) {
             val batch = requireNotNull(dao.batch(batchId))
             batchDate(dao, batch, input.date)
+            WriteRules.batchOriginAt(dao, batch, recordedAt)
             if (batch.originOperationId == original.id) {
                 require(!dao.hasActiveDependentMovement(batchId, original.id)) { "Es gibt abhängige Buchungen. Diese zuerst stornieren." }
             }
