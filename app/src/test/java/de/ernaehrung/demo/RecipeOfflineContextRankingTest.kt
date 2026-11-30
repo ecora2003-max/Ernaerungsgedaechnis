@@ -4,10 +4,12 @@ import de.ernaehrung.demo.data.integration.RecipeContextContentBinding as Bindin
 import de.ernaehrung.demo.data.integration.RecipeDraftHostGate as Gate
 import de.ernaehrung.demo.data.integration.RecipeOfflineContextRanking
 import de.ernaehrung.demo.data.local.BaseUnit
+import de.ernaehrung.demo.data.local.LocalRecipeStock
 import de.ernaehrung.demo.data.local.ProductVersionEntity
 import de.ernaehrung.demo.data.local.Quality
 import de.ernaehrung.demo.data.local.Source
 import java.time.Instant
+import java.time.LocalDate
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -60,6 +62,51 @@ class RecipeOfflineContextRankingTest {
         assertEquals(0L, ranked.first().shoppingNeedMilliGrams)
         assertEquals(500_000L, ranked.single { it.variant == 0 }.stockCoveredMilliGrams)
         assertEquals(460_000L, ranked.last().stockCoveredMilliGrams) // Official template uses 100 g tomato/portion.
+    }
+
+    @Test fun earlierUsableMappedGramsBreakAQuantityTieWithoutChangingScopeOrPrimaryRanking() {
+        val stock = snapshot(Binding.Source.STOCK, "rice-v1" to 1000L, "quinoa-v1" to 1000L)
+        val context = stockContext(stock)
+        val early = LocalDate.parse("2026-11-05")
+        val local = LocalRecipeStock(stock, mapOf("row-0" to early.plusDays(5), "row-1" to early))
+        fun positions(result: List<RecipeOfflineContextRanking.Ranked>) = result.map { it.variant }.filter { it == 0 || it == 9 }
+        fun ranked(facts: LocalRecipeStock?) = RecipeOfflineContextRanking.rank(2, stockFlags,
+            context, catalog, mapping, true, localStock = facts)
+        assertEquals(listOf(0, 9), positions(ranked(null)))
+        assertEquals(listOf(9, 0), positions(ranked(local)))
+        assertEquals(mapOf(early to 1000L), ranked(local).single { it.variant == 9 }.datedUseMilliGrams)
+        assertEquals(listOf(0, 9), positions(ranked(LocalRecipeStock(stock, emptyMap()))))
+        assertTrue(runCatching { ranked(LocalRecipeStock(stock.copy(revision = "stale"), local.expiryByLine)) }.isFailure)
+        val shopping = shoppingContext(snapshot(Binding.Source.SHOPPING, "rice-v1" to 1000L))
+        assertEquals(RecipeOfflineContextRanking.rank(2, shoppingFlags, shopping, catalog, mapping, true),
+            RecipeOfflineContextRanking.rank(2, shoppingFlags, shopping, catalog, mapping, true, localStock = local))
+    }
+
+    @Test fun expiryOnlyRewardsThePartActuallyNeededAndNeverChangesEligibilityOrCoveragePriority() {
+        val early = LocalDate.parse("2026-11-05")
+        val many = snapshot(Binding.Source.STOCK, "quinoa-v1" to 9_000_000L, "rice-v1" to 1L)
+        val local = LocalRecipeStock(many, mapOf("row-0" to early.plusDays(1), "row-1" to early))
+        val ranked = RecipeOfflineContextRanking.rank(2, stockFlags, stockContext(many), catalog, mapping, true, localStock = local)
+        val quinoa = ranked.single { it.variant == 9 }
+        assertEquals(quinoa.stockCoveredMilliGrams, quinoa.datedUseMilliGrams.values.sum())
+        assertTrue(quinoa.stockCoveredMilliGrams < 9_000_000L)
+        assertTrue(ranked.indexOf(quinoa) < ranked.indexOfFirst { it.variant == 0 })
+        assertTrue(runCatching {
+            RecipeOfflineContextRanking.rank(2, stockFlags, stockContext(many), catalog,
+                mapping + ("dry-quinoa" to "rice-v1"), true, localStock = local)
+        }.isFailure)
+    }
+
+    @Test fun datedDemandUsesEarliestLotsFirstAndDoesNotAssumeDrainedWeight() {
+        val first = LocalDate.parse("2026-11-06")
+        val stock = snapshot(Binding.Source.STOCK,
+            "quinoa-v1" to 100_000L, "quinoa-v1" to 80_000L, "beans-v1" to 1000L)
+        val local = LocalRecipeStock(stock, mapOf(
+            "row-0" to first.plusDays(1), "row-1" to first, "row-2" to first.minusDays(1)))
+        val quinoa = RecipeOfflineContextRanking.rank(2, stockFlags, stockContext(stock),
+            catalog, mapping, true, localStock = local).single { it.variant == 9 }
+        assertEquals(mapOf(first to 80_000L, first.plusDays(1) to 60_000L), quinoa.datedUseMilliGrams)
+        assertEquals(141_000L, quinoa.stockCoveredMilliGrams)
     }
 
     @Test fun shoppingNeedRanksMappedCandidatesWithoutCallingItStock() {

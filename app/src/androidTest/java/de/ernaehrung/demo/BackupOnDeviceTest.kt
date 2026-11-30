@@ -77,30 +77,7 @@ class BackupOnDeviceTest {
     }
     private fun saveDocument(name: String, model: BackupViewModel) {
         val device = awaitDocumentPicker(model)
-        val editor = device.wait(Until.findObject(By.res("android:id/title").clazz("android.widget.EditText")), 15_000L)
-        assertNotNull("Real DocumentsUI filename editor required; backup preparation busy=${model.state.value.busy}, error=${model.state.value.error}", editor)
-        requireNotNull(editor).text = name
-        device.waitForIdle(1_500L)
-        val save = device.wait(Until.findObject(By.res("android:id/button1").enabled(true)), 15_000L)
-        assertNotNull("Real DocumentsUI save button required", save)
-        requireNotNull(save).click()
-    }
-    private fun openDocument(name: String) {
-        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
-        assertTrue(device.wait(Until.hasObject(By.pkg("com.google.android.documentsui")), 10_000L) ||
-            device.wait(Until.hasObject(By.pkg("com.android.documentsui")), 10_000L))
-        var file = device.wait(Until.findObject(By.text(name)), 5_000L)
-        if (file == null) {
-            val roots = device.findObject(By.desc("Show roots"))
-            assertNotNull("DocumentsUI root navigation required", roots)
-            requireNotNull(roots).click()
-            val downloads = device.wait(Until.findObject(By.text("Downloads")), 10_000L)
-            assertNotNull("Local Downloads root required", downloads)
-            requireNotNull(downloads).click()
-            file = device.wait(Until.findObject(By.text(name)), 15_000L)
-        }
-        assertNotNull("Actual saved encrypted document required", file)
-        requireNotNull(file).click()
+        nameBackupDocumentInPicker(device, name)
     }
 
     @Test fun offlineRealSafExportAndRestoreKeepTypedHistoryResetConsentAndNeverDuplicateOrOverwriteOtherData() = runBlocking {
@@ -194,7 +171,7 @@ class BackupOnDeviceTest {
             assertEquals(sourceCount, source.foodDao().operationCount())
             val targetModel = model(FoodStore(restored))
             mount(targetModel, "target")
-            tap("backup_choose_file"); openDocument(fileName); waitTag("backup_file_selected")
+            tap("backup_choose_file"); openBackupDocumentInPicker(UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()), fileName); waitTag("backup_file_selected")
             input("backup_import_password", "wrong-backup-password"); tap("backup_preview"); waitTag("backup_error")
             assertEquals(0, restored.foodDao().operationCount())
             input("backup_import_password", password); tap("backup_preview"); waitTag("backup_preview_ready")
@@ -214,7 +191,7 @@ class BackupOnDeviceTest {
             assertEquals(100_000L, restored.foodDao().balance(batch))
             assertNull(restored.foodDao().version(version)!!.proteinGrams)
             assertEquals(0.0, restored.foodDao().version(version)!!.energyKcal!!, 0.0)
-            tap("backup_choose_file"); openDocument(fileName); waitTag("backup_file_selected")
+            tap("backup_choose_file"); openBackupDocumentInPicker(UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()), fileName); waitTag("backup_file_selected")
             input("backup_import_password", password); tap("backup_preview"); waitTag("backup_preview_ready")
             waitTag("backup_already_accounted")
             compose.onNodeWithTag("backup_restore").assertDoesNotExist()
@@ -237,4 +214,31 @@ class BackupOnDeviceTest {
             written.get()?.let { runCatching { DocumentsContract.deleteDocument(target.contentResolver, it) } }
         }
     }
+}
+
+internal fun nameBackupDocumentInPicker(device: UiDevice, name: String) {
+    val editor = device.wait(Until.findObject(By.res("android:id/title").clazz("android.widget.EditText")), 15_000L)
+    assertNotNull("Real DocumentsUI filename editor required", editor)
+    requireNotNull(editor).text = name
+    device.waitForIdle(1_500L)
+    val save = device.wait(Until.findObject(By.res("android:id/button1").enabled(true)), 15_000L)
+    assertNotNull("Real DocumentsUI save button required", save)
+    requireNotNull(save).click()
+}
+
+internal fun openBackupDocumentInPicker(device: UiDevice, name: String) {
+    assertTrue(device.wait(Until.hasObject(By.pkg("com.google.android.documentsui")), 10_000L) ||
+        device.wait(Until.hasObject(By.pkg("com.android.documentsui")), 10_000L))
+    var file = device.wait(Until.findObject(By.text(name)), 5_000L)
+    if (file == null) {
+        val roots = device.findObject(By.desc("Show roots"))
+        assertNotNull("DocumentsUI root navigation required", roots)
+        requireNotNull(roots).click()
+        val downloads = device.wait(Until.findObject(By.text("Downloads")), 10_000L)
+        assertNotNull("Local Downloads root required", downloads)
+        requireNotNull(downloads).click()
+        file = device.wait(Until.findObject(By.text(name)), 15_000L)
+    }
+    assertNotNull("Actual saved encrypted document required", file)
+    requireNotNull(file).click()
 }

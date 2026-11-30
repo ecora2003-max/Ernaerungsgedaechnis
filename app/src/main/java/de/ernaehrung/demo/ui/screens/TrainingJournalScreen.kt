@@ -125,6 +125,7 @@ internal fun TrainingJournalScreen(onOpenFitness: () -> Unit,
             snapshot == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
             else -> {
                 WorkoutExerciseHistory(snapshot)
+                WorkoutEnduranceHistory(snapshot)
                 Text("Samsung Health · lokale Kopie", style = MaterialTheme.typography.titleMedium)
                 Text("Letzter erfolgreicher Import: ${snapshot.lastSyncAt?.let { Instant.ofEpochMilli(it).toString() } ?: "Noch keiner"}")
                 if (snapshot.lastWindowStart != null && snapshot.lastWindowEnd != null)

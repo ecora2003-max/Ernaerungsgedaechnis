@@ -172,10 +172,12 @@ class ShoppingOnDeviceEndToEndTest {
                 "Gerätetest-Tofu", source = Source.USER, quality = Quality.CONFIRMED,
                 metadata = ProductMetadataInput("4006381333931", null, null, null)))
             val location = store.addLocation("device-kitchen", "Testkühlschrank", true)
+            store.reviewStorageCapacity("device-shopping-space", StorageCapacityInput(location, null,
+                1_000, 280, null, "Physische Kapazität vor dem Einkaufsvergleich geprüft"), true)
             store.savePlan("device-need", PlanInput("Geräte-Testbedarf", day, end,
                 listOf(PlanEntryInput("device-meal", plannedMealDay, PlanKind.DIRECT_CONSUMPTION,
                     version, amount = 550_000L, unit = BaseUnit.GRAM)), "Nur synthetische Daten"))
-            store.savePrice("device-pack-a", PriceInput(version, "Offline A", day,
+            val smaller = store.savePrice("device-pack-a", PriceInput(version, "Offline A", day,
                 200_000L, 199L, true, true, "200 g nutzbar", day, end, true, "Lokal geprüft"))
             val cheaper = store.savePrice("device-pack-b", PriceInput(version, "Offline B", day,
                 400_000L, 350L, true, true, "400 g nutzbar", day, end, true, "Lokal geprüft"))
@@ -294,6 +296,24 @@ class ShoppingOnDeviceEndToEndTest {
             compose.waitUntil(25_000) { model.historicalPaid.value.report?.references?.size == 1 }
             compose.onNodeWithTag("shopping_paid_history_$version").performScrollTo().assertTextContains("1 belegte Positionen", substring = true)
             tap("Packungsalternative prüfen ${cheaper.take(8)}")
+            val beforeStoragePreview = db.foodDao().operationCount()
+            tap("Lagerplatz und Haltbarkeit dieser Auswahl prüfen")
+            choose("Vorgesehener Lagerort", location)
+            field("Gemessenes Außenvolumen je vollständigem Gebinde in ml", "800")
+            field("Alle Gebinde hier geprüft nutzbar bis JJJJ-MM-TT", day)
+            tap("Eingetragene Angaben für diese Auswahl bestätigen")
+            compose.onNodeWithTag("shopping_pack_capacity_result").assertTextContains("80 ml fehlen", substring = true)
+            compose.onNodeWithTag("shopping_pack_date_result").assertTextContains("nicht bis zum letzten Bedarf am $plannedMealDay", substring = true)
+            compose.onNodeWithTag("shopping_budget_candidate_$smaller").performScrollTo().assertTextContains("1,05 €", substring = true)
+            tap("Packungsalternative prüfen ${smaller.take(8)}")
+            tap("Lagerplatz und Haltbarkeit dieser Auswahl prüfen")
+            choose("Vorgesehener Lagerort", location)
+            field("Gemessenes Außenvolumen je vollständigem Gebinde in ml", "350")
+            field("Alle Gebinde hier geprüft nutzbar bis JJJJ-MM-TT", plannedMealDay)
+            tap("Eingetragene Angaben für diese Auswahl bestätigen")
+            compose.onNodeWithTag("shopping_pack_capacity_result").assertTextContains("700 ml benötigt · 720 ml frei · 20 ml verbleiben", substring = true)
+            compose.onNodeWithTag("shopping_pack_date_result").assertTextContains("bis zum letzten Bedarf am $plannedMealDay bestätigt", substring = true)
+            assertEquals(beforeStoragePreview, db.foodDao().operationCount())
             tap("Auf Einkaufsliste abhaken ${version.take(8)} · kein Kauf")
             tap("Auswahl / Markierung speichern ${version.take(8)}")
             saved(model)
@@ -314,7 +334,7 @@ class ShoppingOnDeviceEndToEndTest {
             choose("Budget für Einkaufsvergleich", budget)
             tap("Einkaufsliste anzeigen")
             compose.waitUntil(25_000) { model.shopping.value.report?.scope?.budgetId == budget }
-            assertEquals(cheaper, model.shopping.value.report?.items?.single()?.offer?.id)
+            assertEquals(smaller, model.shopping.value.report?.items?.single()?.offer?.id)
             assertTrue(model.shopping.value.report!!.items.single().checked)
             val count = db.foodDao().operationCount()
             assertEquals(receipt.id, store.acceptReceiptScan(purchase.operationId,

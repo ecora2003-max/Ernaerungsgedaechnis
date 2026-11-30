@@ -20,6 +20,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.withStarted
 import de.ernaehrung.demo.data.integration.RecipeOfflineDraftGenerator
 import de.ernaehrung.demo.data.integration.RecipeOfflineContextRanking
 import de.ernaehrung.demo.data.integration.RecipeOfflineAllergenEvidence
@@ -38,6 +40,9 @@ import de.ernaehrung.demo.data.local.Source
 import de.ernaehrung.demo.ui.RecipeDraftContextUiState
 import de.ernaehrung.demo.ui.Fold
 import de.ernaehrung.demo.ui.Picker
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.util.UUID
@@ -135,7 +140,12 @@ internal fun RecipeDraftImportPanel(
     var reviewed by remember { mutableStateOf(false) }
     var preferenceForm by remember { mutableStateOf(RecipePreferenceForm()) }
     var aiDiscardVersion by remember { mutableStateOf(0) }
-    fun invalidate() { reviewed = false; onInvalidate() }
+    var draftRevision by remember { mutableStateOf(0L) }
+    fun invalidate() {
+        draftRevision++
+        reviewed = false
+        onInvalidate()
+    }
     fun invalidateGeneratedDraft() {
         // A new serving count or exclusion must not retain an old JSON
         // preview, evidence checkpoint or pending FoodStore consent.
@@ -257,6 +267,7 @@ internal fun RecipeDraftImportPanel(
                 contextState.context?.gaps?.forEach { Text(it) }
             }
         }
+        val replyRevision = draftRevision
         key(aiDiscardVersion, recordedDigest) { RecipeAiExchangePanel(
             catalog = eligible, portions = offlinePortions.toIntOrNull(),
             restrictions = effectiveOfflineRestrictions,
@@ -264,6 +275,8 @@ internal fun RecipeDraftImportPanel(
             typedContext = if (selectedNeedsContext) boundContext else null,
             editingEnabled = editingEnabled,
             onResponse = { raw, inspected ->
+                // A discard or edit can precede the frame that disposes or updates the AI panel.
+                if (replyRevision != draftRevision) throw CancellationException("Draft review superseded")
                 checkpoint.discard()
                 evidenceCheckpoint.discard()
                 invalidate()
@@ -344,20 +357,44 @@ internal fun RecipeDraftImportPanel(
             label = { Text("recipe.draft v1 JSON einfügen") },
             minLines = 3, maxLines = 6
         )
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        var manualInspection by remember(lifecycle, recordedDigest, personalRestrictionsBinding, personalRestrictionsReady) {
+            mutableStateOf<Long?>(null)
+        }
+        val revision = manualInspection?.takeIf { it == draftRevision }
+        if (revision != null) LaunchedEffect(revision) {
+            fun isCurrent() = manualInspection == revision && draftRevision == revision
+            try {
+                if (!isCurrent()) return@LaunchedEffect
+                val raw = json
+                val checked = withContext(Dispatchers.Default) {
+                    RecipeDraftV1Import.read(raw, emptyMap(), OffsetDateTime.now())
+                }
+                lifecycle.withStarted {
+                    if (isCurrent()) {
+                        RecipeDraftV1Import.requireDraftTimes(checked.createdAt.toInstant(),
+                            checked.snapshotAt?.toInstant(), OffsetDateTime.now().toInstant())
+                        imported = checked
+                    }
+                }
+            } catch (_: IllegalArgumentException) {
+                lifecycle.withStarted {
+                    if (isCurrent()) error = "Ungültiger, veralteter oder nicht unterstützter Rezeptentwurf."
+                }
+            } finally {
+                if (manualInspection == revision) manualInspection = null
+            }
+        }
         Button(
             onClick = {
                 invalidate()
                 imported = null
                 error = null
-                try {
-                    imported = RecipeDraftV1Import.read(json, emptyMap(), OffsetDateTime.now())
-                } catch (_: IllegalArgumentException) {
-                    error = "Ungültiger, veralteter oder nicht unterstützter Rezeptentwurf."
-                }
+                manualInspection = draftRevision
             },
-            enabled = json.isNotBlank(),
+            enabled = json.isNotBlank() && revision == null,
             modifier = Modifier.testTag("recipe_draft_json_inspect")
-        ) { Text("JSON-Entwurf lokal prüfen") }
+        ) { Text(if (revision != null) "JSON-Entwurf wird geprüft …" else "JSON-Entwurf lokal prüfen") }
         Text("Offline-Vorschlag: 27 deterministische Kombinationen und drei geprüfte Referenzvorlagen einschließlich Frühstück mit Millilitermengen. Bei geprüftem Room-Kontext werden nur ausdrücklich zugeordnete Produktversionen nach potenziellen Gramm-Mengen in Bestand und Einkaufsbedarf sortiert. Keine Allergen-, Abtropfgewichts- oder Garzustandsfreigabe; die spätere Einzelprüfung bleibt Pflicht. Angebote ohne Rechtequelle bleiben gesperrt.")
         if (selectedNeedsContext && !useOffers) {
             Text("Kontextauswahl: Mindestens drei passende Zutaten selbst einer aktuellen Katalogversion zuordnen. Keine automatische Gleichsetzung von FoodType und Produkt. Nur Gramm-Versionen werden verglichen.")
@@ -465,7 +502,8 @@ internal fun RecipeDraftImportPanel(
                             offlinePortions.toInt(), selectedFlags,
                             requireNotNull(boundContext), catalog,
                             rankingVersionIds, rankingReviewed,
-                            requestedRestrictions, confirmedAllergenAbsences, requestPreferences.getOrThrow()
+                            requestedRestrictions, confirmedAllergenAbsences, requestPreferences.getOrThrow(),
+                            localStock = contextState.localStock
                         )
                         require(ranked.isNotEmpty()) { "no independently safe recipe candidate" }
                         val first = ranked.first()
@@ -681,7 +719,10 @@ internal fun RecipeDraftImportPanel(
                 }
             }
             Row {
-                Checkbox(checked = reviewed, onCheckedChange = { reviewed = it },
+                Checkbox(checked = reviewed, onCheckedChange = {
+                    draftRevision++
+                    reviewed = it
+                },
                     modifier = Modifier.testTag("recipe_draft_manual_review_checkbox"))
                 Text("Ich habe Katalogzuordnung, Basis, Zustand und angegebene Ausschlüsse unabhängig vom JSON geprüft.",
                     Modifier.padding(top = 10.dp))
@@ -709,6 +750,7 @@ internal fun RecipeDraftImportPanel(
                             preferences = requestPreferences.getOrThrow()
                         )
                         error = null
+                        draftRevision++
                         reviewed = false
                         onReview(json, prepared.request, prepared.confirmations,
                             prepared.reviewedStates)

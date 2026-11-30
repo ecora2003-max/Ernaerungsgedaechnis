@@ -2,6 +2,7 @@ package de.ernaehrung.demo
 
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.key
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -13,6 +14,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.hasAnyAncestor
@@ -25,6 +27,11 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performScrollTo
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import de.ernaehrung.demo.data.integration.RecipeOfflineDraftGenerator
 import de.ernaehrung.demo.data.local.BaseUnit
 import de.ernaehrung.demo.data.local.ProductVersionEntity
 import de.ernaehrung.demo.data.local.Quality
@@ -35,7 +42,11 @@ import de.ernaehrung.demo.data.local.RecipeDraftEncryptedImportCheckpoint
 import de.ernaehrung.demo.ui.DemoTheme
 import de.ernaehrung.demo.ui.screens.RecipeDraftImportPanel
 import java.time.OffsetDateTime
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -48,6 +59,104 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class RecipeDraftImportPanelTest {
     @get:Rule val rule = createAndroidComposeRule<MainActivity>()
+
+    private fun tap(tag: String) = rule.onNodeWithTag(tag).performScrollTo().performClick()
+
+    private fun waitForTag(tag: String) {
+        rule.waitUntil(10_000) { rule.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    private fun inspectAndWait(tag: String) {
+        tap("recipe_draft_json_inspect")
+        waitForTag(tag)
+    }
+
+    private fun startPausedImport(json: String, owner: LifecycleOwner = rule.activity, onDiscard: () -> Unit = {}) {
+        rule.runOnUiThread {
+            rule.activity.setContent {
+                CompositionLocalProvider(LocalLifecycleOwner provides owner) {
+                    DemoTheme {
+                        Column(Modifier.verticalScroll(rememberScrollState())) {
+                            RecipeDraftImportPanel(emptyList(), onInvalidate = {}, onDiscardPending = onDiscard,
+                                onReview = { _, _, _, _ -> fail("An inspection cannot request approval") })
+                        }
+                    }
+                }
+            }
+        }
+        rule.onNodeWithText("Rezeptvorschläge und JSON-Import").performClick()
+        PausedRecipeDecoder.observe(json)
+        rule.onNodeWithTag("recipe_draft_json").performScrollTo().performTextReplacement(json)
+        tap("recipe_draft_json_inspect")
+        rule.waitUntil(5_000) { PausedRecipeDecoder.started.count == 0L }
+    }
+
+    private fun syntheticDraft() = RecipeOfflineDraftGenerator.generate(
+        2, 0, OffsetDateTime.now(), "manual-inspection"
+    ) + " ".repeat(8192)
+
+    @Test
+    @Config(shadows = [PausedRecipeDecoder::class])
+    fun newerManualInspectionWinsWhileTheFirstDecoderIsStillRunning() {
+        val newer = "{newer-invalid"
+        startPausedImport(syntheticDraft())
+        try {
+            assertEquals(0, PausedRecipeDecoder.onMain.get())
+            rule.onNodeWithTag("recipe_draft_json_inspect").assertIsNotEnabled()
+            rule.onNodeWithTag("recipe_draft_json").performScrollTo().performTextReplacement(newer)
+            inspectAndWait("recipe_draft_import_error")
+        } finally {
+            PausedRecipeDecoder.release.countDown()
+        }
+        assertTrue(PausedRecipeDecoder.finished.await(5, TimeUnit.SECONDS))
+        rule.onNodeWithTag("recipe_draft_json").assertTextContains(newer)
+        rule.onNodeWithTag("recipe_draft_import_error").assertExists()
+        rule.onNodeWithTag("recipe_draft_manual_review").assertDoesNotExist()
+        assertEquals(1, PausedRecipeDecoder.calls.get())
+    }
+
+    @Test
+    @Config(shadows = [PausedRecipeDecoder::class])
+    fun discardingAnInFlightMalformedDocumentSuppressesItsLateError() {
+        val discarded = CountDownLatch(1)
+        startPausedImport("{discard-invalid", onDiscard = { discarded.countDown() })
+        try {
+            tap("recipe_draft_discard_pending")
+            rule.waitUntil(5_000) { discarded.count == 0L }
+        } finally {
+            PausedRecipeDecoder.release.countDown()
+        }
+        assertTrue(PausedRecipeDecoder.finished.await(5, TimeUnit.SECONDS))
+        rule.onNodeWithTag("recipe_draft_json").assert(
+            SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
+        rule.onNodeWithTag("recipe_draft_import_error").assertDoesNotExist()
+        rule.onNodeWithTag("recipe_draft_manual_review").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(shadows = [PausedRecipeDecoder::class])
+    fun validatedManualDocumentWaitsForStartedOwnerAndSeparateReview() {
+        val owner = object : LifecycleOwner { override val lifecycle = LifecycleRegistry(this) }
+        rule.runOnUiThread { owner.lifecycle.currentState = Lifecycle.State.RESUMED }
+        startPausedImport(syntheticDraft(), owner)
+        val observers = try {
+            rule.runOnUiThread {
+                owner.lifecycle.currentState = Lifecycle.State.CREATED
+                owner.lifecycle.observerCount
+            }
+        } finally {
+            PausedRecipeDecoder.release.countDown()
+        }
+        assertTrue(PausedRecipeDecoder.finished.await(5, TimeUnit.SECONDS))
+        rule.waitUntil(5_000) {
+            rule.runOnUiThread { owner.lifecycle.observerCount > observers } ||
+                rule.onAllNodesWithTag("recipe_draft_manual_review").fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithTag("recipe_draft_manual_review").assertDoesNotExist()
+        rule.runOnUiThread { owner.lifecycle.currentState = Lifecycle.State.STARTED }
+        waitForTag("recipe_draft_manual_review")
+        rule.onNodeWithTag("recipe_draft_manual_review").assertIsNotEnabled()
+    }
 
     @Test fun explicitDiscardClearsUnconfirmedFormAndInvokesHostForget() {
         var invalidations = 0
@@ -165,7 +274,7 @@ class RecipeDraftImportPanelTest {
         }
         rule.onNodeWithText("Rezeptvorschläge und JSON-Import").performClick()
         rule.onNodeWithTag("recipe_draft_json").performTextInput("{invalid")
-        rule.onNodeWithTag("recipe_draft_json_inspect").performScrollTo().performClick()
+        inspectAndWait("recipe_draft_import_error")
         rule.onNodeWithTag("recipe_draft_import_error").assertExists()
         rule.onNodeWithTag("recipe_draft_manual_review").assertDoesNotExist()
         rule.runOnIdle { assertEquals(0, reviews) }
@@ -196,14 +305,14 @@ class RecipeDraftImportPanelTest {
         }
         rule.onNodeWithText("Rezeptvorschläge und JSON-Import").performClick()
         rule.onNodeWithTag("recipe_draft_json").performTextInput(json)
-        rule.onNodeWithTag("recipe_draft_json_inspect").performScrollTo().performClick()
+        inspectAndWait("recipe_draft_manual_review")
         rule.onNodeWithTag("recipe_draft_manual_review").assertExists()
         rule.onNodeWithTag("recipe_draft_restrictions").performTextInput("ALLERGEN:SOY")
         rule.onNodeWithTag("recipe_draft_restrictions").assertTextContains("ALLERGEN:SOY")
         // A changed JSON draft cannot inherit manually entered exclusions from
         // the previous draft, even when the new JSON is still schema-valid.
         rule.onNodeWithTag("recipe_draft_json").performTextInput(" ")
-        rule.onNodeWithTag("recipe_draft_json_inspect").performScrollTo().performClick()
+        inspectAndWait("recipe_draft_manual_review")
         rule.onNodeWithTag("recipe_draft_restrictions").assert(
             SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
         rule.onNodeWithTag("recipe_draft_manual_review_checkbox").performScrollTo().performClick()
@@ -248,7 +357,7 @@ class RecipeDraftImportPanelTest {
         rule.runOnUiThread { render() }
         rule.onNodeWithText("Rezeptvorschläge und JSON-Import").performClick()
         rule.onNodeWithTag("recipe_draft_json").performTextInput(json)
-        rule.onNodeWithTag("recipe_draft_json_inspect").performScrollTo().performClick()
+        inspectAndWait("recipe_draft_manual_review")
         rule.onNodeWithTag("recipe_draft_restrictions").performTextInput("ALLERGEN:SOY")
         rule.onNodeWithTag("recipe_draft_evidence_save").performScrollTo().performClick()
         rule.runOnIdle {
@@ -259,7 +368,7 @@ class RecipeDraftImportPanelTest {
         rule.runOnUiThread { epoch++; render() }
         rule.onNodeWithText("Rezeptvorschläge und JSON-Import").performClick()
         rule.onNodeWithTag("recipe_draft_json").performTextInput(json)
-        rule.onNodeWithTag("recipe_draft_json_inspect").performScrollTo().performClick()
+        inspectAndWait("recipe_draft_manual_review")
         rule.onNodeWithTag("recipe_draft_evidence_restore").performScrollTo().performClick()
         rule.onNodeWithTag("recipe_draft_restrictions").assertTextContains("ALLERGEN:SOY")
         rule.onNodeWithTag("recipe_draft_manual_review").assertIsNotEnabled()

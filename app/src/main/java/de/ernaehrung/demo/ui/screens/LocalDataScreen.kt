@@ -233,30 +233,50 @@ private fun ReceiptEditor(state: LocalDataState, busy: Boolean, operationId: Str
     var largerUnitSelected by rememberSaveable(versionId) { mutableStateOf(false) }
     var acquired by rememberSaveable { mutableStateOf("") }
     var useBy by rememberSaveable { mutableStateOf("") }
+    var packSelected by rememberSaveable(versionId) { mutableStateOf(false) }
     val selectedVersion = state.versions.firstOrNull { it.id == versionId }
     val selectedLocation = state.locations.firstOrNull { it.id == locationId }
     val baseUnit = selectedVersion?.baseUnit
+    val product = state.catalog.find { it.version.id == versionId }
+    val packSize = product?.version?.packageAmount?.takeIf { it in 1..Amounts.MAX }
     val largerUnit = when (baseUnit) {
         BaseUnit.GRAM -> "kg"
         BaseUnit.MILLILITRE -> "l"
         else -> null
     }
-    val inputUnit = if (largerUnitSelected && largerUnit != null) largerUnit else baseUnit?.label
-    var released by remember(operationId,versionId,locationId,quantity,inputUnit,acquired,useBy,selectedVersion,selectedLocation) { mutableStateOf(false) }
-    var confirmed by remember(operationId,versionId,locationId,quantity,inputUnit,acquired,useBy,selectedVersion,selectedLocation,released) { mutableStateOf(false) }
+    val inputUnit = when {
+        packSelected -> "Packung"
+        largerUnitSelected && largerUnit != null -> largerUnit
+        else -> baseUnit?.label
+    }
+    var packReviewed by remember(operationId, versionId, inputUnit, packSize) { mutableStateOf(false) }
+    val missingPackBasis = when {
+        product == null -> "Produktversion für die Packungsmenge erneut wählen."
+        packSize == null -> "Für diese Produktversion ist kein Packungsinhalt hinterlegt."
+        else -> null
+    }
+    var released by remember(operationId,versionId,locationId,quantity,inputUnit,packReviewed,acquired,useBy,selectedVersion,selectedLocation) { mutableStateOf(false) }
+    var confirmed by remember(operationId,versionId,locationId,quantity,inputUnit,packReviewed,acquired,useBy,selectedVersion,selectedLocation,released) { mutableStateOf(false) }
     Fold("Testzugang bestätigen") {
-        val product = state.catalog.find { it.version.id == versionId }
         Picker("Produktversion", state.catalog.map { "${it.version.name} · ${it.version.id}" }, product?.version?.name ?: "Bitte wählen") { label -> versionId = state.catalog.first { label.endsWith(it.version.id) }.version.id }
         Picker("Lagerort", state.locations.map { "${it.name} · ${it.id}" }, state.locations.find { it.id == locationId }?.name ?: "Bitte wählen") { label -> locationId = state.locations.first { label.endsWith(it.id) }.id }
-        if (baseUnit != null && largerUnit != null) {
-            Picker("Einheit der Zugangsmenge", listOf(baseUnit.label, largerUnit), inputUnit ?: baseUnit.label) { unit ->
+        if (baseUnit != null && inputUnit != null) {
+            Picker("Einheit der Zugangsmenge", listOfNotNull(baseUnit.label, largerUnit, "Packung"), inputUnit) { unit ->
                 if (unit != inputUnit) {
                     quantity = ""
                     largerUnitSelected = unit == largerUnit
+                    packSelected = unit == "Packung"
                 }
             }
         }
-        Field("Zugangsmenge in ${inputUnit ?: "Basiseinheiten"}", quantity, { quantity = it })
+        if (inputUnit == "Packung") {
+            if (missingPackBasis != null) Hint(missingPackBasis)
+            else if (packSize != null && baseUnit != null) {
+                Check("Packungsinhalt dieser Produktversion geprüft · ${Amounts.format(packSize)} ${baseUnit.label} je Packung",
+                    packReviewed) { packReviewed = it }
+            }
+        }
+        Field("Zugangsmenge in ${if (inputUnit == "Packung") "Packungen" else inputUnit ?: "Basiseinheiten"}", quantity, { quantity = it })
         Field("Zugangsdatum JJJJ-MM-TT · optional", acquired, { acquired = it })
         Field("Verbrauchsdatum JJJJ-MM-TT · optional", useBy, { useBy = it })
         Check("Charge für diesen Test ausdrücklich freigeben", released) { released = it }
@@ -266,9 +286,14 @@ private fun ReceiptEditor(state: LocalDataState, busy: Boolean, operationId: Str
             val version = versionId; val location = locationId; val amount = quantity
             val day = acquired.takeIf { it.isNotBlank() }; val expiry = useBy.takeIf { it.isNotBlank() }
             val release = if (released) ReleaseStatus.RELEASED else ReleaseStatus.UNCHECKED; val accepted = confirmed
+            val reviewedPackSize = packSize.takeIf { packReviewed }
             model.save(operationId) {
                 require(baseUnit != null && inputUnit != null) { "Produktversion für die Zugangsmenge wählen." }
-                val converted = Amounts.convert(amount, inputUnit, baseUnit)
+                if (inputUnit == "Packung") {
+                    require(missingPackBasis == null) { missingPackBasis.orEmpty() }
+                    require(reviewedPackSize != null) { "Packungsinhalt dieser Produktversion ausdrücklich bestätigen." }
+                }
+                val converted = Amounts.convert(amount, inputUnit, baseUnit, reviewedPackSize)
                 receive(operationId, BatchInput(version, location, converted, day, useBy = expiry, release = release), accepted)
             }
         }

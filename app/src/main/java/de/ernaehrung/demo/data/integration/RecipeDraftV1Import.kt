@@ -140,7 +140,13 @@ internal object RecipeDraftV1Import {
      * intended RAW/COOKED ingredient. The JSON quantity notes are not evidence.
      */
     fun read(json: String, reviewedStates: Map<String, Gate.State>,
-             now: OffsetDateTime): Imported {
+             now: OffsetDateTime): Imported = read(json, reviewedStates, now, expectedTraceId = null)
+
+    fun readResponse(json: String, expectedTraceId: String, now: OffsetDateTime): Imported =
+        read(json, emptyMap(), now, expectedTraceId)
+
+    private fun read(json: String, reviewedStates: Map<String, Gate.State>,
+                     now: OffsetDateTime, expectedTraceId: String?): Imported {
         val message = RecipeDraftBoundedJson.decode(json)
         RecipeDraftContractV1.requireValid(message)
         require(message.keys == setOf("contractVersion", "messageType", "meta", "payload")) {
@@ -153,7 +159,8 @@ internal object RecipeDraftV1Import {
             it in setOf("producer", "createdAt", "traceId", "inputsSnapshotAt", "coverageNote")
         }) { "unknown meta member" }
         str(meta["producer"], "meta.producer")
-        str(meta["traceId"], "meta.traceId")
+        val traceId = str(meta["traceId"], "meta.traceId")
+        require(expectedTraceId == null || traceId == expectedTraceId) { "response traceId does not match the request" }
         val created = date(meta["createdAt"], "meta.createdAt")
         val snapshot = if (meta["inputsSnapshotAt"] == null) null
             else date(meta["inputsSnapshotAt"], "meta.inputsSnapshotAt")

@@ -43,8 +43,7 @@ class VisualWorkoutHistoryOnDeviceTest {
         device.findObjects(selector).map { it.visibleBounds }.firstOrNull { !it.isEmpty }
     } catch (_: StaleObjectException) { null }
 
-    private fun reveal(label: String, down: Boolean = true, requireSwipe: Boolean = false) {
-        val selector = text(label)
+    private fun reveal(label: String, down: Boolean = true, requireSwipe: Boolean = false, selector: BySelector = text(label)) {
         val page = By.pkg(pkg).scrollable(true)
         val deadline = SystemClock.uptimeMillis() + timeout
         var swiped = false
@@ -107,11 +106,11 @@ class VisualWorkoutHistoryOnDeviceTest {
         // Independent session dates and enough original set rows for both portrait swipes to be observable.
         val otherSets = (2..12).map { i -> ManualWorkoutSetInput("Zug", "$i", null, note = "Testmarke $i") }
         save("correction", strength.copy(sets = listOf(ManualWorkoutSetInput("Zug", "008", "040,00")) + otherSets,
-            correctionReason = "Synthetischer Übertrag"), original)
+            durationMinutes = "021,500", correctionReason = "Synthetischer Übertrag"), original)
         save("earlier", strength.copy(time = FitnessTimestampInput("2025-03-28"),
             sets = listOf(ManualWorkoutSetInput("Zug", "0", null))))
         save("rowing", ManualWorkoutInput("Rudern", FitnessTimestampInput("2025-03-30"),
-            device = "Synthetisches Rudergerät", sets = listOf(ManualWorkoutSetInput("Zug", null, "0,0"))))
+            distanceMetres = "01234,00", device = "Synthetisches Rudergerät", sets = listOf(ManualWorkoutSetInput("Zug", null, "0,0"))))
     }
 
     @Test fun inspectCorrectedSetsAcrossExerciseSelections() = runBlocking {
@@ -184,6 +183,34 @@ class VisualWorkoutHistoryOnDeviceTest {
                     device.awaitVisualNode(text("2025-03-30 · Uhrzeit unbekannt · Version 1"), timeout)
                     assertNull(bounds(text(corrected)))
                     mark("workout_history_rowing_ready")
+                    val sportSection = "Sportverlauf · Dauer und Distanz"
+                    val pickerLabel = "Sportart im Verlauf"
+                    val sportPicker = By.pkg(pkg).textContains(pickerLabel)
+                    val strengthSport = text("„Krafttraining“")
+                    val rowingSport = text("„Rudern“")
+                    val strengthDuration = "Dauer: 021,500 min · Distanz: unbekannt"
+                    val rowingDistance = "Dauer: unbekannt · Distanz: 01234,00 m"
+                    reveal(sportSection)
+                    tap(text(sportSection), "workout_history_sport_fold_tap")
+                    reveal(pickerLabel, selector = sportPicker)
+                    mark("workout_history_sport_fold_ready")
+                    tap(sportPicker, "workout_history_sport_picker_tap")
+                    device.awaitVisualMenuAction(strengthSport, timeout)
+                    device.awaitVisualMenuAction(rowingSport, timeout)
+                    mark("workout_history_sport_picker_ready")
+                    tap(strengthSport, "workout_history_sport_strength_tap")
+                    reveal(strengthDuration)
+                    device.awaitVisualNode(text("2025-03-29 · Uhrzeit unbekannt · Manuell korrigiert · Version 2"), timeout)
+                    mark("workout_history_sport_strength_ready")
+                    reveal(pickerLabel, down = false, selector = sportPicker)
+                    tap(sportPicker, "workout_history_sport_filter_tap")
+                    device.awaitVisualMenuAction(rowingSport, timeout)
+                    mark("workout_history_sport_filter_ready")
+                    tap(rowingSport, "workout_history_sport_rowing_tap")
+                    reveal(rowingDistance)
+                    device.awaitVisualNode(text("2025-03-30 · Uhrzeit unbekannt · Manuell · Version 1"), timeout)
+                    assertNull(bounds(text(strengthDuration)))
+                    mark("workout_history_sport_rowing_ready")
                     tap(By.pkg(pkg).desc("Zurück"), "workout_history_back")
                     // The menu can restore its previous scroll offset or show its first options.
                     device.awaitVisualMenuAction(By.pkg(pkg).text(Pattern.compile("Trainingsjournal|Katalog")), timeout)

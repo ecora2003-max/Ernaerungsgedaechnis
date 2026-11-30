@@ -201,10 +201,12 @@ class RecipeAiExchangeTest {
 
     @Test fun exactHostRequestIdentityPortionsDatesFlagsAndContractCannotBeReplacedByTheModel() {
         val prepared = prepare()
+        val otherTrace = response(prepared, meta = mapOf("traceId" to "other-request"))
+        assertEquals(prepared.requestId, RecipeDraftV1Import.read(otherTrace, emptyMap(), now).draftId)
         val altered = listOf(
             response(prepared, mapOf("draftId" to "older-request")),
             response(prepared, mapOf("portionCount" to 3)),
-            response(prepared, meta = mapOf("traceId" to "other-request")),
+            otherTrace,
             response(prepared, meta = mapOf("createdAt" to now.minusMinutes(1).toString())),
             response(prepared, mapOf("flags" to mapOf("considerStock" to true, "considerShopping" to false, "considerOffers" to false))),
             response(prepared).replace("1.0.0-draft", "1.1.0"),

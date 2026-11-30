@@ -45,13 +45,14 @@ class ClockTest(unittest.TestCase):
             read_events("\n".join(sequence), FITNESS)
         self.assertEqual(scenario.scroll_starts, ("body_history_scroll_begin",))
 
-    def test_workout_history_requires_both_named_scroll_phases_and_exercise_selections(self):
+    def test_workout_history_requires_both_scrolls_and_exercise_and_sport_selections(self):
         names = WORKOUT_HISTORY.events
-        self.assertEqual(len(names), 22)
+        self.assertEqual(len(names), 32)
         self.assertEqual(WORKOUT_HISTORY.scroll_starts, ("workout_history_scroll_begin", "workout_history_scroll_up_begin"))
         log = [f"{name} {i + 1}" for i, name in enumerate(names)]
-        self.assertEqual(len(read_events("\n".join(log), WORKOUT_HISTORY)), 22)
-        for missing in (*WORKOUT_HISTORY.scroll_starts, "workout_history_strength_ready", "workout_history_rowing_ready"):
+        self.assertEqual(len(read_events("\n".join(log), WORKOUT_HISTORY)), 32)
+        for missing in (*WORKOUT_HISTORY.scroll_starts, "workout_history_strength_ready", "workout_history_rowing_ready",
+                        "workout_history_sport_strength_ready", "workout_history_sport_rowing_ready"):
             with self.subTest(marker=missing), self.assertRaises(ValueError):
                 read_events("\n".join(line for line in log if line.split()[0] != missing), WORKOUT_HISTORY)
 

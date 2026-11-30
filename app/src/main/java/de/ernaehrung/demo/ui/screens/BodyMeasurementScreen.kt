@@ -231,6 +231,11 @@ private fun BodyMeasurementEditor(previous: BodyMeasurementVersionEntity?, block
             modifier = Modifier.testTag("body_metric_${candidate.name}"))
     } else Text("${original?.name ?: metric.label} · ${original?.customUnit ?: metric.unit} · Original bleibt erhalten")
     if (legacyInput != null) Text("Ursprüngliches Ortsdatum ist nicht überliefert. Datum ausdrücklich neu prüfen und eingeben; es wird nichts aus UTC vorbelegt.")
+    when (metric) {
+        BodyMetric.WEIGHT -> Text("Möglichst morgens nach dem Toilettengang und vor dem Essen oder Trinken dieselbe Waage verwenden. Ein auf der Uhr eingetragenes Gewicht ist eine Nutzerangabe.")
+        BodyMetric.WAIST -> Text("Die Taille regelmäßig an derselben festgelegten Stelle messen. Du kannst die Messstelle unter „Messbedingungen“ festhalten.")
+        else -> Unit
+    }
     fun Modifier.field(tag: String) = fillMaxWidth().testTag(tag)
     OutlinedTextField(raw, { raw = it }, enabled = !unknown, label = { Text("Originalwert in ${if (metric == BodyMetric.OTHER) unit else metric.unit}") },
         modifier = Modifier.field("body_input_value"), singleLine = true)
@@ -254,7 +259,7 @@ private fun BodyMeasurementEditor(previous: BodyMeasurementVersionEntity?, block
     Text("Qualität")
     BodyQuality.entries.forEach { candidate -> FilterChip(quality == candidate, { quality = candidate },
         label = { Text(candidate.label) }, modifier = Modifier.testTag("body_quality_${candidate.name}")) }
-    if (method == BodyMethod.BIA) Text("BIA wird unabhängig von dieser Auswahl als Geräteschätzung gespeichert.")
+    if (method == BodyMethod.BIA) Text("BIA wird als Geräteschätzung gespeichert. Für vergleichbare Werte dasselbe Gerät unter ähnlichen Bedingungen verwenden. Der Flüssigkeitshaushalt beeinflusst die Schätzung.")
     Row { Checkbox(excluded, { excluded = it }, Modifier.testTag("body_exclude_trend")); Text("Für spätere Trends ausschließen") }
     if (correcting) OutlinedTextField(reason, { reason = it }, label = { Text("Grund der Korrektur") }, modifier = Modifier.field("body_input_reason"))
     val validation = runCatching { BodyMeasurementRules.normalize(input, Instant.now()) }

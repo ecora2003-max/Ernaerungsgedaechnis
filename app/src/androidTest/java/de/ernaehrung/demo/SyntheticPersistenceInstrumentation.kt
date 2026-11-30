@@ -47,6 +47,17 @@ class SyntheticPersistenceInstrumentation : AndroidJUnitRunner() {
             request.putString("notClass", (listOfNotNull(request.getString("notClass")) + visualClasses)
                 .filter { it.isNotBlank() }.joinToString(","))
         }
+        val reinstallClass = "de.ernaehrung.demo.StandardBackupReinstallOnDeviceTest"
+        if (request.getString("eg_backup_reinstall") == "true") {
+            val methods = setOf("exportStandardBackup", "restoreIntoNewInstallation", "verifyPersistedRestoreAndRetry")
+            require(methods.any { request.getString("class") == "$reinstallClass#$it" } &&
+                !request.containsKey("phase") && !request.containsKey("eg_live_source") && !request.containsKey("eg_visual_runtime")) {
+                "Reinstall proof requires one explicit offline backup phase"
+            }
+        } else {
+            request.putString("notClass", listOfNotNull(request.getString("notClass"), reinstallClass)
+                .filter { it.isNotBlank() }.joinToString(","))
+        }
         super.onCreate(request)
     }
 

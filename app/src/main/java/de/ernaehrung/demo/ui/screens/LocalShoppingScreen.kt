@@ -175,6 +175,7 @@ private fun ShoppingItem(line: ShoppingLine, report: ShoppingReport, blocked: St
             Text("Grundlage: ${quote.offer?.basisDescription ?: "Unbekannt"}; beobachtet ${quote.offer?.observedOn ?: "Unbekannt"}")
             Text("Preis gültig ${quote.offer?.validFrom ?: "Ungeklärt"} bis ${quote.offer?.validUntil ?: "Ungeklärt"}")
             quote.issues.forEach { Text(it.label, color = MaterialTheme.colorScheme.error) }
+            ShoppingPackFeasibility(model, scope, item, quote)
         } else Text("Packungs-/Preisfassung auswählen oder die fehlenden Angaben unten erfassen.")
         Check("Auf Einkaufsliste abhaken ${item.need.versionId.take(8)} · kein Kauf", checked) { checked = it }
         SaveButton("Auswahl / Markierung speichern ${item.need.versionId.take(8)}", blocked.value) {

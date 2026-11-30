@@ -180,18 +180,23 @@ class FoodStore(private val db: FoodDatabase, private val now: () -> Long = Syst
         de.ernaehrung.demo.data.integration.RecipeContextContentBinding.Snapshot,
         de.ernaehrung.demo.data.integration.RecipeContextContentBinding.Snapshot,
         de.ernaehrung.demo.data.integration.RecipeContextContentBinding.Snapshot> =
-        db.withTransaction {
-            val at = java.time.Instant.ofEpochMilli(now())
-            val stockSnapshot = if (flags.considerStock)
-                RecipeRoomStockSnapshotReader(dao).read(at) else null
-            val shoppingSnapshot = if (flags.considerShopping && shoppingScope != null)
-                RecipeRoomShoppingSnapshotReader(db).read(shoppingScope, at) else null
-            val gate = de.ernaehrung.demo.data.integration.RecipeDraftHostGate
-            gate.typedContext(flags, at,
-                stockSnapshot?.let { de.ernaehrung.demo.data.integration.RecipeDraftHostGate.Evidence(it, true) },
-                shoppingSnapshot?.let { de.ernaehrung.demo.data.integration.RecipeDraftHostGate.Evidence(it, true) },
-                null)
-        }
+        readLocalRecipeContext(flags, shoppingScope).first
+
+    internal suspend fun readLocalRecipeContext(
+        flags: de.ernaehrung.demo.data.integration.RecipeDraftHostGate.Flags,
+        shoppingScope: ShoppingScope? = null
+    ) = db.withTransaction {
+        val at = java.time.Instant.ofEpochMilli(now())
+        val localStock = if (flags.considerStock)
+            RecipeRoomStockSnapshotReader(dao).readLocal(at) else null
+        val shoppingSnapshot = if (flags.considerShopping && shoppingScope != null)
+            RecipeRoomShoppingSnapshotReader(db).read(shoppingScope, at) else null
+        val gate = de.ernaehrung.demo.data.integration.RecipeDraftHostGate
+        gate.typedContext(flags, at,
+            localStock?.snapshot?.let { de.ernaehrung.demo.data.integration.RecipeDraftHostGate.Evidence(it, true) },
+            shoppingSnapshot?.let { de.ernaehrung.demo.data.integration.RecipeDraftHostGate.Evidence(it, true) },
+            null) to localStock
+    }
 
     /** Authorized host-cache offers; the caller must supply independent rights and store gates. */
     internal suspend fun readRecipeAuthorizedOffersSnapshot(

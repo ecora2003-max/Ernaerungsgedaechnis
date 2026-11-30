@@ -73,3 +73,7 @@ Bei nur ca. 236 MiB freiem tmpfs keine zusätzlichen großen Testprozesse gestar
 | Sechs historische Visual-Extraktordner | 213 Dateien mit ursprünglichen ZIPs bytegenau abgeglichen; Index SHA256 `aeb9a0f48e247c55889894f451ecadc4d004e91529a14cc08980bf3bc7ce352d`; Original-ZIPs danach erneut verifiziert | 106.528.768 B |
 
 Zusammen mit dem ersten Worktree rund 1,35 GB zusätzlicher freier Speicher in getrennt gemessenen Fenstern. Aktive Worktrees werden für Folgepakete wiederverwendet; weder Buildcache noch ursprüngliche Nachweise oder Nutzerdateien gelöscht. /tmp um 01:23 wieder 1.393.831.936 B frei; Werte können durch laufende Prozesse schwanken. Die Zahlen sind tatsächlich gemessene Differenzen, keine Garantie für zukünftige Kapazität.
+
+### Offline-Werkzeugprüfung ohne erneuten Download
+
+Der integratorische Tooltest verlangt unter anderem einen echten Gradle-Prozess für fünf UTP-Fixture-Modi. Im netzbeschränkten Executor scheiterte der ungeänderte Wrapper am Distributionsdownload. Mit `EG_TEST_GRADLE` auf der vorhandenen Gradle-8.13-Distribution, vorhandener JDK-17-Installation und exklusiv reserviertem gemeinsamem Gradle-Home wurden die Tests tatsächlich erneut ausgeführt: 53/53 Tooltests in 11,627 s, Sheets 28/28, Visualanalyse 7/7, unabhängige Referenzen 8/8. Keine neuen Cachekopien. Der erste negative Lauf bleibt als Infrastrukturfehler eingeordnet.

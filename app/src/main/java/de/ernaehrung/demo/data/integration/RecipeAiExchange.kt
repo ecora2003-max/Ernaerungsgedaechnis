@@ -184,10 +184,8 @@ internal object RecipeAiExchange {
     fun inspectResponse(prepared: Prepared, currentInputBinding: String, json: String,
                         now: OffsetDateTime): RecipeDraftV1Import.Imported {
         requireSendable(prepared, currentInputBinding, now)
-        val root = RecipeDraftBoundedJson.decode(json)
-        val checked = RecipeDraftV1Import.read(json, emptyMap(), now)
-        val meta = root["meta"] as? Map<*, *>
-        require(checked.draftId == prepared.requestId && meta?.get("traceId") == prepared.requestId &&
+        val checked = RecipeDraftV1Import.readResponse(json, prepared.requestId, now)
+        require(checked.draftId == prepared.requestId &&
             checked.createdAt.toInstant() == prepared.issuedAt.toInstant() &&
             checked.snapshotAt?.toInstant() == prepared.snapshotAt &&
             checked.draft.portions == prepared.portions && checked.draft.flags == prepared.flags) {

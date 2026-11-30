@@ -42,9 +42,13 @@ def read_cases(report_dir, started):
 # Mandatory acceptance regressions must be present even when a partial
 # report still exceeds the historical suite-size lower bound.
 REQUIRED_API35_CASES = {
+    "de.ernaehrung.demo.MultiBatchProductionOnDeviceTest#plannedYieldRemainsSeparateFromActualProductionAndConfirmedContainerCapacity",
+    "de.ernaehrung.demo.ActualEventApprovalOnDeviceTest#packReceiptsRequireTheReviewedSizeOfTheSelectedVersion",
+    "de.ernaehrung.demo.BodyMeasurementOnDeviceTest#measurementProtocolFollowsTheSelectedMetricAndMethodInTheManualForm",
     "de.ernaehrung.demo.ActualEventApprovalOnDeviceTest#metricReceiptsUseTheReviewedUnitAndAreBookedOnlyOnce",
     "de.ernaehrung.demo.LiveOffersOnDeviceTest#priceComparisonExplainsEqualDisplayedCentsOnlyForDifferentExactRates",
     "de.ernaehrung.demo.WorkoutExerciseHistoryOnDeviceTest#selectedExerciseKeepsOriginalSetsFromCurrentSessionsAndLegacyRecordsSeparate",
+    "de.ernaehrung.demo.WorkoutEnduranceHistoryOnDeviceTest#selectedSportKeepsCurrentOriginalDurationAndDistanceSeparateFromLegacyAndImport",
     "de.ernaehrung.demo.BodyRawHistoryOnDeviceTest#overlappingRawPointsFromSevenGroupsCanBeReadSeparatelyAfterCorrection",
     "de.ernaehrung.demo.BodyRawHistoryOnDeviceTest#earlierMediansShowTheirOwnWindowSampleAndRangeWithoutBridgingSourcesOrMissingDays",
 }
@@ -75,8 +79,8 @@ def main():
             # A partial XML can be internally consistent after a filter.
             if actual_sdk == "35" and not selection:
                 missing = REQUIRED_API35_CASES - cases.keys()
-                if len(cases) < 66 or missing:
-                    raise ValueError(f"Incomplete default API 35 suite: {len(cases)} original cases; expected at least 66; missing mandatory cases: {sorted(missing)}")
+                if len(cases) < 70 or missing:
+                    raise ValueError(f"Incomplete default API 35 suite: {len(cases)} original cases; expected at least 70; missing mandatory cases: {sorted(missing)}")
             classes = {name.split("#", 1)[0] for name in cases}
             requested = set(selection.split(",")) if selection else set()
             covered = classes | cases.keys()

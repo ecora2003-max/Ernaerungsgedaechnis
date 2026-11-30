@@ -3,6 +3,8 @@ package de.ernaehrung.demo
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import de.ernaehrung.demo.data.integration.RecipeAiExchange
+import de.ernaehrung.demo.data.integration.RecipeRequestPreferences
 import de.ernaehrung.demo.data.integration.RecipeCatalogEvidence as Catalog
 import de.ernaehrung.demo.data.integration.RecipeDraftHostGate as Gate
 import de.ernaehrung.demo.data.local.*
@@ -451,6 +453,43 @@ class RecipeRoomStockSnapshotTest {
         assertEquals(original.lines, restored.lines)
         assertNotEquals(original.revision, restored.revision)
         assertEquals(Gate.Status.REVIEW_REQUIRED, review(original).status)
+    }
+
+    @Test fun localExpiryUsesOnlyEligiblePositiveBatchesAndKeepsTheTypedContextUnchanged() = runBlocking {
+        val dated = store.receive("dated", BatchInput(versionId, locationId, 3_000L, acquiredOn = "2026-11-01",
+            bestBefore = "2026-11-04", useBy = "2026-11-03", release = ReleaseStatus.RELEASED), true)
+        val (context, local) = store.readLocalRecipeContext(flags)
+        val verified = requireNotNull(local)
+        assertEquals(store.readRecipeTypedContext(flags), context)
+        assertEquals(context.stock, verified.snapshot)
+        assertEquals(mapOf("batch:$dated" to java.time.LocalDate.parse("2026-11-03")), verified.expiryByLine)
+        assertFalse(verified.expiryByLine.containsKey("batch:$batchId"))
+        assertNull(store.readLocalRecipeContext(Gate.Flags(false, false, false)).second)
+        store.correctStock("consume-dated-balance", StockCountInput(
+            dated, 3_000L, 0L, "2026-11-01", "Bestätigte Zählung"), true)
+        assertTrue(requireNotNull(store.readLocalRecipeContext(flags).second).expiryByLine.isEmpty())
+        store.receive("blocked-dated", BatchInput(versionId, locationId, 100L, acquiredOn = "2026-11-01",
+            useBy = "2026-11-02", release = ReleaseStatus.UNCHECKED), true)
+        assertNull(store.readLocalRecipeContext(flags).second)
+    }
+
+    @Test fun reviewedExpiryInvalidatesTheLocalBindingWithoutChangingExportedPromptBytes() = runBlocking {
+        val issuedAt = OffsetDateTime.parse("2026-11-01T04:00:00Z")
+        suspend fun prepared(): RecipeAiExchange.Prepared {
+            val (context, _) = store.readLocalRecipeContext(flags)
+            return RecipeAiExchange.prepare(RecipeAiExchange.Input("Reis", 2, emptySet(),
+                RecipeRequestPreferences(), listOf(RecipeAiExchange.Product(versionId, "Reis", "g")),
+                flags, context), "synthetic-expiry-test", issuedAt)
+        }
+        val before = prepared()
+        store.reviewBatch("dated-confirmation", BatchReviewInput(batchId, null, "2026-11-01",
+            "2026-11-08", null, null, null, ReleaseStatus.RELEASED, null,
+            "Mindesthaltbarkeit vom Etikett bestätigt", true), true)
+        val after = prepared()
+        assertEquals(mapOf("batch:$batchId" to java.time.LocalDate.parse("2026-11-08")),
+            requireNotNull(store.readLocalRecipeContext(flags).second).expiryByLine)
+        assertNotEquals(before.inputBinding, after.inputBinding)
+        assertArrayEquals(before.prompt.toByteArray(), after.prompt.toByteArray())
     }
 
     @Test fun unknownReleaseOfPositiveStockFailsClosedNotAsEmptySnapshot() = runBlocking {

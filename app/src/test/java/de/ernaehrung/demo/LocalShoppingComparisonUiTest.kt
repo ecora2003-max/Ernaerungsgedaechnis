@@ -207,6 +207,78 @@ class LocalShoppingComparisonUiTest {
         }
     }
 
+    @Test fun actualPackVolumeAndConfirmedStoragePeriodCanRuleOutTheLowerCostPackForTheSameNeed() {
+        val database = database()
+        val store = FoodStore(database) { now }
+        val (version, location) = runBlocking {
+            val v = plan(store)
+            store.savePlan("second-need", PlanInput("Weiterer Bedarf", "2026-11-01", "2026-11-01",
+                listOf(PlanEntryInput("later", "2026-11-01", PlanKind.DIRECT_CONSUMPTION,
+                    v, amount = 50_000, unit = BaseUnit.GRAM)), "Synthetischer weiterer Termin"))
+            store.savePrice("pack-small", PriceInput(v, "Markt A", "2026-10-30", 200_000, 199,
+                true, true, "200 g nutzbar", "2026-10-30", "2026-11-05", true, "Lokal geprüft"))
+            store.savePrice("pack-large", PriceInput(v, "Markt B", "2026-10-30", 400_000, 350,
+                true, true, "400 g nutzbar", "2026-10-30", "2026-11-05", true, "Lokal geprüft"))
+            val place = store.addLocation("storage-place", "Kühlschrank", true)
+            store.reviewStorageCapacity("storage-measurement", StorageCapacityInput(place, null,
+                1_000, 280, null, "Volumen am Ort geprüft"), true)
+            v to place
+        }
+        val model = mount(database)
+        openShopping(model, version)
+        val quotes = model.shopping.value.report!!.items.single().quotes
+        val large = quotes.single { it.costCents == 350L }.offer!!.id
+        val small = quotes.single { it.costCents == 398L }.offer!!.id
+        val before = runBlocking { database.foodDao().operationCount() }
+        fun open(id: String) {
+            tap("Packungsalternative prüfen ${id.take(8)}")
+            rule.onNodeWithText("Lagerplatz und Haltbarkeit dieser Auswahl prüfen").performScrollTo().performClick()
+            rule.waitUntil(15_000) {
+                rule.waitForIdle()
+                rule.onAllNodesWithTag("Vorgesehener Lagerort").fetchSemanticsNodes().isNotEmpty()
+            }
+            rule.onNodeWithTag("Vorgesehener Lagerort").performScrollTo().performClick()
+            rule.onNodeWithTag("choose_$location").performScrollTo().performClick()
+        }
+        fun input(tag: String, value: String) = rule.onNodeWithTag(tag).performScrollTo().performTextReplacement(value)
+        open(large)
+        input("shopping_pack_outer_ml", "800")
+        input("shopping_pack_through", "2026-10-31")
+        rule.onNodeWithTag("shopping_pack_capacity_result").assertTextContains("unbekannt", substring = true)
+        tap("Eingetragene Angaben für diese Auswahl bestätigen")
+        rule.onNodeWithTag("shopping_pack_capacity_result").assertTextContains("80 ml fehlen", substring = true)
+        rule.onNodeWithTag("shopping_pack_date_result").assertTextContains("nicht bis zum letzten Bedarf am 2026-11-01", substring = true)
+        open(small)
+        rule.onNodeWithTag("shopping_pack_capacity_result").assertTextContains("unbekannt", substring = true)
+        input("shopping_pack_outer_ml", "350")
+        input("shopping_pack_through", "2026-11-01")
+        tap("Eingetragene Angaben für diese Auswahl bestätigen")
+        rule.onNodeWithTag("shopping_pack_capacity_result").assertTextContains("700 ml benötigt · 720 ml frei · 20 ml verbleiben", substring = true)
+        rule.onNodeWithTag("shopping_pack_date_result").assertTextContains("bis zum letzten Bedarf am 2026-11-01 bestätigt", substring = true)
+        assertEquals(before, runBlocking { database.foodDao().operationCount() })
+        val previousSnapshot = model.shopping.value.report!!.items.single().snapshot
+        runBlocking {
+            val first = requireNotNull(database.storageCapacityDao().latest(location))
+            store.reviewStorageCapacity("storage-now-full", StorageCapacityInput(location, first.id,
+                1_000, 1_000, null, "Neu geprüft, vollständig belegt"), true)
+        }
+        rule.waitUntil(15_000) {
+            rule.waitForIdle()
+            model.shopping.value.report?.items?.singleOrNull()?.snapshot?.let { it != previousSnapshot } == true &&
+                rule.onAllNodesWithTag("shopping_pack_capacity_result").fetchSemanticsNodes().isEmpty()
+        }
+        open(small)
+        rule.onNodeWithTag("shopping_pack_capacity_result").assertTextContains("0 ml frei", substring = true)
+        rule.onNodeWithTag("shopping_pack_date_result").assertTextContains("unbekannt", substring = true)
+        input("shopping_pack_outer_ml", "1")
+        tap("Eingetragene Angaben für diese Auswahl bestätigen")
+        rule.onNodeWithTag("shopping_pack_capacity_result").assertTextContains("2 ml fehlen", substring = true)
+        rule.onNodeWithTag("shopping_pack_date_result").assertTextContains("unbekannt", substring = true)
+        input("shopping_pack_outer_ml", Long.MAX_VALUE.toString())
+        tap("Eingetragene Angaben für diese Auswahl bestätigen")
+        rule.onNodeWithTag("shopping_pack_capacity_result").assertTextContains("nicht darstellbar", substring = true)
+    }
+
     @Test fun unreconciledBudgetDoesNotDisplayInventedAvailableMoney() {
         val database = database()
         val budgetId = runBlocking {
