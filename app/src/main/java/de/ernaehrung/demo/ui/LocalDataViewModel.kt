@@ -46,7 +46,8 @@ internal data class RecipeDraftContextUiState(
     val flags: RecipeGate.Flags = RecipeGate.Flags(false, false, false),
     val context: RecipeTypedContext? = null,
     val busy: Boolean = false,
-    val error: String? = null
+    val error: String? = null,
+    val localStock: LocalRecipeStock? = null
 )
 
 /** A host-bound preview and the result of its separate, explicit UI action. */
@@ -374,9 +375,9 @@ class LocalDataViewModel internal constructor(
                 val scope = if (flags.considerShopping)
                     ShoppingScope(today.toString(), today.plusDays(7).toString(), today.toString())
                 else null
-                val context = store.readRecipeTypedContext(flags, scope)
+                val (context, localStock) = store.readLocalRecipeContext(flags, scope)
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                recipeContext.value = RecipeDraftContextUiState(flags, context)
+                recipeContext.value = RecipeDraftContextUiState(flags, context, localStock = localStock)
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (e: Exception) {

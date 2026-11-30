@@ -39,6 +39,21 @@ def read_cases(report_dir, started):
     return reports, cases
 
 
+# Mandatory acceptance regressions must be present even when a partial
+# report still exceeds the historical suite-size lower bound.
+REQUIRED_API35_CASES = {
+    "de.ernaehrung.demo.MultiBatchProductionOnDeviceTest#plannedYieldRemainsSeparateFromActualProductionAndConfirmedContainerCapacity",
+    "de.ernaehrung.demo.ActualEventApprovalOnDeviceTest#packReceiptsRequireTheReviewedSizeOfTheSelectedVersion",
+    "de.ernaehrung.demo.BodyMeasurementOnDeviceTest#measurementProtocolFollowsTheSelectedMetricAndMethodInTheManualForm",
+    "de.ernaehrung.demo.ActualEventApprovalOnDeviceTest#metricReceiptsUseTheReviewedUnitAndAreBookedOnlyOnce",
+    "de.ernaehrung.demo.LiveOffersOnDeviceTest#priceComparisonExplainsEqualDisplayedCentsOnlyForDifferentExactRates",
+    "de.ernaehrung.demo.WorkoutExerciseHistoryOnDeviceTest#selectedExerciseKeepsOriginalSetsFromCurrentSessionsAndLegacyRecordsSeparate",
+    "de.ernaehrung.demo.WorkoutEnduranceHistoryOnDeviceTest#selectedSportKeepsCurrentOriginalDurationAndDistanceSeparateFromLegacyAndImport",
+    "de.ernaehrung.demo.BodyRawHistoryOnDeviceTest#overlappingRawPointsFromSevenGroupsCanBeReadSeparatelyAfterCorrection",
+    "de.ernaehrung.demo.BodyRawHistoryOnDeviceTest#earlierMediansShowTheirOwnWindowSampleAndRangeWithoutBridgingSourcesOrMissingDays",
+}
+
+
 def main():
     result, actual_sdk, serial, start_marker = sys.argv[1:]
     output = Path("app/build/outputs")
@@ -61,10 +76,11 @@ def main():
         proof["junitReports"] = reports
         proof["caseOutcomes"] = cases
         if cases:
-            # The last independently verified default API 35 suite had 59
-            # cases. A partial XML can be internally consistent after a filter.
-            if actual_sdk == "35" and not selection and len(cases) < 59:
-                raise ValueError(f"Incomplete default API 35 suite: {len(cases)} original cases; expected at least 59")
+            # A partial XML can be internally consistent after a filter.
+            if actual_sdk == "35" and not selection:
+                missing = REQUIRED_API35_CASES - cases.keys()
+                if len(cases) < 70 or missing:
+                    raise ValueError(f"Incomplete default API 35 suite: {len(cases)} original cases; expected at least 70; missing mandatory cases: {sorted(missing)}")
             classes = {name.split("#", 1)[0] for name in cases}
             requested = set(selection.split(",")) if selection else set()
             covered = classes | cases.keys()

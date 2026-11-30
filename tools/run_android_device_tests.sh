@@ -26,7 +26,7 @@ if [[ -n "${EG_ANDROID_TEST_CLASS:-}" ]]; then
 fi
 # Leave time to collect real evidence before the workflow's job limit, even
 # when instrumentation leaves Gradle waiting. The separate minSdk core smoke
-# selects its shorter timeout; the established full API 35 default stays 20m.
+# selects its shorter timeout; the workflow can set a measured full-suite budget (default 20m).
 device_test_result=0
 timeout --signal=TERM --kill-after=30s "${EG_ANDROID_TEST_TIMEOUT:-20m}" ./gradlew --no-daemon --max-workers=2 :app:connectedDebugAndroidTest "${device_test_args[@]}" || device_test_result=$?
 python3 tools/android_device_suite_evidence.py "$device_test_result" "$actual_sdk" "$serial" "$started" || {

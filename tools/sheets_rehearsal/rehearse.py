@@ -1,6 +1,7 @@
 """Rehearse synthetic catalogue, recipe and storage projections on a disposable Room 20 schema."""
 
 import json
+import math
 import sqlite3
 from contextlib import closing
 from datetime import date
@@ -38,6 +39,38 @@ def reject_duplicate_fields(pairs):
 
 def load_fixture():
     return json.loads((HERE / "fixture.json").read_text(encoding="utf-8"), object_pairs_hook=reject_duplicate_fields)
+
+
+def adapt_storage_source(fixture):
+    """Adapt only synthetic cells under the exact reviewed Lager header, without interpreting its other fields."""
+    if set(fixture) != {"format", "schema_version", "sheets"} or fixture["format"] != "EG synthetic rehearsal 2":
+        raise ValueError("Expected synthetic rehearsal format 2")
+    sheets = fixture["sheets"]
+    payload = sheets.get("Lager") if isinstance(sheets, dict) else None
+    headers = json.loads((HERE / "source_headers.json").read_text(encoding="utf-8"),
+                         object_pairs_hook=reject_duplicate_fields)["Lager"]
+    if (not isinstance(payload, dict) or set(payload) != {"headers", "rows"}
+            or payload["headers"] != headers or not isinstance(payload["rows"], list)):
+        raise ValueError("Expected exact ordered Lager headers and a synthetic row list")
+    mapped = {"Lager_ID": "storage_locations.id", "Name": "storage_locations.name"}
+    unused = {column: 0 for column in headers if column not in mapped}
+    locations = []
+    for cells in payload["rows"]:
+        if not isinstance(cells, list) or len(cells) != len(headers):
+            raise ValueError("Expected exactly ten synthetic Lager cells per row")
+        if any(not isinstance(cell, (str, int, float, type(None))) or
+               (isinstance(cell, float) and not math.isfinite(cell)) for cell in cells):
+            raise ValueError("Invalid synthetic Lager cell type")
+        row = dict(zip(headers, cells))
+        for column in ("Status", "Konflikt"):
+            if row[column] not in (None, ""):
+                raise ValueError(f"Lager: unresolved {column} value")
+        for column in unused:
+            if row[column] not in (None, ""):
+                unused[column] += 1
+        locations.append({"key": identifier(row["Lager_ID"]), "label": identifier(row["Name"])})
+    adapted = {**fixture, "format": "EG synthetic rehearsal 1", "sheets": {**sheets, "Lager": locations}}
+    return adapted, {"mapped_columns": mapped, "unmapped_nonempty_cells": unused}
 
 
 def validate_inventory(fixture):
@@ -206,6 +239,11 @@ def check_projection(db, sheets):
     counts = {table: db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] for table in TARGETS}
     if tuple(counts.values()) != expected_counts or db.execute("PRAGMA foreign_key_check").fetchall():
         raise ValueError("Row-count or foreign-key reconciliation failed")
+    expected_locations = sorted((row["key"], row["label"], 0, None, None) for row in sheets["Lager"])
+    actual_locations = db.execute("SELECT id, name, confirmed, usableCapacityMl, temperatureCelsius "
+                                  "FROM storage_locations ORDER BY id").fetchall()
+    if actual_locations != expected_locations:
+        raise ValueError("Unconfirmed storage location reconciliation failed")
     # The rehearsal projects complete histories. Room's unique identity/revision index
     # rejects duplicate revisions, while FoodStore and KitchenOperations append from 1.
     for table, identity in (("product_versions", "productId"), ("recipe_versions", "recipeId")):
@@ -250,6 +288,11 @@ def snapshot(db):
 
 def rehearse(db, fixture):
     """Use only the disposable, empty target created by main or the tests."""
+    source_format = fixture.get("format")
+    header_evidence = {}
+    if source_format == "EG synthetic rehearsal 2":
+        fixture, storage_report = adapt_storage_source(fixture)
+        header_evidence["source_lager"] = storage_report
     validate_inventory(fixture)
     sheets = fixture["sheets"]
     before = snapshot(db)
@@ -275,7 +318,7 @@ def rehearse(db, fixture):
         if snapshot(db) != before:
             raise RuntimeError("Rollback failed to restore the initial database")
     return {
-        "format": fixture["format"], "source_schema": fixture["schema_version"], "room_schema": 20,
+        "format": source_format, "source_schema": fixture["schema_version"], "room_schema": 20, **header_evidence,
         "sheets": {sheet: {"rows": len(sheets[sheet]), "mapped": sheet in FIELDS} for sheet in SHEETS},
         **report, "replay_writes": 0, "rollback_verified": True,
     }

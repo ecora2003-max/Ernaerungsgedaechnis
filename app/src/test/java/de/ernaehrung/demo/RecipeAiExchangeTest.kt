@@ -4,6 +4,8 @@ import de.eg.recipe.JsonOutput
 import de.ernaehrung.demo.data.integration.*
 import de.ernaehrung.demo.data.integration.RecipeDraftHostGate as Gate
 import de.ernaehrung.demo.data.integration.RecipeContextContentBinding as Context
+import de.ernaehrung.demo.data.local.RecipeRoomShoppingSnapshotReader
+import de.ernaehrung.demo.data.local.ShoppingScope
 import java.math.BigDecimal
 import java.time.OffsetDateTime
 import org.junit.Assert.*
@@ -96,6 +98,58 @@ class RecipeAiExchangeTest {
         }
     }
 
+    @Test fun selectedNeedShowsItsActualPlanningWindowAndPurchaseDate() {
+        val flags = Gate.Flags(true, true, false)
+        val rice = RecipeAiExchange.Product("rice-v1", "Reis", "g")
+        val selected = listOf(Context.Line("shopping:rice-v1", rice.versionId, 500, "g"))
+        val first = ShoppingScope("2026-11-12", "2026-11-18", "2026-11-10")
+        val next = ShoppingScope("2026-11-20", "2026-11-26", "2026-11-19")
+        fun capture(scope: ShoppingScope): RecipeAiExchange.Prepared {
+            val shopping = snapshot(Context.Source.SHOPPING, selected)
+                .copy(scopeId = RecipeRoomShoppingSnapshotReader.scopeId(scope))
+            return prepare(input(flags).copy(products = listOf(rice), context = context(flags, shopping = shopping)))
+        }
+        val original = capture(first)
+        val changed = capture(next)
+        for ((scope, request) in listOf(first to original, next to changed)) {
+            val data = requestData(request)
+            val need = data["shoppingNeed"] as Map<*, *>
+            val note = need["coverage"] as String
+            assertTrue(note.contains("vom ${scope.startsOn} bis einschließlich ${scope.endsOn}"))
+            assertTrue(note.contains("Geplanter Einkaufstag ${scope.purchaseOn}"))
+            val stock = data["stock"] as Map<*, *>
+            assertFalse((stock["coverage"] as String).contains(scope.startsOn))
+            assertFalse(request.prompt.contains("LOCAL_ROOM_SHOPPING"))
+            assertFalse(request.prompt.contains("shopping:rice-v1"))
+        }
+        assertNotEquals(original.inputBinding, changed.inputBinding)
+        reject { RecipeAiExchange.requireSendable(original, changed.inputBinding, now) }
+    }
+
+    @Test fun planningDatesStayPrivateWithoutASelectedShoppingNeed() {
+        val flags = Gate.Flags(false, true, false)
+        val rice = RecipeAiExchange.Product("rice-v1", "Reis", "g")
+        val scope = ShoppingScope("2026-11-12", "2026-11-18", "2026-11-10")
+        val hidden = Context.Line("shopping:private-v2", "private-v2", 1_000, "ml")
+        fun capture(lines: List<Context.Line>, products: List<RecipeAiExchange.Product>): RecipeAiExchange.Prepared {
+            val shopping = snapshot(Context.Source.SHOPPING, lines)
+                .copy(scopeId = RecipeRoomShoppingSnapshotReader.scopeId(scope))
+            return prepare(input(flags).copy(products = products, context = context(flags, shopping = shopping)))
+        }
+        val row = Context.Line("shopping:rice-v1", rice.versionId, 500, "g")
+        val stockOnly = Gate.Flags(true, false, false)
+        val stock = snapshot(Context.Source.STOCK, listOf(row.copy(identity = "lot")))
+        val stockRequest = prepare(input(stockOnly).copy(products = listOf(rice), context = context(stockOnly, stock)))
+        val requests = listOf(capture(emptyList(), listOf(rice)), capture(listOf(row), emptyList()),
+            capture(listOf(hidden), listOf(rice)),
+            capture(listOf(row.copy(amountMilli = null), hidden), listOf(rice)),
+            capture(listOf(row.copy(amountMilli = 0), hidden), listOf(rice)), stockRequest)
+        for (request in requests) {
+            for (date in listOf(scope.startsOn, scope.endsOn, scope.purchaseOn)) assertFalse(request.prompt.contains(date))
+            assertFalse(request.prompt.contains("Geplanter Einkaufstag"))
+        }
+    }
+
     @Test fun privateLotIdsCannotChangeTheOrderOfValuesInTheSharedStock() {
         val flags = Gate.Flags(true, false, false)
         val product = RecipeAiExchange.Product("selected-v1", "Reis", "g")
@@ -147,10 +201,12 @@ class RecipeAiExchangeTest {
 
     @Test fun exactHostRequestIdentityPortionsDatesFlagsAndContractCannotBeReplacedByTheModel() {
         val prepared = prepare()
+        val otherTrace = response(prepared, meta = mapOf("traceId" to "other-request"))
+        assertEquals(prepared.requestId, RecipeDraftV1Import.read(otherTrace, emptyMap(), now).draftId)
         val altered = listOf(
             response(prepared, mapOf("draftId" to "older-request")),
             response(prepared, mapOf("portionCount" to 3)),
-            response(prepared, meta = mapOf("traceId" to "other-request")),
+            otherTrace,
             response(prepared, meta = mapOf("createdAt" to now.minusMinutes(1).toString())),
             response(prepared, mapOf("flags" to mapOf("considerStock" to true, "considerShopping" to false, "considerOffers" to false))),
             response(prepared).replace("1.0.0-draft", "1.1.0"),
@@ -215,10 +271,33 @@ class RecipeAiExchangeTest {
             original.copy(preferences = RecipeRequestPreferences(equipment = emptySet())),
             original.copy(products = listOf(RecipeAiExchange.Product("v1", "Reis", "g"))),
             original.copy(restrictions = setOf("FOOD:tomato"))).forEach { assertNotEquals(key, RecipeAiExchange.inputBinding(it)) }
-        val budget = requestData(prepare(original.copy(preferences = RecipeRequestPreferences(budgetCents = 0,
+        val budget = requestData(prepare(original.copy(includeBudget = true, preferences = RecipeRequestPreferences(budgetCents = 0,
             budgetConfirmed = true, targets = listOf(RecipeRequestPreferences.Target("proteinG", BigDecimal.ZERO, null))))))["preferences"] as Map<*, *>
         assertEquals(0, budget["budgetCents"])
         assertNull(budget["equipment"])
+    }
+
+    @Test fun withholdingABudgetHidesItsValueAndConfirmationWithoutChangingIndependentLocalReview() {
+        val noBudget = prepare()
+        for (cents in listOf(0L, 4217L)) {
+            val local = input().copy(preferences = RecipeRequestPreferences(budgetCents = cents, budgetConfirmed = true))
+            val withheld = prepare(local)
+            val disclosed = prepare(local.copy(includeBudget = true))
+            val publicPrefs = requestData(disclosed)["preferences"] as Map<*, *>
+            assertEquals(noBudget.prompt, withheld.prompt)
+            assertNotEquals(noBudget.inputBinding, withheld.inputBinding)
+            assertEquals(cents, (publicPrefs["budgetCents"] as Number).toLong())
+            assertEquals(true, publicPrefs["budgetConfirmed"])
+            reject { RecipeAiExchange.requireSendable(disclosed, withheld.inputBinding, now) }
+            reject { RecipeAiExchange.inspectResponse(withheld, disclosed.inputBinding, response(withheld), now) }
+            val changedLocal = local.copy(preferences = local.preferences.copy(budgetCents = cents + 1))
+            reject { RecipeAiExchange.requireSendable(withheld, RecipeAiExchange.inputBinding(changedLocal), now) }
+            val review = RecipeDraftV1Import.review(response(withheld),
+                Gate.Request(noFlags, local.portions, preferences = local.preferences), emptyMap(), emptyMap(), now)
+            assertEquals(cents, review.referenceReport?.preferences?.budgetCents)
+            assertEquals(true, review.referenceReport?.preferences?.budgetConfirmed)
+            assertNull(review.input)
+        }
     }
 
     @Test fun invalidInputsSpoofedDisplayAndOversizedContextFailBeforeAnyShareIntent() {
@@ -230,5 +309,25 @@ class RecipeAiExchangeTest {
         val flags = Gate.Flags(true, false, false)
         val huge = snapshot(Context.Source.STOCK, (1..2000).map { Context.Line("lot-$it", "v1", 1_000, "g") })
         reject { prepare(input(flags).copy(products = listOf(RecipeAiExchange.Product("v1", "Reis", "g")), context = context(flags, huge))) }
+    }
+
+    @Test fun selectedProductVersionIdsMustBeUnambiguousBeforeExport() {
+        val visible = RecipeAiExchange.Product("reis-v1", "Reis", "g")
+        for (ambiguous in listOf("reis-v1\uFE0F", "reis-v1\uDB40\uDD00", "reis-v1\u180B",
+                "reis v1", "reis\u00A0v1", "reis-v1\uD800")) {
+            val value = input().copy(products = listOf(visible, visible.copy(versionId = ambiguous)))
+            reject { RecipeAiExchange.inputBinding(value) }
+            reject { prepare(value) }
+        }
+    }
+
+    @Test fun visibleUnicodeProductIdsAndVariationSelectorsInWishAndLabelRoundTrip() {
+        val wish = "Rezept für den Herbst 🍂 mit 🍽️"
+        val product = RecipeAiExchange.Product("Öl-東京.v2", "Öl 🌶️", "ml")
+        val data = requestData(prepare(input().copy(wish = wish, products = listOf(product))))
+        assertEquals(wish, data["wish"])
+        val row = (data["selectedProducts"] as List<*>).single() as Map<*, *>
+        assertEquals(product.versionId, row["productVersionId"])
+        assertEquals(product.label, row["label"])
     }
 }

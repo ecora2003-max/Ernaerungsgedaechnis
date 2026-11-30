@@ -5,6 +5,12 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
+/** Kept out of all exported context types. A dated line is useful only with this exact snapshot. */
+internal class LocalRecipeStock(
+    val snapshot: RecipeContextContentBinding.Snapshot,
+    val expiryByLine: Map<String, LocalDate>
+)
+
 /**
  * Reads real Room stock inside the caller's database transaction. A snapshot
  * describes only independently released, unexpired batches; ambiguous positive
@@ -47,7 +53,9 @@ internal class RecipeRoomStockSnapshotReader(private val dao: FoodDao) {
         }
     }
 
-    suspend fun read(capturedAt: Instant): RecipeContextContentBinding.Snapshot? {
+    suspend fun read(capturedAt: Instant): RecipeContextContentBinding.Snapshot? = readLocal(capturedAt)?.snapshot
+
+    suspend fun readLocal(capturedAt: Instant): LocalRecipeStock? {
         val asOfMillis = capturedAt.toEpochMilli()
         if (asOfMillis < 0L) return null
         // A later safety review must not rewrite an earlier contextual snapshot.
@@ -72,6 +80,7 @@ internal class RecipeRoomStockSnapshotReader(private val dao: FoodDao) {
         val origins = rows.map { it.batch.originOperationId }.distinct()
             .associateWith { dao.operation(it) }
         val eligibleBatchIds = mutableSetOf<String>()
+        val expiryByLine = mutableMapOf<String, LocalDate>()
         val batchOriginRecordedAt = mutableMapOf<String, Long>()
         val batchAcquiredOn = mutableMapOf<String, LocalDate?>()
         for (row in rows) {
@@ -122,7 +131,12 @@ internal class RecipeRoomStockSnapshotReader(private val dao: FoodDao) {
                 expiries.none { it.isBefore(today) }
             // Positive but unusable stock makes the entire context unknown.
             if (row.stockAmount > 0 && !eligible) return null
-            if (eligible) eligibleBatchIds += batch.id
+            if (eligible) {
+                eligibleBatchIds += batch.id
+                if (row.stockAmount > 0L && row.unit == BaseUnit.GRAM) {
+                    expiries.minOrNull()?.let { expiryByLine["batch:${batch.id}"] = it }
+                }
+            }
         }
         val movements = dao.stockMovementSnapshotRows()
         if (movements.size > MAX_MOVEMENTS) return null
@@ -319,7 +333,8 @@ internal class RecipeRoomStockSnapshotReader(private val dao: FoodDao) {
                 unit = row.unit.label
             )
         }
-        return RecipeContextContentBinding.Snapshot(
+        val snapshot = RecipeContextContentBinding.Snapshot(
             RecipeContextContentBinding.Source.STOCK, SCOPE, revision, capturedAt, lines)
+        return LocalRecipeStock(snapshot, expiryByLine.toMap())
     }
 }

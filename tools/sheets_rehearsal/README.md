@@ -7,7 +7,7 @@ python3 tools/sheets_rehearsal/rehearse.py
 python3 -m unittest discover -s tools/sheets_rehearsal
 ```
 
-[§25 der Gesamtplanung](../../docs/product/Gesamtplanung-2026-10-30.txt) belegt die Quellversion 1.1.0 und 23 Blattnamen. Die JSON-Feldnamen und Werte stammen ausschließlich aus der lokalen Testfixture. Der Probelauf liest diese feste Fixture und das [exportierte Room-20-Schema](../../app/schemas/de.ernaehrung.demo.data.local.FoodDatabase/20.json). SQLite führt dessen Tabellen-, Index- und Fremdschlüsseldefinitionen im Arbeitsspeicher aus.
+[§25 der Gesamtplanung](../../docs/product/Gesamtplanung-2026-10-30.txt) belegt die Quellversion 1.1.0 und 23 Blattnamen. Die Datenzeilen sind vollständig synthetisch. Format 2 nutzt für Lager die zehn belegten Überschriften aus dem [Quellspaltenvertrag](../../docs/SHEETS_SOURCE_CONTRACT.md); die fünf übrigen Projektionen verwenden eigene Testspalten. Der Probelauf liest die lokale Fixture und das [exportierte Room-20-Schema](../../app/schemas/de.ernaehrung.demo.data.local.FoodDatabase/20.json). SQLite führt dessen Tabellen-, Index- und Fremdschlüsseldefinitionen im Arbeitsspeicher aus.
 
 | Blatt in der Testfixture | Erprobte Zuordnung |
 | --- | --- |
@@ -16,9 +16,9 @@ python3 -m unittest discover -s tools/sheets_rehearsal
 | Preise | Beobachtungs-ID und Versionsschlüssel bleiben erhalten. EUR-Cents sind ganzzahlig. Ein unbekannter Betrag bleibt NULL. Die Summe der bekannten Testbeträge dient ausschließlich der technischen Abstimmung. |
 | Rezepte | Rezeptidentität, historische Fassungen, Ertrag, Zubereitung und bekannte oder unbekannte Zeitangaben werden ohne Produktion oder Buchung abgebildet. |
 | Zutaten | Jede Zeile bindet die genaue Rezept- und Produktversion, Position, Einheit, bekannte positive Menge oder unbekannten Wert. Spätere Produktversionen und verwaiste Referenzen werden abgelehnt. Produkt-/Rezepthistorien verlangen lückenlose Revisionen und stabile Produktbasiseinheiten; Rezeptfolgefassungen werden nicht rückdatiert. |
-| Lager | Namensbasierter Lagerort bleibt unbestätigt, ohne angenommene Kapazität oder Temperatur. |
+| Lager | `Lager_ID` und `Name` werden unverändert einem unbestätigten Ort zugeordnet. Der Bericht nennt für jede der acht übrigen Spalten die Zahl belegter Zellen. Bei belegtem `Status` oder `Konflikt` bricht die Probe ab, weil die Wertebedeutung ungeklärt ist. Bestätigungen, Kapazität, Temperatur und Lagerprüfungen werden nicht aus Restfeldern abgeleitet. |
 | Übrige 17 Blätter | Nur im Inventar enthalten. Bei befüllten Zeilen bricht die Probe ab. |
 
 Die Probe vergleicht Quell- und Zielanzahlen, Fremdschlüssel, bekannte Cent-Summe, Zahl der fehlenden Preise und jede historische Zutatenzeile. Beim zweiten Durchlauf müssen alle projizierten Felder identisch sein und die Zahl der SQLite-Schreibvorgänge darf sich nicht erhöhen. Jede Änderung außerhalb der acht Zieltabellen führt zum Fehler. Auch im Erfolgsfall macht die Probe die gesamte Projektion rückgängig und vergleicht anschließend alle Tabellen mit dem Ausgangsstand.
 
-Offen bleiben der geprüfte Spalten- und Schlüsselvertrag des tatsächlichen Exports, Zuordnungen und Abgleich aller fachlichen Daten sowie eine separat bestätigte Produktivübernahme mit geprüftem Rückweg. Die Probe überträgt keine Daten an Sheets oder an eine App-Datenbank.
+Der bisherige Probelauf mit Format 1 bleibt für ältere synthetische Eingaben verfügbar und erhält keinen Nachweis für die Lager-Kopfzeile. Offen bleiben Wertetypen und Schlüsselregeln der Quelle, der Abgleich der fachlichen Daten sowie eine separat bestätigte Produktivübernahme mit geprüftem Rückweg. Die Probe überträgt keine Daten an Sheets oder an eine App-Datenbank.

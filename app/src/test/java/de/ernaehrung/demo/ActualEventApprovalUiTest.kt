@@ -23,6 +23,10 @@ class ActualEventApprovalUiTest {
     private fun text(value: String) = compose.onNodeWithText(value).performScrollTo().performClick()
     private fun field(label: String,value: String) = compose.onNode(hasText(label) and hasSetTextAction()).performScrollTo().performTextReplacement(value)
 
+    @Test fun packReceiptsRequireTheReviewedSizeOfTheSelectedVersion() = checkPackReceipt(compose, ::text, ::field)
+
+    @Test fun metricReceiptsUseTheReviewedUnitAndAreBookedOnlyOnce() = checkMetricReceipts(compose)
+
     @Test fun manualInboundRetainsItsFieldsButCannotRestoreTheActualReceiptAndReleaseApprovals() = runBlocking {
         val db = FoodDatabase.localSandbox(compose.activity.applicationContext); val dao = db.foodDao(); val store = FoodStore(db)
         val token = UUID.randomUUID().toString(); val date = AppCalendar.today().toString()

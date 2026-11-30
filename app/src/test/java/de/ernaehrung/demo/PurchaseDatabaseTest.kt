@@ -122,6 +122,92 @@ class PurchaseDatabaseTest {
         assertEquals(1, dao.purchases().size)
     }
 
+    @Test fun paymentConfirmationCannotPrecedeItsLegacyReceipt() = runBlocking {
+        dao.insertReceipt(ReceiptEntity("legacy", "Markt", "2026-10-27", 398, Source.RETAILER, Quality.CONFIRMED, clock))
+        val before = dao.operationCount()
+        rejects { FoodStore(db) { clock - 1 }.confirmReceiptPayment("pay", "legacy", "Geprüft", true) }
+        assertEquals(before, dao.operationCount())
+        assertNull(dao.purchaseForReceipt("legacy"))
+        assertEquals("legacy", store.confirmReceiptPayment("pay", "legacy", "Geprüft", true))
+        assertEquals(before + 1, dao.operationCount())
+    }
+
+    @Test fun stockBookingCannotPrecedeSeparatePaymentAndPreservesAnOlderPurchaseDate() = runBlocking {
+        val boughtOn = "2026-10-27"
+        val version = store.rememberProduct("article", ProductInput("Bonartikel"))
+        val location = store.addLocation("place", "Testlager", true)
+        dao.insertReceipt(ReceiptEntity("legacy", "Markt", boughtOn, 398, Source.RETAILER, Quality.CONFIRMED, clock))
+        dao.insertReceiptLine(ReceiptLineEntity("line", "legacy", "ARTIKEL", null, null, null, null, 398, Quality.UNKNOWN, null))
+        val paymentAt = clock + 1000
+        val funded = FoodStore(db) { paymentAt }
+        val before = dao.operationCount()
+        assertEquals("legacy", funded.confirmReceiptPayment("pay", "legacy", "Geprüft", true))
+
+        val stock = PurchaseStockInput("line", BatchInput(version, location, 2_000, boughtOn), true, "2 g nutzbar", "Geprüft")
+        // The receipt and article already exist at clock; only the payment confirmation is later.
+        rejects { store.bookPurchaseLine("book", stock, true) }
+        assertNull(dao.receiptBooking("line"))
+        assertTrue(dao.movements("book").isEmpty())
+        assertEquals(0, dao.batchCount())
+        assertEquals(before + 1, dao.operationCount())
+
+        val batch = funded.bookPurchaseLine("book", stock, true)
+        assertEquals(boughtOn, dao.batch(batch)!!.acquiredOn)
+        assertEquals(2_000L, dao.balance(batch))
+        val retry = FoodStore(db) { error("Committed purchase writes must replay without consulting the clock") }
+        assertEquals("legacy", retry.confirmReceiptPayment("pay", "legacy", "Geprüft", true))
+        assertEquals(batch, retry.bookPurchaseLine("book", stock, true))
+        assertEquals(before + 2, dao.operationCount())
+    }
+
+    @Test fun stockBookingRequiresTheSelectedArticleVersionAtItsRecordingInstant() = runBlocking {
+        val stock = prepareStock(input = purchase(date = "2026-10-27"))
+        val later = FoodStore(db) { clock + 1 }
+        val lateVersion = later.rememberProduct("later-article", ProductInput("Später geklärter Artikel"))
+        val selected = stock.copy(batch = stock.batch.copy(versionId = lateVersion))
+        val before = dao.operationCount()
+        rejects { store.bookPurchaseLine("stock", selected, true) }
+        assertEquals(before, dao.operationCount())
+        assertEquals(0, dao.batchCount())
+        assertNull(dao.receiptBooking(stock.lineId))
+        assertTrue(dao.movements("stock").isEmpty())
+        val batch = later.bookPurchaseLine("stock", selected, true)
+        assertEquals(lateVersion, dao.batch(batch)!!.versionId)
+        assertEquals(200_000L, dao.balance(batch))
+    }
+
+    @Test fun cancellationCannotPrecedeItsPaymentConfirmation() = runBlocking {
+        val boughtOn = "2026-10-27"
+        store.savePurchase("buy", purchase(date = boughtOn), true)
+        val reversal = ReversalInput("buy", boughtOn, "Irrtum")
+        val before = dao.operationCount()
+        rejects { FoodStore(db) { clock - 1 }.cancelPurchase("cancel", reversal, true) }
+        assertEquals(before, dao.operationCount())
+        assertNull(dao.reversal("buy"))
+        assertEquals("buy", store.cancelPurchase("cancel", reversal, true))
+        assertEquals(before + 1, dao.operationCount())
+    }
+
+    @Test fun cancellationCannotPrecedeTheReversalThatMakesTheStockEligible() = runBlocking {
+        val boughtOn = "2026-10-27"
+        val stock = prepareStock(input = purchase(date = boughtOn))
+        val reversal = ReversalInput("buy", boughtOn, "Irrtum")
+        val before = dao.operationCount()
+        val batch = store.bookPurchaseLine("stock", stock, true)
+        val later = FoodStore(db) { clock + 1 }
+        later.reverse("undo-stock", ReversalInput("stock", boughtOn, "Menge korrigiert"), true)
+        rejects { store.cancelPurchase("cancel", reversal, true) }
+        assertNull(dao.operation("cancel"))
+        assertNull(dao.reversal("buy"))
+        assertNotNull(dao.reversal("stock"))
+        assertEquals(0L, dao.balance(batch))
+        assertEquals(before + 2, dao.operationCount())
+        assertEquals("buy", later.cancelPurchase("cancel", reversal, true))
+        assertEquals("buy", FoodStore(db) { error("Committed cancellation replay read the clock") }
+            .cancelPurchase("cancel", reversal, true))
+        assertEquals(before + 3, dao.operationCount())
+    }
+
     @Test fun negativeClockRejectsEveryPurchaseWriteWithoutPartialLedgerEffects() = runBlocking {
         val invalid = FoodStore(db) { -1L }
         val initial = dao.operationCount()

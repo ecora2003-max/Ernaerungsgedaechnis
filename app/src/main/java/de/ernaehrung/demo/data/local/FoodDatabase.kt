@@ -167,6 +167,10 @@ internal interface FoodDao {
     @Query("SELECT * FROM current_batches WHERE id = :id") suspend fun batch(id: String): BatchEntity?
     @Query("SELECT COUNT(*) FROM batches") suspend fun batchCount(): Int
     @Query("SELECT COALESCE(SUM(delta), 0) FROM stock_movements WHERE batchId = :id") suspend fun balance(id: String): Long
+    @Query("""SELECT m.delta, m.kind, m.occurredAt, m.recordedAt, o.recordedAt AS operationRecordedAt
+        FROM stock_movements m JOIN operations o ON o.id = m.operationId
+        WHERE m.batchId = :batchId AND (m.recordedAt > :at OR o.recordedAt > :at)""")
+    suspend fun laterStockChanges(batchId: String, at: Long): List<StockBalanceMovement>
     // v1 movements have no occurredOn; the linked consumption still has its known calendar date.
     @Query("""SELECT MAX(COALESCE(m.occurredOn, c.date)) FROM stock_movements m
         LEFT JOIN consumption_events c ON c.operationId = m.operationId WHERE m.batchId = :id""")

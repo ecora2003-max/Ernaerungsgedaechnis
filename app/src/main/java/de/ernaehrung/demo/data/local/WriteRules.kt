@@ -6,6 +6,15 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.util.UUID
 
+internal data class StockBalanceMovement(val delta: Long, val kind: String, val occurredAt: Long?,
+    val recordedAt: Long, val operationRecordedAt: Long) {
+    fun effectiveAt(physical: Boolean): Long {
+        val committed = maxOf(recordedAt, operationRecordedAt)
+        return if (physical && kind == MovementKind.CONSUMPTION.name && delta < 0 && occurredAt != null)
+            minOf(occurredAt, committed) else committed
+    }
+}
+
 /** Keep the v1 fingerprint encoding stable: persisted retry keys must survive upgrades. */
 internal object WriteRules {
     fun id(): String = UUID.randomUUID().toString()
@@ -33,10 +42,10 @@ internal object WriteRules {
             "Ein tatsächliches Ereignis darf nicht in der Zukunft liegen. Dafür die Planung verwenden."
         }
     }
-    suspend fun available(dao: FoodDao, batchId: String, amount: Long, date: String, foodUse: Boolean): BatchEntity {
+    suspend fun available(dao: FoodDao, batchId: String, amount: Long, date: String, foodUse: Boolean, at: Long): BatchEntity {
         Amounts.positive(amount)
         val batch = requireNotNull(dao.batch(batchId)) { "Charge nicht gefunden." }
-        require(dao.balance(batchId) >= amount) { "Nicht genügend Bestand. Es wurde nichts gebucht." }
+        stockChange(dao, batchId, -amount, at)
         batchDate(dao, batch, date)
         if (foodUse) {
             require(dao.location(batch.locationId)?.confirmed == true) { "Lagerort nicht als vorhanden bestätigt." }
@@ -45,6 +54,52 @@ internal object WriteRules {
         }
         return batch
     }
+    /** Inserting a delta before existing entries shifts every subsequent balance. */
+    suspend fun stockChange(dao: FoodDao, batchId: String, delta: Long, at: Long, expectedBefore: Long? = null) {
+        val current = dao.balance(batchId)
+        require(expectedBefore == null || current == expectedBefore) { "Bestand hat sich geändert. Aktuellen Bestand erneut prüfen." }
+        val allowedBefore = maxOf(0L, -delta)..minOf(Amounts.MAX, Amounts.MAX - delta)
+        require(current in allowedBefore) { "Unzulässiger Bestand. Es wurde nichts gebucht." }
+
+        val changes = dao.laterStockChanges(batchId, at)
+        if (changes.isEmpty()) return
+        // Physical stock is the lower bound for debits. Its recorded balance is the upper bound for credits.
+        val before = balanceAt(current, changes, at, physical = delta < 0, allowedBefore)
+        if (expectedBefore != null) {
+            val countedBefore = if (delta < 0) before else balanceAt(current, changes, at, physical = true, allowedBefore)
+            require(countedBefore == expectedBefore) { "Gezählter Ausgangsbestand passt nicht zum Buchungszeitpunkt." }
+        }
+    }
+
+    fun requireStockHistory(movements: List<StockBalanceMovement>) {
+        // The archive holds at most one million rows, so summing bounded deltas fits in Long.
+        val current = movements.sumOf {
+            require(it.delta in -Amounts.MAX..Amounts.MAX) { "Bestandsbewegung außerhalb des zulässigen Mengenbereichs." }
+            it.delta
+        }
+        val allowed = 0L..Amounts.MAX
+        require(current in allowed) { "Chargenbestand außerhalb des zulässigen Mengenbereichs." }
+        balanceAt(current, movements, null, physical = false, allowed)
+        if (movements.any { it.effectiveAt(true) != it.effectiveAt(false) }) {
+            balanceAt(current, movements, null, physical = true, allowed)
+        }
+    }
+
+    private fun balanceAt(current: Long, movements: List<StockBalanceMovement>, at: Long?, physical: Boolean, allowed: LongRange): Long {
+        // Mutations at the same instant form one step regardless of their row IDs or archive order.
+        val changes = java.util.TreeMap<Long, Long>(reverseOrder())
+        for (movement in movements) {
+            val time = movement.effectiveAt(physical)
+            if (at == null || time > at) changes[time] = (changes[time] ?: 0L) + movement.delta
+        }
+        var balance = current
+        for (change in changes.values) {
+            balance -= change
+            require(balance in allowed) { "Menge überschreitet die Bestandsgrenzen im Buchungsverlauf." }
+        }
+        return balance
+    }
+
     /**
      * A physical batch is usable only after its own creating operation and
      * concrete product version existed. A different operation's timestamp

@@ -17,7 +17,8 @@ internal object RecipeDraftV1Import {
         val draftId: String,
         val createdAt: OffsetDateTime,
         val snapshotAt: OffsetDateTime?,
-        val draft: Gate.Draft
+        val draft: Gate.Draft,
+        val unverifiedWarnings: List<String>
     )
 
     private fun obj(value: Any?, name: String): Map<*, *> =
@@ -139,7 +140,13 @@ internal object RecipeDraftV1Import {
      * intended RAW/COOKED ingredient. The JSON quantity notes are not evidence.
      */
     fun read(json: String, reviewedStates: Map<String, Gate.State>,
-             now: OffsetDateTime): Imported {
+             now: OffsetDateTime): Imported = read(json, reviewedStates, now, expectedTraceId = null)
+
+    fun readResponse(json: String, expectedTraceId: String, now: OffsetDateTime): Imported =
+        read(json, emptyMap(), now, expectedTraceId)
+
+    private fun read(json: String, reviewedStates: Map<String, Gate.State>,
+                     now: OffsetDateTime, expectedTraceId: String?): Imported {
         val message = RecipeDraftBoundedJson.decode(json)
         RecipeDraftContractV1.requireValid(message)
         require(message.keys == setOf("contractVersion", "messageType", "meta", "payload")) {
@@ -152,7 +159,8 @@ internal object RecipeDraftV1Import {
             it in setOf("producer", "createdAt", "traceId", "inputsSnapshotAt", "coverageNote")
         }) { "unknown meta member" }
         str(meta["producer"], "meta.producer")
-        str(meta["traceId"], "meta.traceId")
+        val traceId = str(meta["traceId"], "meta.traceId")
+        require(expectedTraceId == null || traceId == expectedTraceId) { "response traceId does not match the request" }
         val created = date(meta["createdAt"], "meta.createdAt")
         val snapshot = if (meta["inputsSnapshotAt"] == null) null
             else date(meta["inputsSnapshotAt"], "meta.inputsSnapshotAt")
@@ -190,7 +198,7 @@ internal object RecipeDraftV1Import {
         require(steps.isNotEmpty()) { "empty recipe steps" }
         val stepText = steps.joinToString("\n")
         require(stepText.length <= 20_000) { "recipe steps exceed host preview limit" }
-        list(p["warnings"], "warnings").forEach {
+        val unverifiedWarnings = list(p["warnings"], "warnings").map {
             // Warnings are untrusted text too: do not allow hidden bidi or
             // line-break controls to masquerade as a different review item.
             previewText(it, "warning")
@@ -257,7 +265,7 @@ internal object RecipeDraftV1Import {
         return Imported(draftId, created, snapshot, Gate.Draft(
             Gate.CONTRACT, "recipe.draft", title, stepText,
             portions.toInt(), flags, lines
-        ))
+        ), unverifiedWarnings)
     }
 
     /** No caller can get a writable RecipeInput from malformed or stale JSON. */

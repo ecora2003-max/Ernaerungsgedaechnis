@@ -20,11 +20,23 @@ internal data class LivePriceComparison(val rateOrder: Int?, val reason: String?
     val targetRate: ShoppingUnitRateKernel.Rate? = null, val alternativeRate: ShoppingUnitRateKernel.Rate? = null,
     val organic: OrganicComparison? = null) {
     val marketWideBestPriceProven: Boolean get() = false
+
+    fun rateDescription(left: String, right: String): String {
+        reason?.let { return it }
+        val order = requireNotNull(rateOrder)
+        if (order == 0) return "Gleicher Waren-Grundpreis."
+        val cheaper = if (order < 0) left else right
+        if (targetRate != null && alternativeRate != null && targetRate.roundedEuros() == alternativeRate.roundedEuros())
+            return "Auf zwei Nachkommastellen sind beide Grundpreise gleich. $cheaper hat den niedrigeren ungerundeten Grundpreis."
+        return "$cheaper hat einen geringeren Waren-Grundpreis."
+    }
 }
 
+private fun ShoppingUnitRateKernel.Rate.roundedEuros(): BigDecimal =
+    BigDecimal(numerator).divide(BigDecimal(denominator) * BigDecimal(100), 2, RoundingMode.HALF_UP)
+
 internal fun formatReviewedOfferRate(rate: ShoppingUnitRateKernel.Rate): String =
-    BigDecimal(rate.numerator).divide(BigDecimal(rate.denominator) * BigDecimal(100), 2, RoundingMode.HALF_UP)
-        .toPlainString().replace('.', ',') + " €/${if (rate.displayBasis == "piece") "Stück" else rate.displayBasis} · ${rate.quantityBasis}"
+    rate.roundedEuros().toPlainString().replace('.', ',') + " €/${if (rate.displayBasis == "piece") "Stück" else rate.displayBasis} · ${rate.quantityBasis}"
 
 /** Read-only bridge to the existing host catalog, comparability and exact-rate
  * kernels, including delivery scopes without inventing a stationary v1 enum.

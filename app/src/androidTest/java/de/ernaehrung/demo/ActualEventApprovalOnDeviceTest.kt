@@ -29,6 +29,28 @@ class ActualEventApprovalOnDeviceTest {
     }
     private fun field(label: String,value: String) = compose.onNode(hasText(label) and hasSetTextAction()).performScrollTo().performTextReplacement(value)
 
+    @Test fun packReceiptsRequireTheReviewedSizeOfTheSelectedVersion() {
+        assertTrue("Synthetic receipt fixtures require a disposable emulator",
+            Build.FINGERPRINT.contains("generic") || Build.MODEL.contains("sdk_gphone"))
+        try {
+            checkPackReceipt(compose, ::text, ::field)
+        } catch (failure: Throwable) {
+            captureDeviceFailureEvidence("pack-receipt")
+            throw failure
+        }
+    }
+
+    @Test fun metricReceiptsUseTheReviewedUnitAndAreBookedOnlyOnce() {
+        assertTrue("Synthetic receipt fixtures require a disposable emulator",
+            Build.FINGERPRINT.contains("generic") || Build.MODEL.contains("sdk_gphone"))
+        try {
+            checkMetricReceipts(compose) { finishDeviceTextEditing(compose) }
+        } catch (failure: Throwable) {
+            captureDeviceFailureEvidence("metric-receipt")
+            throw failure
+        }
+    }
+
     @Test fun manualInboundRetainsItsFieldsButCannotRestoreTheActualReceiptAndReleaseApprovals() = runBlocking {
         assertTrue("Synthetic actual-event fixtures require a disposable emulator",Build.FINGERPRINT.contains("generic") || Build.MODEL.contains("sdk_gphone"))
         val target = compose.activity.applicationContext

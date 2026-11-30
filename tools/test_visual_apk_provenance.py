@@ -1,0 +1,141 @@
+import json
+from pathlib import Path
+import shutil
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import visual_apk_provenance as apk
+
+
+class VisualApkTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.input = self.root / "built"
+        self.bundle = self.root / "bundle"
+        self.staged = self.root / "installed"
+        self.source = {"repository": "example/synthetic", "commit": "a" * 40, "runId": "405"}
+        for package, path in apk.APKS.items():
+            path = self.input / path
+            path.parent.mkdir(parents=True)
+            path.write_bytes(package.encode())
+        # These tiny fixtures stand in for APKs. The producer uses SDK aapt2 to read the real APK manifest.
+        self.reader = patch.object(apk.subprocess, "check_output",
+                                   side_effect=lambda cmd, **kwargs: Path(cmd[-1]).read_text())
+        self.reader.start()
+        self.addCleanup(self.reader.stop)
+        self.sha = apk.build(self.bundle, self.input, self.source, "1", "aapt2")
+
+    def stage(self, **changed):
+        values = dict(bundle=self.bundle, apk_root=self.staged, source=self.source, build_attempt="1",
+                      test_attempt="1", expected_digest=self.sha, artifact_id="744")
+        return apk.stage(**dict(values, **changed))
+
+    def test_valid_primary_and_selective_retry_verify_same_pair(self):
+        first = self.stage()
+        shutil.rmtree(self.staged)
+        retry = self.stage(test_attempt="3")
+        self.assertEqual(first["producer"], retry["producer"])
+        self.assertEqual("1", retry["producer"]["buildAttempt"])
+        self.assertEqual("3", retry["testAttempt"])
+        for package, path in apk.APKS.items():
+            self.assertEqual(apk.digest(self.input / path), apk.digest(self.staged / path))
+            self.assertEqual(apk.digest(self.staged / path), retry["producer"]["packages"][package]["sha256"])
+
+    def test_wrong_provenance_or_missing_job_output_blocks_staging(self):
+        variants = [dict(source=dict(self.source, **{field: value}))
+                    for field, value in (("commit", "b" * 40), ("runId", "404"), ("repository", "other/repo"))]
+        variants.extend([{"artifact_id": ""}, {"artifact_id": "1,2"}, {"expected_digest": ""},
+                         {"expected_digest": "f" * 64}, {"build_attempt": "2", "test_attempt": "1"},
+                         {"build_attempt": "2", "test_attempt": "2"}, {"test_attempt": "0"}])
+        for variant in variants:
+            with self.subTest(variant=variant), self.assertRaises(ValueError):
+                self.stage(**variant)
+            self.assertFalse(self.staged.exists())
+
+    def test_deliberately_swapped_producer_packages_fail_before_manifest(self):
+        first, second = [self.input / p for p in apk.APKS.values()]
+        first.write_bytes(second.read_bytes())
+        target = self.root / "bad-pair"
+        with self.assertRaisesRegex(ValueError, "Wrong Android package"):
+            apk.build(target, self.input, self.source, "1", "aapt2")
+        self.assertFalse((target / apk.MANIFEST).exists())
+
+    def test_replaced_tampered_missing_extra_and_symlink_input_never_stages(self):
+        first, second = [path.name for path in apk.APKS.values()]
+        for mutation in ("swapped", "altered", "empty", "missing", "extra", "symlink", "manifest"):
+            trial = self.root / mutation
+            shutil.copytree(self.bundle, trial)
+            path = trial / first
+            if mutation == "swapped":
+                path.write_bytes((trial / second).read_bytes())
+            elif mutation == "altered":
+                path.write_bytes(b"corrupted")
+            elif mutation == "empty":
+                path.write_bytes(b"")
+            elif mutation == "missing":
+                path.unlink()
+            elif mutation == "extra":
+                (trial / "unexpected.apk").write_bytes(b"extra")
+            elif mutation == "symlink":
+                path.unlink()
+                path.symlink_to(self.bundle / first)
+            else:
+                with (trial / apk.MANIFEST).open("a") as out:
+                    out.write("\n")
+            with self.subTest(mutation=mutation), self.assertRaises(ValueError):
+                self.stage(bundle=trial)
+            self.assertFalse(self.staged.exists())
+
+    def test_existing_checkout_apk_stops_installation_and_is_preserved(self):
+        target = self.staged / list(apk.APKS.values())[1]
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"stale")
+        with self.assertRaisesRegex(ValueError, "already contains"):
+            self.stage()
+        self.assertEqual(b"stale", target.read_bytes())
+        self.assertFalse((self.staged / list(apk.APKS.values())[0]).exists())
+
+    def test_capture_and_control_only_attest_exact_installed_pair_and_consumer_attempt(self):
+        proof = self.stage(test_attempt="2")
+        expected = {p: fields["sha256"] for p, fields in proof["producer"]["packages"].items()}
+        capture = dict(commit=self.source["commit"], runId="405", runAttempt="2", apkSha256=expected)
+        for name in ("capture.json", "render-control.json"):
+            path = self.root / name
+            apk.write_json(path, capture)
+            apk.bind_capture(proof, path)
+            self.assertEqual(self.sha, apk.digest(path.with_name(apk.MANIFEST)))
+            self.assertEqual({"artifactId": "744", "manifestSha256": self.sha, "captureSha256": apk.digest(path),
+                              "installedPairVerified": True, "testAttempt": "2"},
+                             json.loads(path.with_name("apk-consumer.json").read_text()))
+        for changed in ({"apkSha256": {}}, {"apkSha256": dict.fromkeys(expected, "f" * 64)},
+                        {"commit": "b" * 40}, {"runId": "999"}, {"runAttempt": "1"}):
+            apk.write_json(path, dict(capture, **changed))
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                apk.bind_capture(proof, path)
+            self.assertFalse(json.loads(path.with_name("apk-consumer.json").read_text())["installedPairVerified"])
+
+    def test_workflow_builds_once_and_scenarios_use_producer_outputs(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/android-visual-runtime.yml").read_text()
+        build, consumers = workflow.split("  visual-api35:\n")
+        self.assertEqual(1, workflow.count(":app:assembleDebugAndroidTest"))
+        self.assertIn(":app:assembleDebugAndroidTest", build)
+        self.assertIn("needs: build-apks", consumers)
+        self.assertIn("artifact-ids: ${{ needs.build-apks.outputs.artifact-id }}", consumers)
+        self.assertLess(consumers.index("visual_apk_provenance.py stage"), consumers.index("android-emulator-runner@"))
+        self.assertEqual(2, consumers.count("visual_apk_provenance.py bind"))
+        self.assertLess(consumers.index("visual_apk_provenance.py bind"), consumers.index("visual_runtime/analyze.py"))
+        self.assertEqual(2, consumers.count("disable-animations: false"))
+        self.assertIn('capture.py catalog --render-control', consumers)
+        self.assertIn("retention-days: 7", build)
+        self.assertIn("permissions:\n  contents: read\n", build)
+        self.assertNotIn("github-token:", consumers)
+        self.assertIn('["catalog","backup","fitness"{0}{1}{2}]', consumers)
+        for marker in ("[ime-scroll]", "[body-correction]", "[workout-history]"):
+            self.assertIn(marker, consumers)
+
+
+if __name__ == "__main__":
+    unittest.main()

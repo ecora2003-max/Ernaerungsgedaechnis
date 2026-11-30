@@ -34,7 +34,8 @@ class SyntheticPersistenceInstrumentation : AndroidJUnitRunner() {
         val liveClass = "de.ernaehrung.demo.PublicRetailerLiveOnDeviceTest"
         val visualClasses = listOf("de.ernaehrung.demo.VisualRuntimeOnDeviceTest",
             "de.ernaehrung.demo.VisualBackupPreviewOnDeviceTest", "de.ernaehrung.demo.VisualFitnessCoverageOnDeviceTest",
-            "de.ernaehrung.demo.VisualCatalogImeScrollOnDeviceTest")
+            "de.ernaehrung.demo.VisualCatalogImeScrollOnDeviceTest", "de.ernaehrung.demo.VisualBodyCorrectionOnDeviceTest",
+            "de.ernaehrung.demo.VisualWorkoutHistoryOnDeviceTest")
         if (request.getString("eg_live_source") == "true") {
             require(request.getString("class") == liveClass) { "Explicit live test class required" }
         } else request.putString("notClass", listOfNotNull(request.getString("notClass"), liveClass).filter { it.isNotBlank() }.joinToString(","))
@@ -44,6 +45,17 @@ class SyntheticPersistenceInstrumentation : AndroidJUnitRunner() {
             }
         } else {
             request.putString("notClass", (listOfNotNull(request.getString("notClass")) + visualClasses)
+                .filter { it.isNotBlank() }.joinToString(","))
+        }
+        val reinstallClass = "de.ernaehrung.demo.StandardBackupReinstallOnDeviceTest"
+        if (request.getString("eg_backup_reinstall") == "true") {
+            val methods = setOf("exportStandardBackup", "restoreIntoNewInstallation", "verifyPersistedRestoreAndRetry")
+            require(methods.any { request.getString("class") == "$reinstallClass#$it" } &&
+                !request.containsKey("phase") && !request.containsKey("eg_live_source") && !request.containsKey("eg_visual_runtime")) {
+                "Reinstall proof requires one explicit offline backup phase"
+            }
+        } else {
+            request.putString("notClass", listOfNotNull(request.getString("notClass"), reinstallClass)
                 .filter { it.isNotBlank() }.joinToString(","))
         }
         super.onCreate(request)

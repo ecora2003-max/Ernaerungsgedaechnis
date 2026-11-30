@@ -1,9 +1,11 @@
 package de.ernaehrung.demo.data.integration
 
 import de.ernaehrung.demo.data.local.BaseUnit
+import de.ernaehrung.demo.data.local.LocalRecipeStock
 import de.ernaehrung.demo.data.local.ProductVersionEntity
 import de.ernaehrung.demo.data.local.Quality
 import de.ernaehrung.demo.data.local.Source
+import java.time.LocalDate
 
 /**
  * Read-only ordering of offline suggestions using independently selected current
@@ -18,7 +20,8 @@ internal object RecipeOfflineContextRanking {
     data class Ranked(
         val variant: Int,
         val stockCoveredMilliGrams: Long,
-        val shoppingNeedMilliGrams: Long
+        val shoppingNeedMilliGrams: Long,
+        internal val datedUseMilliGrams: Map<LocalDate, Long> = emptyMap()
     )
 
     fun rank(
@@ -31,7 +34,8 @@ internal object RecipeOfflineContextRanking {
         explicitlyReviewed: Boolean,
         confirmedRestrictions: Set<String> = emptySet(),
         independentlyConfirmedAllergens: Map<String, Map<String, Boolean?>> = emptyMap(),
-        preferences: RecipeRequestPreferences = RecipeRequestPreferences()
+        preferences: RecipeRequestPreferences = RecipeRequestPreferences(),
+        localStock: LocalRecipeStock? = null
     ): List<Ranked> {
         require(portions in 1..1000)
         require(explicitlyReviewed) { "product mapping needs an explicit review" }
@@ -96,6 +100,16 @@ internal object RecipeOfflineContextRanking {
             }
         }
 
+        // Only the local UI supplies this projection. A shopping-only request cannot consult it.
+        val datedLines = if (flags.considerStock && localStock != null) {
+            require(localStock.snapshot == context.stock) { "expiry data belongs to another Room snapshot" }
+            val selectedIds = independentlySelectedVersions.values.toSet()
+            localStock.snapshot.lines.filter { it.versionId in selectedIds }.mapNotNull { line ->
+                localStock.expiryByLine[line.identity]?.let { day -> day to line }
+            }.sortedBy { it.first }.groupBy { it.second.versionId }
+        } else emptyMap()
+        val dates = datedLines.values.flatten().map { it.first }.distinct().sorted()
+
         return (0 until RecipeOfflineDraftGenerator.VARIANT_COUNT).mapNotNull { variant ->
             val ingredients = RecipeOfflineDraftGenerator.ingredientsFor(variant)
             if (ingredients.any { it.foodTypeId !in mapped || it.unit != "g" } ||
@@ -103,6 +117,7 @@ internal object RecipeOfflineContextRanking {
                     independentlyConfirmedAllergens, preferences, portions)) return@mapNotNull null
             var stockCovered = 0L
             var shoppingNeed = 0L
+            val netDemand = mutableMapOf<String, Long>()
             for (ingredient in ingredients) {
                 // Only gram-based candidates are comparable without a conversion.
                 if (ingredient.basis !in setOf("NET", "DRAINED"))
@@ -112,6 +127,9 @@ internal object RecipeOfflineContextRanking {
                     Math.multiplyExact(ingredient.amountPerPortion, portions.toLong()), 1000L
                 )
                 if (flags.considerStock) {
+                    if (ingredient.basis == "NET" && versionId in datedLines) {
+                        netDemand[versionId] = Math.addExact(netDemand[versionId] ?: 0L, required)
+                    }
                     stockCovered = Math.addExact(stockCovered,
                         minOf(required, available(context.stock, versionId)))
                 }
@@ -120,8 +138,27 @@ internal object RecipeOfflineContextRanking {
                         minOf(required, available(context.shopping, versionId)))
                 }
             }
-            Ranked(variant, stockCovered, shoppingNeed)
+            val datedUse = mutableMapOf<LocalDate, Long>()
+            for ((version, required) in netDemand) {
+                var remaining = required
+                for ((day, lot) in datedLines.getValue(version)) {
+                    val used = minOf(remaining, requireNotNull(lot.amountMilli))
+                    if (used > 0) datedUse[day] = Math.addExact(datedUse[day] ?: 0L, used)
+                    remaining -= used
+                    if (remaining == 0L) break
+                }
+            }
+            Ranked(variant, stockCovered, shoppingNeed, datedUse)
         }.sortedWith(compareByDescending<Ranked> { it.stockCoveredMilliGrams }
-            .thenBy { it.shoppingNeedMilliGrams }.thenBy { it.variant })
+            .thenBy { it.shoppingNeedMilliGrams }
+            .thenComparator { a, b ->
+                // Compare only usable demand, at the earliest date on which the two recipes differ.
+                for (day in dates) {
+                    val difference = (b.datedUseMilliGrams[day] ?: 0L)
+                        .compareTo(a.datedUseMilliGrams[day] ?: 0L)
+                    if (difference != 0) return@thenComparator difference
+                }
+                0
+            }.thenBy { it.variant })
     }
 }

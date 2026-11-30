@@ -25,7 +25,8 @@ internal object RecipeAiExchange {
         val preferences: RecipeRequestPreferences,
         val products: List<Product>,
         val flags: Gate.Flags,
-        val context: Gate.Context<Context.Snapshot, Context.Snapshot, Context.Snapshot>? = null
+        val context: Gate.Context<Context.Snapshot, Context.Snapshot, Context.Snapshot>? = null,
+        val includeBudget: Boolean = false
     )
     data class Prepared(
         val inputBinding: String, val requestId: String, val issuedAt: OffsetDateTime,
@@ -75,12 +76,18 @@ internal object RecipeAiExchange {
         require(input.products.size <= 32 && input.products.map { it.versionId }.distinct().size == input.products.size) {
             "Höchstens 32 unterschiedliche Produktversionen auswählen."
         }
-        input.products.forEach { safeText(it.versionId, 128); safeText(it.label, 512)
-            require(it.unit in setOf("g", "ml", "Portion", "Stück")) { "Produkteinheit nicht unterstützt." } }
+        input.products.forEach { product ->
+            require(product.versionId.length <= 128 && Gate.validProductVersionId(product.versionId)) {
+                "Produktversionskennung prüfen. Sie muss vollständig und ohne unsichtbare Zeichen lesbar sein."
+            }
+            safeText(product.label, 512)
+            require(product.unit in setOf("g", "ml", "Portion", "Stück")) { "Produkteinheit nicht unterstützt." }
+        }
         val binding = contextBinding(input)
         return WriteRules.fingerprint(FORMAT, input.wish, input.portions, input.restrictions.sorted(),
             input.preferences.binding(), input.products.sortedBy { it.versionId }.map { listOf(it.versionId, it.label, it.unit) },
-            input.flags.considerStock, input.flags.considerShopping, input.flags.considerOffers, binding?.digest)
+            input.flags.considerStock, input.flags.considerShopping, input.flags.considerOffers, binding?.digest,
+            input.includeBudget)
     }
 
     fun prepare(input: Input, requestId: String, issuedAt: OffsetDateTime): Prepared {
@@ -114,8 +121,15 @@ internal object RecipeAiExchange {
             // Even the order of disclosed quantities must be independent of private lot IDs.
             val selected = it.lines.filter { line -> line.versionId in ids }
                 .sortedWith(compareBy({ line -> line.versionId }, { line -> line.unit }, { line -> line.amountMilli }))
+            val shoppingWindow = if (it.source == Context.Source.SHOPPING &&
+                selected.any { line -> line.amountMilli != null && line.amountMilli > 0L }) {
+                val scope = requireNotNull(RecipeRoomShoppingSnapshotReader.scopeFromId(it.scopeId))
+                "Einkaufsbedarf vom ${scope.startsOn} bis einschließlich ${scope.endsOn}. " +
+                    "Geplanter Einkaufstag ${scope.purchaseOn}. "
+            } else ""
             mapOf("capturedAt" to it.capturedAt.toString(),
                 "coverage" to ("Stand ${AppCalendar.today(it.capturedAt)} (Europe/Berlin). " +
+                    shoppingWindow +
                     "Nach Tageswechsel lokalen Kontext erneut prüfen. Nur ausdrücklich ausgewählte Produktversionen. " +
                     "Nicht übermittelte Zeilen sind unbekannt, nicht leer."),
                 "selectedProductLines" to selected.map { line ->
@@ -129,8 +143,8 @@ internal object RecipeAiExchange {
             "exclusions" to input.restrictions.sorted(), "preferences" to mapOf(
                 "mealType" to p.mealType, "maxMinutes" to p.maxMinutes, "equipment" to p.equipment?.sorted(),
                 "targets" to p.targets.map { mapOf("nutrient" to it.nutrient, "min" to it.min, "max" to it.max) },
-                "preferredFoodTypes" to p.preferredFoodTypes.sorted(), "budgetCents" to p.budgetCents,
-                "budgetConfirmed" to p.budgetConfirmed, "freezePortions" to p.freezePortions,
+                "preferredFoodTypes" to p.preferredFoodTypes.sorted(), "budgetCents" to p.budgetCents.takeIf { input.includeBudget },
+                "budgetConfirmed" to (input.includeBudget && p.budgetConfirmed), "freezePortions" to p.freezePortions,
                 "freezerCapacityPortions" to p.freezerCapacityPortions),
             "selectedProducts" to input.products.sortedBy { it.versionId }.map {
                 mapOf("productVersionId" to it.versionId, "label" to it.label, "unit" to it.unit) },
@@ -170,10 +184,8 @@ internal object RecipeAiExchange {
     fun inspectResponse(prepared: Prepared, currentInputBinding: String, json: String,
                         now: OffsetDateTime): RecipeDraftV1Import.Imported {
         requireSendable(prepared, currentInputBinding, now)
-        val root = RecipeDraftBoundedJson.decode(json)
-        val checked = RecipeDraftV1Import.read(json, emptyMap(), now)
-        val meta = root["meta"] as? Map<*, *>
-        require(checked.draftId == prepared.requestId && meta?.get("traceId") == prepared.requestId &&
+        val checked = RecipeDraftV1Import.readResponse(json, prepared.requestId, now)
+        require(checked.draftId == prepared.requestId &&
             checked.createdAt.toInstant() == prepared.issuedAt.toInstant() &&
             checked.snapshotAt?.toInstant() == prepared.snapshotAt &&
             checked.draft.portions == prepared.portions && checked.draft.flags == prepared.flags) {

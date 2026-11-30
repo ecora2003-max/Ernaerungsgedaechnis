@@ -264,6 +264,19 @@ internal fun LiveOffersScreen(providedModel: LiveOffersViewModel? = null, onOpen
                     IdPicker("Alternativangebot dieser Liste", comparable.map { it.id to it.title }, alternative) { alternative = it }
                     OutlinedButton({ model.compare(target, alternative) }, enabled = target.isNotBlank() && alternative.isNotBlank() && !state.busy) { Text("Waren-Grundpreise geprüft vergleichen") }
                 }
+                val ids = state.comparedOfferIds
+                val acrossSources = state.comparisonSource?.result?.batch?.offers.orEmpty().any { it.id == ids?.second }
+                if (!acrossSources && ids != null && (ids == (target to alternative) || state.reference?.offer?.id == ids.first)) {
+                    state.comparison?.let { result ->
+                        LiveOfferPriceComparison(result) {
+                            val left = comparable.singleOrNull { it.id == ids.first }
+                                ?: state.retainedReference()?.offer?.takeIf { it.id == ids.first }
+                            val right = comparable.singleOrNull { it.id == ids.second }
+                            if (left != null && right != null && shopping != null)
+                                LiveComparedShoppingNeed(model, state, shopping, left, right)
+                        }
+                    }
+                }
                 if (rows.isEmpty()) Text("Keine passenden geladenen Angebote. Keine Aussage über das gesamte Sortiment.")
                 if (batch.offers.any { it.priceDetails?.appCents != null && it.merchandiseCents == null })
                     Text("Reine Apppreise bleiben von Einkaufsbedarf und Warenpreisvergleich getrennt.", Modifier.testTag("live_app_price_only"))
@@ -343,7 +356,7 @@ internal fun LiveOffersScreen(providedModel: LiveOffersViewModel? = null, onOpen
                 } }
             }
         }
-        state.needPreviews.filter { it.report == shopping }.forEach { preview ->
+        state.needPreviews.filter { it.alternative == null && it.report == shopping }.forEach { preview ->
             val offer = state.batches.asSequence().flatMap { it.offers.asSequence() }.firstOrNull { it.id == preview.offerId }
             if (offer != null) Panel {
                 Section("Livepreis für ${preview.line.need.name}", "Nur bekannte Bedarfsmenge · keine Buchung")
@@ -362,9 +375,6 @@ internal fun LiveOffersScreen(providedModel: LiveOffersViewModel? = null, onOpen
                 Text("Die Vorschau umfasst nur den bekannten Bedarf für diesen Artikel. Keine Budgetreservierung, kein Marktbestpreis und keine Übernahme als bezahlter historischer Preis.")
             }
         }
-        val comparedAcrossSources = state.comparisonSource?.result?.batch?.offers.orEmpty()
-            .any { it.id == state.comparedOfferIds?.second }
-        if (!comparedAcrossSources) state.comparison?.let { LiveOfferPriceComparison(it) }
         if (onOpenShopping != null) OutlinedButton(onOpenShopping, modifier = Modifier.testTag("live_open_shopping")) { Text("Zu den Einkaufsvorschlägen") }
         Text("Automatik prüft ausschließlich bei sichtbarer Angebotsseite und respektiert den belegten Quellenrhythmus, auch nach Neustart. Nach Fehlern ist eine erfolgreiche ausdrückliche neue Abfrage nötig. Preise werden nicht dauerhaft gespeichert. Gesperrte Quellen starten keinen Abruf. Knuspr und Picnic sind vorläufig zurückgestellt.")
     }

@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
     inputs:
       scenario:
-        description: 'Standard: Katalog, Sicherung und Fitness. All umfasst zusätzlich das Scrollen mit Tastatur.'
+        description: 'Standard: Katalog, Sicherung und Fitness. All ergänzt Tastatur-Scrollen, Körperwertkorrektur und Trainingsverlauf.'
         type: choice
-        options: [standard, all, catalog, backup, fitness, catalog-ime-scroll]
+        options: [standard, all, catalog, backup, fitness, catalog-ime-scroll, body-correction, workout-history]
         default: standard
       render_control:
         description: 'Katalog auf frischem Emulator ohne Video zum Rendervergleich wiederholen'
@@ -14,6 +14,10 @@ on:
   pull_request:
     paths:
       - '.github/workflows/android-visual-runtime.yml'
+      - 'tools/visual_apk_provenance.py'
+      - 'tools/test_visual_apk_provenance.py'
+      - 'tools/resource_evidence.py'
+      - 'tools/test_resource_evidence.py'
       - 'tools/visual_runtime/**'
       - 'tools/visual_reference/**'
       - 'app/src/main/**'
@@ -30,25 +34,21 @@ permissions:
 concurrency:
   group: visual-runtime-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: true
+env:
+  EG_VISUAL_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
 jobs:
-  visual-api35:
-    name: Visual API 35 (${{ matrix.scenario }})
-    strategy:
-      fail-fast: false
-      matrix:
-        scenario: >-
-          ${{ fromJSON((inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[ime-scroll]')))
-              && '["catalog","backup","fitness","catalog-ime-scroll"]'
-              || (inputs.scenario && inputs.scenario != 'standard' && format('["{0}"]', inputs.scenario))
-              || '["catalog","backup","fitness"]') }}
-    env:
-      EG_VISUAL_SCENARIO: ${{ matrix.scenario }}
+  build-apks:
+    name: Build and verify shared visual APKs
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 25
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      manifest-sha256: ${{ steps.provenance.outputs.manifest-sha256 }}
+      build-attempt: ${{ steps.provenance.outputs.build-attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ env.EG_VISUAL_HEAD }}
           persist-credentials: false
       - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
         with:
@@ -62,14 +62,69 @@ jobs:
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
-      - name: Prepare KVM, video tools and instrumentation APKs
+      - name: Check APK provenance, visual analysis and reference tests
         run: |
-          sudo chmod 666 /dev/kvm
+          python3 -m unittest discover -s tools -p 'test_visual_apk_provenance.py'
+          python3 -m unittest discover -s tools -p 'test_resource_evidence.py'
           if ! command -v ffmpeg || ! command -v ffprobe; then sudo apt-get update && sudo apt-get install -y ffmpeg; fi
           python3 -m unittest discover -s tools/visual_runtime -p 'test_*.py'
           if ! /usr/bin/python3 -c 'from PIL import Image'; then sudo apt-get update && sudo apt-get install -y python3-pil; fi
           /usr/bin/python3 -m unittest discover -s tools/visual_reference -p 'test_*.py'
-          ./gradlew --no-daemon --max-workers=2 :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Assemble debug app and instrumentation APKs once
+        run: ./gradlew --no-daemon --max-workers=2 :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Bind APK hashes to the checkout and producer attempt
+        id: provenance
+        run: python3 tools/visual_apk_provenance.py build "$RUNNER_TEMP/visual-apks"
+      - name: Share the two debug APKs for this build attempt
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: visual-debug-apks-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/visual-apks/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+  visual-api35:
+    needs: build-apks
+    name: Visual API 35 (${{ matrix.scenario }})
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: >-
+          ${{ fromJSON((inputs.scenario && inputs.scenario != 'standard' && inputs.scenario != 'all' && format('["{0}"]', inputs.scenario))
+              || format('["catalog","backup","fitness"{0}{1}{2}]',
+                  (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[ime-scroll]'))) && ',"catalog-ime-scroll"' || '',
+                  (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[body-correction]'))) && ',"body-correction"' || '',
+                  (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[workout-history]'))) && ',"workout-history"' || '')) }}
+    env:
+      EG_VISUAL_SCENARIO: ${{ matrix.scenario }}
+      EG_APK_ARTIFACT_ID: ${{ needs.build-apks.outputs.artifact-id }}
+      EG_APK_MANIFEST_SHA: ${{ needs.build-apks.outputs.manifest-sha256 }}
+      EG_APK_BUILD_ATTEMPT: ${{ needs.build-apks.outputs.build-attempt }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.EG_VISUAL_HEAD }}
+          persist-credentials: false
+      # A selective retry keeps the successful producer's outputs, including its original attempt and artifact ID.
+      - name: Require the producer's artifact ID before requesting a download
+        run: '[[ "$EG_APK_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
+      - name: Download the producing job's immutable APK artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build-apks.outputs.artifact-id }}
+          path: ${{ runner.temp }}/visual-apks
+          digest-mismatch: error
+      - name: Verify the APK pair and stage it for device installation
+        id: verified
+        run: python3 tools/visual_apk_provenance.py stage "$RUNNER_TEMP/visual-apks" "$RUNNER_TEMP/visual-apk-input.json"
+      - name: Prepare KVM and visual analysis tools
+        run: |
+          sudo chmod 666 /dev/kvm
+          if ! command -v ffmpeg || ! command -v ffprobe; then sudo apt-get update && sudo apt-get install -y ffmpeg; fi
+          if test "$EG_VISUAL_SCENARIO" = catalog && ! /usr/bin/python3 -c 'from PIL import Image'; then sudo apt-get update && sudo apt-get install -y python3-pil; fi
       - name: Record real navigation on the disposable emulator
         id: recording
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
@@ -81,6 +136,9 @@ jobs:
           disable-animations: false
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
           script: python3 tools/visual_runtime/capture.py "$EG_VISUAL_SCENARIO"
+      - name: Bind recorded installation hashes to the shared build
+        if: ${{ !cancelled() && steps.verified.outcome == 'success' && (steps.recording.outcome == 'success' || steps.recording.outcome == 'failure') }}
+        run: python3 tools/visual_apk_provenance.py bind "$RUNNER_TEMP/visual-apk-input.json" app/build/outputs/visual-runtime/capture.json
       - name: Align recorded frames with device-clock events and export original frames
         if: ${{ always() }}
         run: python3 tools/visual_runtime/analyze.py app/build/outputs/visual-runtime "$EG_VISUAL_SCENARIO"
@@ -124,6 +182,14 @@ jobs:
           disable-animations: false
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
           script: python3 tools/visual_runtime/capture.py catalog --render-control
+      - name: Bind unrecorded installation hashes to the shared build
+        if: ${{ !cancelled() && (steps.render_control.outcome == 'success' || steps.render_control.outcome == 'failure') }}
+        run: |
+          out=app/build/outputs/catalog-render-control
+          status=0
+          python3 tools/visual_apk_provenance.py bind "$RUNNER_TEMP/visual-apk-input.json" "$out/render-control.json" || status=$?
+          (cd "$out" && find . -type f ! -name sha256sums.txt -printf '%P\0' | sort -z | xargs -0 -r sha256sum -- >sha256sums.txt)
+          exit "$status"
       - name: Upload unrecorded catalog HWUI and event measurements
         if: ${{ !cancelled() && (steps.render_control.outcome == 'success' || steps.render_control.outcome == 'failure') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

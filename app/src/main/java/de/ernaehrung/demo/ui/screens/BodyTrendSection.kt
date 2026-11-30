@@ -5,8 +5,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
@@ -32,8 +37,9 @@ internal fun BodyTrendSection(series: BodyRawSeries, start: LocalDate?, end: Loc
         if (result.groups.isEmpty()) Text("Keine vergleichbaren Messungen im gewählten Zeitraum.")
         result.groups.forEach { group ->
             val source = group.source
-            Text(listOfNotNull(source.method.label, source.methodDetail, source.device, source.model,
-                source.conditions, source.quality.label).joinToString(" · "), style = MaterialTheme.typography.titleSmall)
+            val sourceLabel = listOfNotNull(source.method.label, source.methodDetail, source.device, source.model,
+                source.conditions, source.quality.label).joinToString(" · ")
+            Text(sourceLabel, style = MaterialTheme.typography.titleSmall)
             val latest = group.points.lastOrNull()
             if (latest == null) {
                 Text("Belegte Messtage: ${group.observedDays}. Im Zeitraum fehlen sieben aufeinanderfolgende Tage dieser Gruppe.")
@@ -44,6 +50,18 @@ internal fun BodyTrendSection(series: BodyRawSeries, start: LocalDate?, end: Loc
                 Text("Letzter Median am ${latest.date}: ${latest.median.display()} $unit. " +
                     "${latest.observations} Messungen in sieben Tagen, beobachtete Spanne " +
                     "${latest.lowestObserved.display()} bis ${latest.highestObserved.display()} $unit.")
+                if (group.points.size > 1) key(source, start, end) {
+                    val earlier = group.points.subList(0, group.points.lastIndex).asReversed()
+                    Fold("Frühere Medianwerte (${earlier.size}) · $sourceLabel") {
+                        var shown by remember { mutableIntStateOf(20) }
+                        earlier.take(shown).forEach { point ->
+                            val from = point.date.minusDays((BodyTrend.WINDOW_DAYS - 1).toLong())
+                            Text("$from bis ${point.date} · Median ${point.median.display()} $unit · " +
+                                "${point.observations} Messungen · beobachtete Spanne ${point.lowestObserved.display()} bis ${point.highestObserved.display()} $unit")
+                        }
+                        if (shown < earlier.size) TextButton({ shown += 20 }) { Text("Weitere Medianwerte anzeigen") }
+                    }
+                }
             }
         }
         Text("Die Spanne beschreibt die Streuung der Messwerte. Methode ${BodyTrend.VERSION}.",

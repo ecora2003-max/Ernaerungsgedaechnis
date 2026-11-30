@@ -241,6 +241,153 @@ class StockOperationsTest {
         assertEquals(0L, dao.balance(moved))
     }
 
+    @Test fun rolledBackClockCannotSpendALaterStockCount() = runBlocking {
+        val origin = dao.operation("buy")!!.recordedAt
+        val countTime = origin + 60_000
+        val counted = FoodStore(db) { countTime }
+        val eventDay = "2026-10-30"
+        counted.correctStock("count-300", StockCountInput(batch, 200_000, 300_000, eventDay, "Gewogen"), true)
+        val input = WasteInput(batch, 250_000, eventDay, "Entsorgt")
+        val operations = dao.operationCount()
+        rejects { FoodStore(db) { countTime - 1 }.waste("waste-250", input, true) }
+        assertEquals(operations, dao.operationCount())
+        assertTrue(dao.movements("waste-250").isEmpty())
+        assertEquals(300_000L, dao.balance(batch))
+        assertEquals(batch, counted.waste("waste-250", input, true))
+        assertEquals(batch, FoodStore(db) { error("Committed retry read the clock") }.waste("waste-250", input, true))
+        assertEquals(50_000L, dao.balance(batch))
+    }
+
+    @Test fun earlierTransferMustLeaveEveryLaterBalanceCoveredOnlyOnItsOwnBatch() = runBlocking {
+        val origin = dao.operation("buy")!!.recordedAt
+        val day = "2026-10-30"
+        val other = store.receive("other", BatchInput(version, source, 200_000, day), true)
+        FoodStore(db) { origin + 2 }.waste("later-waste", WasteInput(batch, 150_000, day, "Entsorgt"), true)
+        FoodStore(db) { origin + 3 }.correctStock("count", StockCountInput(batch, 50_000, 300_000, day, "Gewogen"), true)
+        val early = FoodStore(db) { origin + 1 }
+        val transfer = TransferInput(batch, target, 100_000, day, "Umlagern")
+        val operations = dao.operationCount()
+        val batches = dao.batchCount()
+        rejects { early.transfer("uncovered", transfer, true) }
+        assertEquals(operations, dao.operationCount())
+        assertEquals(batches, dao.batchCount())
+        assertTrue(dao.movements("uncovered").isEmpty())
+        assertEquals(300_000L, dao.balance(batch))
+        val covered = early.transfer("covered", transfer.copy(amount = 50_000), true)
+        assertEquals(50_000L, dao.balance(covered))
+        assertEquals(250_000L, dao.balance(batch))
+        early.transfer("independent", transfer.copy(batchId = other), true)
+        assertEquals(100_000L, dao.balance(other))
+    }
+
+    @Test fun earlierReversalCannotPushAnIntermediateBalancePastTheMaximum() = runBlocking {
+        val origin = dao.operation("buy")!!.recordedAt
+        val day = "2026-10-30"
+        store.waste("original", WasteInput(batch, 100_000, day, "Entsorgt"), true)
+        FoodStore(db) { origin + 2 }.correctStock("max", StockCountInput(batch, 100_000, Amounts.MAX, day, "Gewogen"), true)
+        val later = FoodStore(db) { origin + 3 }
+        later.waste("later", WasteInput(batch, 150_000, day, "Entsorgt"), true)
+        val reversal = ReversalInput("original", day, "Fehlbuchung")
+        rejects { FoodStore(db) { origin + 1 }.reverse("undo", reversal, true) }
+        assertNull(dao.reversal("original"))
+        assertNull(dao.operation("undo"))
+        assertEquals(Amounts.MAX - 150_000, dao.balance(batch))
+        assertEquals("original", later.reverse("undo", reversal, true))
+        assertEquals(Amounts.MAX - 50_000, dao.balance(batch))
+    }
+
+    @Test fun countChecksTheConfirmedStartingQuantityAtItsOwnInstant() = runBlocking {
+        val origin = dao.operation("buy")!!.recordedAt
+        val later = FoodStore(db) { origin + 2 }
+        val day = "2026-10-30"
+        later.correctStock("later-count", StockCountInput(batch, 200_000, 300_000, day, "Gewogen"), true)
+        val count = StockCountInput(batch, 300_000, 280_000, day, "Nachgezählt")
+        rejects { FoodStore(db) { origin + 1 }.correctStock("retry-count", count, true) }
+        assertNull(dao.operation("retry-count"))
+        assertTrue(dao.movements("retry-count").isEmpty())
+        assertEquals(300_000L, dao.balance(batch))
+        assertEquals(batch, later.correctStock("retry-count", count, true))
+        assertEquals(280_000L, dao.balance(batch))
+    }
+
+    @Test fun retrospectivelyRecordedConsumptionRequiresStockAtTheConfirmedPhysicalInstant() = runBlocking {
+        val origin = dao.operation("buy")!!.recordedAt
+        val day = Instant.ofEpochMilli(origin).atZone(java.time.ZoneId.of("Europe/Berlin")).toLocalDate().toString()
+        val fresh = store.receive("fresh", BatchInput(version, source, 200_000, day, release = ReleaseStatus.RELEASED), true)
+        val later = FoodStore(db) { origin + 2 }
+        later.correctStock("later-count", StockCountInput(fresh, 200_000, 300_000, day, "Gewogen"), true)
+        val input = ConsumptionInput(version, day, "Mittag", 250_000, listOf(Allocation(fresh, 250_000)), occurredAt = origin + 1)
+        val recordedLater = FoodStore(db) { origin + 3 }
+        rejects { recordedLater.consume("meal", input, true) }
+        assertNull(dao.operation("meal"))
+        assertNull(dao.day(day))
+        assertEquals(0, dao.consumptionCount())
+        assertEquals(300_000L, dao.balance(fresh))
+        recordedLater.consume("meal", input.copy(occurredAt = origin + 2), true)
+        assertEquals(1, dao.consumptionCount())
+        assertEquals(50_000L, dao.balance(fresh))
+    }
+
+    @Test fun laterRecordedMealsCannotSpendTheSameHistoricalQuantityTwice() = runBlocking {
+        val origin = dao.operation("buy")!!.recordedAt
+        val day = Instant.ofEpochMilli(origin).atZone(java.time.ZoneId.of("Europe/Berlin")).toLocalDate().toString()
+        val fresh = store.receive("fresh", BatchInput(version, source, 200_000, day, release = ReleaseStatus.RELEASED), true)
+        val later = FoodStore(db) { origin + 3 }
+        later.correctStock("later-count", StockCountInput(fresh, 200_000, 300_000, day, "Gewogen"), true)
+        val input = ConsumptionInput(version, day, "Mittag", 150_000, listOf(Allocation(fresh, 150_000)), occurredAt = origin + 1)
+        val recordedLater = FoodStore(db) { origin + 4 }
+        recordedLater.consume("first", input, true)
+        val second = input.copy(amount = 100_000, allocations = listOf(Allocation(fresh, 100_000)), occurredAt = origin + 2)
+        rejects { recordedLater.consume("second", second, true) }
+        assertNull(dao.operation("second"))
+        assertEquals(1, dao.consumptionCount())
+        assertEquals(150_000L, dao.balance(fresh))
+        recordedLater.consume("second", second.copy(occurredAt = origin + 3), true)
+        assertEquals(50_000L, dao.balance(fresh))
+    }
+
+    @Test fun productionRollsBackOutputAndPriorIngredientsWhenALaterCountCannotCoverTheLastIngredient() = runBlocking {
+        val origin = dao.operation("buy")!!.recordedAt
+        val day = "2026-10-30"
+        val other = store.receive("other", BatchInput(version, source, 100_000, day, release = ReleaseStatus.RELEASED), true)
+        val recipe = store.saveRecipe("recipe", RecipeInput("Tofu", 1_000, listOf(RecipeItemInput(version, 300_000)), "Garen"))
+        val later = FoodStore(db) { origin + 2 }
+        later.correctStock("count", StockCountInput(batch, 200_000, 300_000, day, "Gewogen"), true)
+        val cook = ProductionInput(recipe, 1_000, listOf(Allocation(other, 50_000), Allocation(batch, 250_000)),
+            target, day, true, "Gekühlt")
+        val batches = dao.batchCount()
+        val operations = dao.operationCount()
+        rejects { FoodStore(db) { origin + 1 }.produce("cook", cook, true) }
+        assertEquals(operations, dao.operationCount())
+        assertEquals(batches, dao.batchCount())
+        assertNull(dao.production("cook"))
+        assertTrue(dao.movements("cook").isEmpty())
+        assertEquals(100_000L, dao.balance(other))
+        assertEquals(300_000L, dao.balance(batch))
+        val output = later.produce("cook", cook, true)
+        assertEquals(1_000L, dao.balance(output))
+        assertEquals(50_000L, dao.balance(other))
+        assertEquals(50_000L, dao.balance(batch))
+    }
+
+    @Test fun legacyCreditRequiresBothItsMovementAndItsAuthorAndAllowsEqualTime() = runBlocking {
+        val origin = dao.operation("buy")!!.recordedAt
+        val later = FoodStore(db) { origin + 2 }
+        val earlier = FoodStore(db) { origin + 1 }
+        val day = "2026-10-30"
+        later.correctStock("count", StockCountInput(batch, 200_000, 300_000, day, "Gewogen"), true)
+        val waste = WasteInput(batch, 250_000, day, "Entsorgt")
+        val sql = db.openHelper.writableDatabase
+        sql.execSQL("UPDATE stock_movements SET recordedAt = ? WHERE operationId = 'count'", arrayOf(origin + 1))
+        rejects { earlier.waste("waste", waste, true) }
+        sql.execSQL("UPDATE stock_movements SET recordedAt = ? WHERE operationId = 'count'", arrayOf(origin + 2))
+        sql.execSQL("UPDATE operations SET recordedAt = ? WHERE id = 'count'", arrayOf(origin + 1))
+        rejects { earlier.waste("waste", waste, true) }
+        assertNull(dao.operation("waste"))
+        later.waste("waste", waste, true)
+        assertEquals(50_000L, dao.balance(batch))
+    }
+
     @Test fun transferRejectsUnrelatedOriginEvenWhenTimestampIsValid() = runBlocking {
         val other = store.receive("other-receipt",
             BatchInput(version, source, 20_000, "2026-10-30", release = ReleaseStatus.RELEASED), true)

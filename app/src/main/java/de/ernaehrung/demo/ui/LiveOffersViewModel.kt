@@ -18,8 +18,11 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.transformLatest
 
 internal data class LiveOfferSelection(val offer: LiveOffer, val scope: LiveOfferScope, val authorization: LiveSourceGrant)
+internal data class LiveNeedAlternative(val offerId: String, val quote: LiveNeedQuote)
 internal data class LiveNeedPreview(val offerId: String, val report: ShoppingReport,
-    val line: ShoppingLine, val quote: LiveNeedQuote)
+    val line: ShoppingLine, val quote: LiveNeedQuote, val alternative: LiveNeedAlternative? = null) {
+    fun usesOnly(ids: Set<String>): Boolean = offerId in ids && (alternative == null || alternative.offerId in ids)
+}
 internal data class LiveComparisonSource(val scope: LiveOfferScope, val result: LiveRefreshResult? = null)
 internal data class LiveOffersUiState(val busy: Boolean = false, val scope: LiveOfferScope? = null,
     val result: LiveRefreshResult? = null, val message: String? = null, val connection: KnusprConnectionInfo? = null,
@@ -31,6 +34,9 @@ internal data class LiveOffersUiState(val busy: Boolean = false, val scope: Live
     val comparedOfferIds: Pair<String, String>? = null) {
     val connected: Boolean get() = connection != null
     val batches: List<LiveOfferBatch> get() = listOfNotNull(result?.batch, comparisonSource?.result?.batch)
+    fun retainedReference(): LiveOfferSelection? = reference?.takeIf { ref ->
+        ref.authorization.cachePermitted && batches.none { batch -> batch.offers.any { it.id == ref.offer.id } }
+    }
 }
 
 /** No FoodStore/Room writer and no health/profile export. HTTP happens only on
@@ -53,6 +59,8 @@ internal class LiveOffersViewModel(context: Context, runtime: LiveOfferRuntime? 
     private val mutable = MutableStateFlow(LiveOffersUiState())
     val state = mutable.asStateFlow()
     private var work: Job? = null
+    private var comparisonUsesReference = false
+    private var referenceWork: Job? = null
     @Volatile private var generation = 0L
     private var authTicket: Long? = null
     init {
@@ -79,9 +87,12 @@ internal class LiveOffersViewModel(context: Context, runtime: LiveOfferRuntime? 
                     .let { known -> known.filter { it.revision == known.maxOfOrNull { row -> row.revision } }.singleOrNull()?.id == version.id }
         }.sortedBy { it.name }
     }
-    private fun reviewedIds(value: LiveOffersUiState, versions: List<ProductVersionEntity>): Set<String> =
-        value.batches.flatMap { batch -> batch.offers.filter { articles.reviewed(it, batch.scope, versions) != null } }
+    private fun reviewedIds(value: LiveOffersUiState, versions: List<ProductVersionEntity>): Set<String> {
+        val ids = value.batches.flatMap { batch -> batch.offers.filter { articles.reviewed(it, batch.scope, versions) != null } }
             .mapTo(mutableSetOf()) { it.id }
+        value.retainedReference()?.let { if (articles.reviewed(it.offer, it.scope, versions) != null) ids.add(it.offer.id) }
+        return ids
+    }
 
     private fun selection(value: LiveOffersUiState, offerId: String): LiveOfferSelection? =
         listOfNotNull(value.result, value.comparisonSource?.result).mapNotNull { result ->
@@ -148,10 +159,15 @@ internal class LiveOffersViewModel(context: Context, runtime: LiveOfferRuntime? 
             } }
         }
     }
-    fun previewShoppingNeed(offerId: String, report: ShoppingReport) {
+    fun previewShoppingNeed(offerId: String, report: ShoppingReport, alternativeId: String? = null) {
         val value = currentForAction() ?: return
-        val (offer, scope) = selection(value, offerId) ?: return
-        if (report.scope.purchaseOn != scope.purchaseOn.toString()) {
+        val (offer, scope) = selection(value, offerId)
+            ?: value.retainedReference()?.takeIf { alternativeId != null && it.offer.id == offerId } ?: return
+        val other = alternativeId?.let { id ->
+            if (value.comparedOfferIds != (offerId to id) || value.comparison?.rateOrder == null) return
+            selection(value, id) ?: return
+        }
+        if (report.scope.purchaseOn != scope.purchaseOn.toString() || (other != null && other.scope.purchaseOn != scope.purchaseOn)) {
             mutable.value = value.copy(needPreviews = emptyList(), message = "Einkaufsliste und Angebot müssen denselben Einkaufstag verwenden."); return
         }
         val expected = generation; mutable.value = value.copy(busy = true)
@@ -159,16 +175,24 @@ internal class LiveOffersViewModel(context: Context, runtime: LiveOfferRuntime? 
             try {
                 val versions = withContext(Dispatchers.IO) { readCatalog() }
                 if (generation != expected) return@launch
-                val quotes = report.items.mapNotNull { line -> articles.previewNeed(offer, scope, line.need, versions)
-                    ?.let { LiveNeedPreview(offerId, report, line, it) } }
+                val versionId = articles.reviewed(offer, scope, versions)?.productVersionId
+                val quotes = report.items.filter { it.need.versionId == versionId }.mapNotNull { line ->
+                    if (other == null) articles.previewNeed(offer, scope, line.need, versions)
+                        ?.let { LiveNeedPreview(offerId, report, line, it) }
+                    else articles.previewComparedNeed(offer, scope, other.offer, other.scope, line.need, versions)
+                        ?.let { (left, right) -> LiveNeedPreview(offerId, report, line, left, LiveNeedAlternative(other.offer.id, right)) }
+                }
                 publishValidated(mutable.value.copy(busy = false, needPreviews = quotes,
                     reviewedOffers = reviewedIds(mutable.value, versions),
-                    message = if (quotes.isEmpty()) "Kein passender bestätigter Artikel mit bekanntem Bedarf. Produktfassung, Einheit und Datum prüfen."
+                    message = if (other != null && quotes.isEmpty())
+                        "Kein gemeinsamer Bedarf mit bestätigter Produktfassung, Mengenbasis und Einkaufstag für beide Angebote."
+                        else if (quotes.isEmpty()) "Kein passender bestätigter Artikel mit bekanntem Bedarf. Produktfassung, Einheit und Datum prüfen."
                         else "Live-Warenpreis auf den bekannten Bedarf angewendet. Teilvorschau, keine Kauf- oder Budgetbuchung."))
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { if (generation == expected) mutable.value = mutable.value.copy(busy = false,
                 needPreviews = emptyList(), message = "Aktueller Bedarfsabgleich nicht möglich; keine Einkaufsposition geändert.") }
         }
+        referenceWork = work.takeIf { alternativeId != null && comparisonUsesReference }
     }
 
     /** Read local recipe titles only while this exact displayed article retains its review. */
@@ -306,7 +330,7 @@ internal class LiveOffersViewModel(context: Context, runtime: LiveOfferRuntime? 
         val ids = value.result?.batch?.offers.orEmpty().map { it.id }.toSet()
         val remaining = value.copy(comparisonSource = null, comparison = null, comparedOfferIds = null,
             reviewedOffers = value.reviewedOffers.intersect(ids),
-            needPreviews = value.needPreviews.filter { it.offerId in ids })
+            needPreviews = value.needPreviews.filter { it.alternative == null && it.offerId in ids })
         retainDisplayedArticles(remaining)
         return remaining
     }
@@ -377,7 +401,7 @@ internal class LiveOffersViewModel(context: Context, runtime: LiveOfferRuntime? 
             val ids = versions?.let { reviewedIds(mutable.value, it) } ?: emptySet()
             mutable.value = mutable.value.copy(reviewedOffers = ids,
                 comparison = mutable.value.comparison.takeIf { ids == mutable.value.reviewedOffers },
-                needPreviews = mutable.value.needPreviews.filter { it.offerId in ids })
+                needPreviews = mutable.value.needPreviews.filter { it.usesOnly(ids) })
         }
         val current = mutable.value
         readConnection()
@@ -393,14 +417,16 @@ internal class LiveOffersViewModel(context: Context, runtime: LiveOfferRuntime? 
         compareReviewed(value, target, scope, alternative, scope)
     }
     private fun compareReviewed(value: LiveOffersUiState, target: LiveOffer, targetScope: LiveOfferScope,
-        alternative: LiveOffer, alternativeScope: LiveOfferScope) {
+        alternative: LiveOffer, alternativeScope: LiveOfferScope, usesReference: Boolean = false) {
+        comparisonUsesReference = usesReference
         val ids = target.id to alternative.id
+        val singles = value.needPreviews.filter { it.alternative == null }
         suppliedComparison?.let {
-            publishValidated(value.copy(comparedOfferIds = ids,
+            publishValidated(value.copy(comparedOfferIds = ids, needPreviews = singles,
                 comparison = it.compare(target, targetScope, alternative, alternativeScope, java.time.Instant.now())))
             return
         }
-        val expected = generation; mutable.value = value.copy(busy = true, comparison = null, comparedOfferIds = ids)
+        val expected = generation; mutable.value = value.copy(busy = true, comparison = null, comparedOfferIds = ids, needPreviews = singles)
         work = viewModelScope.launch {
             try {
                 val versions = withContext(Dispatchers.IO) { readCatalog() }
@@ -411,6 +437,7 @@ internal class LiveOffersViewModel(context: Context, runtime: LiveOfferRuntime? 
             catch (_: Exception) { if (generation == expected) mutable.value = mutable.value.copy(busy = false,
                 comparison = LivePriceComparison(null, "Aktuelle Artikel-/Katalogprüfung nicht möglich.")) }
         }
+        referenceWork = work.takeIf { usesReference }
     }
     fun rememberReference(id: String) {
         val value = currentForAction() ?: return
@@ -420,16 +447,40 @@ internal class LiveOffersViewModel(context: Context, runtime: LiveOfferRuntime? 
             mutable.value = value.copy(message = "Die Quelle erlaubt kein Behalten für einen Anbieterwechsel. Vergleich innerhalb der geladenen Liste bleibt möglich.")
             return
         }
-        publishValidated(value.copy(reference = LiveOfferSelection(offer, scope, requireNotNull(value.result.authorization)), comparison = null,
+        val next = LiveOfferSelection(offer, scope, requireNotNull(value.result.authorization))
+        if (value.reference == next) return
+        val remaining = withoutReference(value)
+        comparisonUsesReference = false
+        publishValidated(remaining.copy(reference = next,
             message = "Referenz nur für diese Sitzung gewählt. Bei jedem Vergleich werden Quelle, Gültigkeit und Artikel erneut geprüft."))
     }
-    fun forgetReference() { mutable.value = mutable.value.copy(reference = null, comparison = null) }
+    fun forgetReference() { mutable.value = withoutReference(mutable.value) }
+
+    private fun withoutReference(value: LiveOffersUiState): LiveOffersUiState {
+        val ref = value.reference ?: return value
+        val displayed = listOfNotNull(value.result, value.comparisonSource?.result).any { result ->
+            result.authorization == ref.authorization && result.batch?.let { batch ->
+                batch.scope == ref.scope && ref.offer in batch.offers
+            } == true
+        }
+        val visibleIds = value.batches.flatMap { it.offers }.mapTo(mutableSetOf()) { it.id }
+        if (!displayed && articles.forget(ref.offer, ref.scope, ref.authorization)) visibleIds.remove(ref.offer.id)
+        val reviewed = value.reviewedOffers.intersect(visibleIds)
+        val dependent = comparisonUsesReference
+        val cancelActive = dependent && referenceWork === work && referenceWork?.isActive == true
+        if (cancelActive) referenceWork?.cancel()
+        referenceWork = null
+        comparisonUsesReference = false
+        return value.copy(reference = null, busy = value.busy && !cancelActive, reviewedOffers = reviewed,
+            comparison = value.comparison.takeUnless { dependent }, comparedOfferIds = value.comparedOfferIds.takeUnless { dependent },
+            needPreviews = value.needPreviews.filter { it.usesOnly(reviewed) && (!dependent || it.alternative == null) })
+    }
     fun compareWithReference(alternativeId: String) {
         val value = currentForAction() ?: return
         val target = value.reference ?: return
         val scope = value.scope ?: return
         val alternative = value.result?.batch?.offers?.singleOrNull { it.id == alternativeId } ?: return
-        compareReviewed(value, target.offer, target.scope, alternative, scope)
+        compareReviewed(value, target.offer, target.scope, alternative, scope, usesReference = true)
     }
     fun connect(confirmed: Boolean) {
         if (!confirmed || mutable.value.busy) return

@@ -5,35 +5,48 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.withStarted
 import de.ernaehrung.demo.ui.DirectRecipeAiViewModel
 import de.ernaehrung.demo.data.integration.RecipeAiDocuments
 import de.ernaehrung.demo.data.integration.RecipeAiExchange
 import de.ernaehrung.demo.data.integration.RecipeDraftV1Import
 import de.ernaehrung.demo.data.integration.RecipeDraftHostGate as Gate
 import de.ernaehrung.demo.data.integration.RecipeRequestPreferences
+import de.ernaehrung.demo.data.local.Money
 import de.ernaehrung.demo.data.local.ProductVersionEntity
 import de.ernaehrung.demo.ui.Fold
 import de.ernaehrung.demo.ui.Picker
 import de.ernaehrung.demo.ui.RecipeTypedContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.OffsetDateTime
 import java.util.UUID
+
+private class PendingRecipeReply(
+    // Keep the destination revision that was current when this inspection was requested.
+    val applyToDraft: (String, RecipeDraftV1Import.Imported) -> Unit,
+    val errorMessage: String,
+    val model: String? = null,
+    val read: suspend () -> String
+)
 
 /** Only the opaque outstanding document request ID survives recreation.
  * Prompt, preferences, products, reply and export approval remain in RAM.
@@ -46,7 +59,7 @@ internal fun RecipeAiExchangePanel(
     providedDirectModel: DirectRecipeAiViewModel? = null
 ) {
     val androidContext = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val directFactory = remember(androidContext.applicationContext) { object : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST") override fun <T : ViewModel> create(modelClass: Class<T>): T =
             DirectRecipeAiViewModel(androidContext.applicationContext) as T
@@ -56,10 +69,12 @@ internal fun RecipeAiExchangePanel(
     var wish by remember { mutableStateOf("") }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val selected = catalog.filter { it.id in selectedIds }.sortedBy { it.id }
-    val input = if (portions != null && preferences != null && selected.size == selectedIds.size)
+    val localInput = if (portions != null && preferences != null && selected.size == selectedIds.size)
         RecipeAiExchange.Input(wish, portions, restrictions, preferences,
             selected.map { RecipeAiExchange.Product(it.id, it.name, it.baseUnit.label) }, flags, typedContext)
     else null
+    var includeBudget by remember(localInput, directState.binding, editingEnabled) { mutableStateOf(false) }
+    val input = localInput?.copy(includeBudget = includeBudget)
     val inputResult = runCatching { RecipeAiExchange.inputBinding(requireNotNull(input) {
         "Portionen, Vorgaben und aktuelle Produktversionen prüfen."
     }) }
@@ -68,16 +83,48 @@ internal fun RecipeAiExchangePanel(
     var approved by remember(inputKey, editingEnabled, directState.binding) { mutableStateOf(false) }
     var reply by remember(inputKey) { mutableStateOf("") }
     var error by remember(inputKey) { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
+    var pending by remember(prepared?.requestId, inputKey, editingEnabled, directState.binding) {
+        mutableStateOf<PendingRecipeReply?>(null)
+    }
+    val busy = pending != null
     var pendingDocumentId by rememberSaveable { mutableStateOf<String?>(null) }
     val latestPrepared by rememberUpdatedState(prepared)
     val latestKey by rememberUpdatedState(inputKey)
     val latestEnabled by rememberUpdatedState(editingEnabled)
     val latestResponse by rememberUpdatedState(onResponse)
-    fun accept(raw: String, request: RecipeAiExchange.Prepared, key: String) {
-        val inspected = RecipeAiExchange.inspectResponse(request, key, raw, OffsetDateTime.now())
-        latestResponse(raw, inspected)
-        error = "Antwort lokal eingelesen. Jede Zutat jetzt unabhängig prüfen; es wurde nichts gespeichert oder gebucht."
+    LaunchedEffect(pending, lifecycle) {
+        val candidate = pending ?: return@LaunchedEffect
+        val request = prepared ?: return@LaunchedEffect
+        val key = inputKey ?: return@LaunchedEffect
+        val configuration = directState.binding
+        fun isCurrent() = pending === candidate && latestEnabled && latestKey == key &&
+            latestPrepared?.requestId == request.requestId && directModel.state.value.binding == configuration
+        try {
+            val raw = candidate.read()
+            if (!isCurrent()) return@LaunchedEffect
+            val checked = withContext(Dispatchers.Default) {
+                RecipeAiExchange.inspectResponse(request, key, raw, OffsetDateTime.now())
+            }
+            lifecycle.withStarted {
+                if (!isCurrent()) return@withStarted
+                RecipeAiExchange.requireSendable(request, latestKey, OffsetDateTime.now())
+                candidate.applyToDraft(raw, checked)
+                if (candidate.model != null) {
+                    reply = raw
+                    error = "Direkte Antwort von ${candidate.model} lokal eingelesen. Jede Zutat unabhängig prüfen; nichts gespeichert oder gebucht."
+                } else {
+                    error = "Antwort lokal eingelesen. Jede Zutat jetzt unabhängig prüfen; es wurde nichts gespeichert oder gebucht."
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            lifecycle.withStarted {
+                if (isCurrent()) error = candidate.errorMessage
+            }
+        } finally {
+            if (pending === candidate) pending = null
+        }
     }
     DisposableEffect(inputKey, editingEnabled, directState.binding) {
         onDispose { directModel.cancelRequest() }
@@ -87,11 +134,9 @@ internal fun RecipeAiExchangePanel(
             val current = latestPrepared; val key = latestKey
             if (latestEnabled && current?.requestId == completion.requestId && key == completion.inputBinding &&
                 directModel.state.value.binding == completion.configurationBinding) {
-                try {
-                    accept(completion.reply.text, current, key)
-                    reply = completion.reply.text
-                    error = "Direkte Antwort von ${completion.reply.verifiedModel} lokal eingelesen. Jede Zutat unabhängig prüfen; nichts gespeichert oder gebucht."
-                } catch (_: Exception) { error = "Modellantwort passt nicht zum aktuellen v1-Auftrag. Keine Übernahme; keine Mengen, IDs oder Nährwerte automatisch repariert." }
+                pending = PendingRecipeReply(latestResponse,
+                    "Modellantwort passt nicht zum aktuellen v1-Auftrag. Keine Übernahme; keine Mengen, IDs oder Nährwerte automatisch repariert.",
+                    completion.reply.verifiedModel) { completion.reply.text }
             }
             directModel.consume()
         }
@@ -103,17 +148,9 @@ internal fun RecipeAiExchangePanel(
         val key = latestKey
         if (uri != null && requested != null && current?.requestId == requested &&
             key == current.inputBinding && latestEnabled) {
-            busy = true
-            scope.launch {
-                try {
-                    val raw = withContext(Dispatchers.IO) { RecipeAiDocuments.read(androidContext.contentResolver, uri) }
-                    // Source/selection changes during a slow provider read revoke the handoff.
-                    require(latestPrepared?.requestId == requested && latestKey == key && latestEnabled)
-                    accept(raw, current, key)
-                } catch (cancelled: CancellationException) { throw cancelled
-                } catch (_: Exception) {
-                    error = "Antwortdatei nicht übernommen. UTF-8, Größe, aktuellen Anfragebezug und v1-JSON prüfen."
-                } finally { busy = false }
+            pending = PendingRecipeReply(latestResponse,
+                "Antwortdatei nicht übernommen. UTF-8, Größe, aktuellen Anfragebezug und v1-JSON prüfen.") {
+                withContext(Dispatchers.IO) { RecipeAiDocuments.read(androidContext.contentResolver, uri) }
             }
         } else if (uri != null) {
             error = "Anfrage nicht mehr vorhanden oder geändert. Neue Anfrage vorbereiten; keine alte Antwort übernommen."
@@ -125,6 +162,15 @@ internal fun RecipeAiExchangePanel(
         OutlinedTextField(wish, { if (it.length <= 2_000 && !busy) wish = it },
             enabled = editingEnabled && !busy, modifier = Modifier.fillMaxWidth().testTag("recipe_ai_wish"),
             label = { Text("Was möchtest du kochen?") }, minLines = 2, maxLines = 4)
+        preferences?.budgetCents?.let { amount ->
+            Row(Modifier.fillMaxWidth().testTag("recipe_ai_include_budget").toggleable(
+                value = includeBudget, enabled = editingEnabled && !busy, role = Role.Checkbox,
+                onValueChange = { includeBudget = it }), verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(includeBudget, onCheckedChange = null, enabled = editingEnabled && !busy)
+                Text("Rezeptbudget von ${Money.format(amount)} in diese KI-Anfrage aufnehmen")
+            }
+            Text("Für die lokale Rezeptprüfung gilt dein eingetragenes Budget weiterhin.")
+        }
         Text("Optional nur benötigte Produktversionen auswählen. Standardmäßig werden weder Katalog noch Bestandsdaten geteilt. Bei gewähltem Bestand/Einkaufsbedarf werden ausschließlich Zeilen der hier ausgewählten Versionen übermittelt; ausgelassene Zeilen bleiben unbekannt. Bons, Preise, Gesundheitsdaten und Zugangsdaten werden nicht angehängt.")
         if (editingEnabled && !busy) Picker("Produktversion für KI-Anfrage hinzufügen",
             listOf("Keine weitere Auswahl") + catalog.filter { it.id !in selectedIds }.map { "${it.name} · ${it.id}" },
@@ -184,10 +230,9 @@ internal fun RecipeAiExchangePanel(
                 label = { Text("Antwort-JSON der KI einfügen") }, minLines = 3, maxLines = 6)
             Button(enabled = editingEnabled && !busy && reply.isNotBlank(),
                 modifier = Modifier.testTag("recipe_ai_inspect"), onClick = {
-                    try { accept(reply, request, requireNotNull(inputKey))
-                    } catch (_: IllegalArgumentException) {
-                        error = "Antwort nicht übernommen. Nur gültiges v1-JSON zur aktuellen Anfrage ohne Markdown einfügen."
-                    }
+                    val raw = reply
+                    pending = PendingRecipeReply(latestResponse,
+                        "Antwort nicht übernommen. Nur gültiges v1-JSON zur aktuellen Anfrage ohne Markdown einfügen.") { raw }
                 }) { Text("KI-Antwort lokal prüfen") }
             Button(enabled = editingEnabled && !busy && pendingDocumentId == null,
                 modifier = Modifier.testTag("recipe_ai_open_document"), onClick = {
@@ -197,7 +242,7 @@ internal fun RecipeAiExchangePanel(
                     } catch (_: Exception) { pendingDocumentId = null; error = "Android-Dateiauswahl nicht verfügbar." }
                 }) { Text("KI-Antwortdatei auswählen") }
         }
-        if (busy) Text("Ausgewählte Antwortdatei wird lokal geprüft.")
+        if (busy) Text("KI-Antwort wird lokal geprüft.")
         error?.let { Text(it, Modifier.testTag("recipe_ai_result")) }
     }
 }

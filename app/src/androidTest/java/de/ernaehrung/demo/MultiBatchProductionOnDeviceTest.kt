@@ -44,6 +44,120 @@ class MultiBatchProductionOnDeviceTest {
         rule.onAllNodesWithText("Neuen Vorgang beginnen").fetchSemanticsNodes().isNotEmpty()
     }
 
+    /** §11: normal app route, planned yield is not an actual booking, and
+     * a verified physical capacity basis survives the actual atomic event. */
+    @Test fun plannedYieldRemainsSeparateFromActualProductionAndConfirmedContainerCapacity() = runBlocking {
+        assertTrue("Requires a disposable emulator", Build.FINGERPRINT.contains("generic") ||
+            Build.MODEL.contains("sdk_gphone"))
+        val db = FoodDatabase.localSandbox(rule.activity.applicationContext)
+        val dao = db.foodDao()
+        val store = FoodStore(db)
+        val fixture = "meal-prep-capacity-" + UUID.randomUUID()
+        val day = AppCalendar.today()
+        val date = day.toString()
+        val mealsBefore = dao.activeConsumptionCount()
+        val version = store.rememberProduct("$fixture-product", ProductInput("Synthetisches Gemüse $fixture",
+            source = Source.USER, quality = Quality.CONFIRMED))
+        val location = store.addLocation("$fixture-location", "Synthetischer Kühlort $fixture", true)
+        val early = store.receive("$fixture-early", BatchInput(version, location, 40_000L, date,
+            useBy = day.plusDays(1).toString(), release = ReleaseStatus.RELEASED), true)
+        val late = store.receive("$fixture-late", BatchInput(version, location, 110_000L, date,
+            useBy = day.plusDays(3).toString(), release = ReleaseStatus.RELEASED), true)
+        val recipe = store.saveRecipe("$fixture-recipe", RecipeInput("Synthetischer Ansatz $fixture", 3_000L,
+            listOf(RecipeItemInput(version, 150_000L)), "Zubereitung"))
+        val capacity = store.reviewStorageCapacity("$fixture-capacity", StorageCapacityInput(location, null,
+            2_000L, 500L, "4,000", "Synthetische physische Kapazitätsprüfung"), true)
+        val plan = store.savePlan("$fixture-plan", PlanInput("Drei Portionen $fixture", date, date,
+            listOf(PlanEntryInput("cook", date, PlanKind.PREPARATION, recipeVersionId = recipe,
+                amount = 3_000L, unit = BaseUnit.PORTION, label = "Zwei Behälter am geprüften Kühlort geplant")),
+            "Plan ist keine tatsächliche Herstellung"))
+        val plannedEntry = dao.allPlannedEntries().single { it.planId == plan }
+        val before = dao.operationCount()
+        assertEquals(3_000L, plannedEntry.amount)
+        assertEquals(40_000L, dao.balance(early))
+        assertEquals(110_000L, dao.balance(late))
+        assertEquals(mealsBefore, dao.activeConsumptionCount())
+        assertTrue(dao.observeOperations().first().none { dao.production(it.operation.id)?.recipeVersionId == recipe })
+        val note = "Zwei geschlossene Behälter mit zusammen 700 ml zusätzlichem Außenvolumen; Bedingungen geprüft"
+        val deviation = "Tatsächlich zwei statt drei geplante Portionen"
+        val expiry = day.plusDays(1).toString()
+        try {
+            rule.onNodeWithTag("workspace_go_KITCHEN").performScrollTo().performClick()
+            tap("Tatsächliche Herstellung buchen")
+            choose("Rezept für Herstellung", recipe)
+            field("Tatsächlich hergestellte Portionen", "2")
+            field("Herstellungsdatum JJJJ-MM-TT", date)
+            finishEditing()
+            rule.onNodeWithTag("production_source_Chargen nach FEFO vorschlagen").performScrollTo().performClick()
+            waitTag("production_fefo_$early")
+            waitTag("production_fefo_$late")
+            rule.onNodeWithTag("production_fefo_$early").assertTextContains("40 g", substring = true)
+            rule.onNodeWithTag("production_fefo_$late").assertTextContains("60 g", substring = true)
+            choose("Fertigportionen lagern in", location)
+            tap("Platz, Behälter und geeignete Lagerbedingungen tatsächlich geprüft")
+            tap("Herstellung an strukturierte physische Kapazitätsprüfung binden")
+            waitTag("production_capacity_free")
+            rule.onNodeWithTag("production_capacity_free").performScrollTo().assertTextContains("1500 ml", substring = true)
+            field("Zusätzliches Behälter-Außenvolumen · ganze ml", "1501")
+            tap("Diese Kapazitätsfassung aktuell vor Ort geprüft und zusätzliches Außenvolumen bestätigen")
+            // The negative must fail even with the other explicit check set,
+            // so a missing capacity comparison cannot hide behind the checkbox.
+            rule.onNodeWithText("Zusätzliche Behälter überschreiten den bestätigten freien Platz.")
+                .performScrollTo().assertIsDisplayed()
+            rule.onNodeWithText("Diese Kapazitätsfassung aktuell vor Ort geprüft und zusätzliches Außenvolumen bestätigen")
+                .performScrollTo().assertIsOn()
+            rule.onNodeWithText("Herstellung buchen").performScrollTo().assertIsNotEnabled()
+            assertEquals(before, dao.operationCount())
+            assertEquals(capacity, db.storageCapacityDao().latest(location)?.id)
+            field("Zusätzliches Behälter-Außenvolumen · ganze ml", "700")
+            rule.onNodeWithText("Diese Kapazitätsfassung aktuell vor Ort geprüft und zusätzliches Außenvolumen bestätigen")
+                .performScrollTo().assertIsOff()
+            field("Geprüfte Lagerbedingungen und Platz beschreiben", note)
+            field("Abweichungen von Rezeptmengen oder Ausbeute · falls nötig", deviation)
+            field("Verbrauchsdatum der Portionen · optional", expiry)
+            tap("Diese Kapazitätsfassung aktuell vor Ort geprüft und zusätzliches Außenvolumen bestätigen")
+            tap("Fertigportionen für diesen Test ausdrücklich freigeben")
+            tap("Tatsächlich gekocht · alle Entnahmen und Portionen gemeinsam buchen")
+            tap("Herstellung buchen")
+            saved()
+            val operation = dao.observeOperations().first().single {
+                dao.production(it.operation.id)?.recipeVersionId == recipe
+            }.operation
+            val produced = requireNotNull(dao.production(operation.id))
+            val output = produced.outputBatchId
+            assertEquals(2_000L, produced.actualPortions)
+            assertEquals(date, produced.producedOn)
+            assertEquals(note, produced.storageNote)
+            assertEquals(deviation, produced.deviationNote)
+            assertEquals(expiry, dao.batch(output)?.useBy)
+            assertEquals(3_000L, dao.plannedEntry(plannedEntry.id)?.amount)
+            assertEquals(mapOf(early to -40_000L, late to -60_000L, output to 2_000L),
+                dao.movements(operation.id).associate { it.batchId to it.delta })
+            assertEquals(0L, dao.balance(early)); assertEquals(50_000L, dao.balance(late))
+            assertEquals(2_000L, dao.balance(output))
+            assertEquals(mealsBefore, dao.activeConsumptionCount())
+            val current = requireNotNull(db.storageCapacityDao().latest(location))
+            assertEquals(capacity, current.previousId)
+            assertEquals(1_200L, current.occupiedMl)
+            assertEquals(700L, current.addedOuterVolumeMl)
+            assertEquals(operation.id, current.operationId)
+            val retry = ProductionInput(recipe, 2_000L, listOf(Allocation(early, 40_000L),
+                Allocation(late, 60_000L)), location, date, true, note, ReleaseStatus.RELEASED,
+                deviationNote = deviation, useBy = expiry,
+                capacityEvidence = ProductionCapacityEvidence(capacity, 700L, true))
+            assertEquals(output, store.produce(operation.id, retry, true))
+            assertEquals(before + 1, dao.operationCount())
+            assertEquals(current, db.storageCapacityDao().latest(location))
+            rule.activityRule.scenario.recreate()
+            assertEquals(2_000L, dao.balance(output))
+            assertEquals(plannedEntry, dao.plannedEntry(plannedEntry.id))
+            assertEquals(mealsBefore, dao.activeConsumptionCount())
+        } catch (failure: Throwable) {
+            captureDeviceFailureEvidence("meal-prep-plan-capacity")
+            throw failure
+        }
+    }
+
     @Test fun fefoRecipeManufacturingRevokesStaleConsentAndEatingRequiresASeparateExplicitEvent() = runBlocking {
         val db = FoodDatabase.localSandbox(rule.activity.applicationContext)
         val fixture = "fefo-production-" + UUID.randomUUID()

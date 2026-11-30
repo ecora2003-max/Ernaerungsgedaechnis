@@ -173,7 +173,7 @@ internal class KitchenOperations(private val db: FoodDatabase, private val now: 
         dao.insertProduction(ProductionEntity(key, recipe.id, outputBatch, input.actualPortions, input.date, input.storageNote, input.deviationNote))
         if (capacityBasis != null) capacity.recordProduction(key, capacityBasis, requireNotNull(input.capacityEvidence), recordedAt)
         for (allocation in input.allocations) {
-            available(dao, allocation.batchId, allocation.amount, input.date, true)
+            available(dao, allocation.batchId, allocation.amount, input.date, true, recordedAt)
             dao.insertMovement(StockMovementEntity(id(), allocation.batchId, key, -allocation.amount,
                 MovementKind.PRODUCTION_INPUT, null, Source.USER, "Herstellung ${recipe.name}", recordedAt, occurredOn = input.date))
         }

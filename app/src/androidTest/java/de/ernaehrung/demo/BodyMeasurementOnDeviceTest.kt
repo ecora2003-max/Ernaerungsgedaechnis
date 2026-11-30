@@ -54,6 +54,32 @@ class BodyMeasurementOnDeviceTest {
         compose.onNodeWithTag("body_confirm").assertDoesNotExist()
     }
 
+    @Test fun measurementProtocolFollowsTheSelectedMetricAndMethodInTheManualForm() = runBlocking {
+        val db = FoodDatabase.localSandbox(compose.activity.applicationContext)
+        val versions = db.bodyDao().versions()
+        val operations = db.foodDao().operationCount()
+        val weight = compose.onNodeWithText("morgens nach dem Toilettengang", substring = true)
+        val waist = compose.onNodeWithText("an derselben festgelegten Stelle", substring = true)
+        val bia = compose.onNodeWithText("Der Flüssigkeitshaushalt beeinflusst die Schätzung", substring = true)
+        tap("workspace_tab_MORE"); tap("workspace_go_BODY"); waitTag("body_input_value")
+        weight.performScrollTo().assertIsDisplayed().assertTextContains("dieselbe Waage", substring = true)
+        compose.onNodeWithText("Originalwert in kg").assertExists()
+        waist.assertDoesNotExist(); bia.assertDoesNotExist()
+        tap("body_metric_WAIST")
+        waist.performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Originalwert in cm").assertExists()
+        weight.assertDoesNotExist()
+        tap("body_metric_BODY_FAT"); tap("body_method_BIA")
+        bia.performScrollTo().assertIsDisplayed().assertTextContains("dasselbe Gerät", substring = true)
+        compose.onNodeWithText("Originalwert in %").assertExists()
+        waist.assertDoesNotExist()
+        tap("body_method_UNKNOWN")
+        bia.assertDoesNotExist()
+        compose.onNodeWithTag("body_confirm").assertIsOff()
+        assertEquals(versions, db.bodyDao().versions())
+        assertEquals(operations, db.foodDao().operationCount())
+    }
+
     @Test fun offlineDefaultBodyFormCorrectionRestartRetryAndExplicitDeletionPreserveFoodAndOriginals() = runBlocking {
         assertTrue("Synthetic cleanup requires a disposable emulator", Build.FINGERPRINT.contains("generic") || Build.MODEL.contains("sdk_gphone"))
         val target = InstrumentationRegistry.getInstrumentation().targetContext

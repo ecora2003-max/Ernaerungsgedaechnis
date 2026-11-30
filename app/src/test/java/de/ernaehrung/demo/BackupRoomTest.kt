@@ -263,6 +263,121 @@ class BackupRoomTest {
         assertEquals(BackupRestoreStatus.ALREADY_PRESENT, restore(valid).status)
     }
 
+    private suspend fun creditedThenSpent(): BackupArchive {
+        val location = source.foodDao().originalBatch(batch)!!.locationId
+        val extra = store.receive("extra", BatchInput(version, location, 200_000, day, release = ReleaseStatus.RELEASED), true)
+        FoodStore(source) { at + 2 }.correctStock("count-up", StockCountInput(extra, 200_000, 300_000, day, "Gezählt"), true)
+        FoodStore(source) { at + 3 }.waste("spent", WasteInput(extra, 250_000, day, "Entsorgt"), true)
+        return FoodStore(source) { at + 10 }.captureBackup(appId, false, true)
+    }
+
+    @Test fun previewRejectsAnIntermediateNegativeBalanceEvenWithAPositiveFinalBalance() = runBlocking {
+        val valid = creditedThenSpent()
+        val invalid = change(valid, "operations", "recordedAt", BackupCell.Integer(at + 4), "count-up")
+        val result = runCatching { destination.validateBackupForPreview(invalid, appId, digest(invalid)) }
+        assertTrue("Preview accepted a temporary balance of -50 g", result.exceptionOrNull() is IllegalArgumentException)
+        emptyTarget()
+    }
+
+    @Test fun directRestoreRejectsAnIntermediateNegativeBalanceAndCanRetryWithAValidHistoricalArchive() = runBlocking {
+        val valid = creditedThenSpent()
+        val movement = source.foodDao().movements("count-up").single()
+        val invalid = publishedBackupFixture(change(valid, "stock_movements", "recordedAt", BackupCell.Integer(at + 4), movement.id), 13)
+        val result = runCatching { restore(invalid) }
+        assertTrue("Restore accepted a temporary balance of -50 g", result.exceptionOrNull() is IllegalArgumentException)
+        emptyTarget()
+        val tied = change(valid, "operations", "recordedAt", BackupCell.Integer(at + 3), "count-up")
+        val old = publishedBackupFixture(tied, 13)
+        assertTrue(destination.validateBackupForPreview(old, appId, digest(old)).olderSchema)
+        assertEquals(BackupRestoreStatus.RESTORED, restore(old).status)
+        assertEquals(50_000L, target.foodDao().balance(movement.batchId))
+        assertEquals(BackupRestoreStatus.ALREADY_PRESENT, restore(old).status)
+    }
+
+    @Test fun restoreRejectsAnIntermediateBalanceOverMaximumDespiteALegalFinalBalance() = runBlocking {
+        val location = source.foodDao().originalBatch(batch)!!.locationId
+        val extra = store.receive("extra", BatchInput(version, location, Amounts.MAX - 1, day, release = ReleaseStatus.RELEASED), true)
+        FoodStore(source) { at + 1 }.consume("spent", ConsumptionInput(version, day, "Probe",
+            10, listOf(Allocation(extra, 10)), occurredAt = at + 1), true)
+        FoodStore(source) { at + 2 }.correctStock("count-up", StockCountInput(extra, Amounts.MAX - 11, Amounts.MAX - 1, day, "Gezählt"), true)
+        val valid = FoodStore(source) { at + 10 }.captureBackup(appId, false, true)
+        val invalid = change(valid, "operations", "recordedAt", BackupCell.Integer(at + 3), "spent")
+        val result = runCatching { restore(invalid) }
+        assertTrue("Restore accepted a temporary balance above MAX", result.exceptionOrNull() is IllegalArgumentException)
+        emptyTarget()
+    }
+
+    @Test fun restoreRespectsPhysicalConsumptionTimeAndPreservesValidRetrospectiveMeals() = runBlocking {
+        val later = FoodStore(source) { at + 2 }
+        later.correctStock("count-up", StockCountInput(batch, 90_000, 190_000, day, "Gezählt"), true)
+        val recorded = FoodStore(source) { at + 4 }
+        val meal = recorded.consume("late-meal", ConsumptionInput(version, day, "Mittag",
+            180_000, listOf(Allocation(batch, 180_000)), occurredAt = at + 2), true)
+        val valid = recorded.captureBackup(appId, false, true)
+        val movement = source.foodDao().movements("late-meal").single()
+        val invalid = change(change(valid, "stock_movements", "occurredAt", BackupCell.Integer(at + 1), movement.id),
+            "consumption_events", "occurredAt", BackupCell.Integer(at + 1), meal)
+        val result = runCatching { restore(invalid) }
+        assertTrue("Restore spent a later count before it happened", result.exceptionOrNull() is IllegalArgumentException)
+        emptyTarget()
+        assertEquals(BackupRestoreStatus.RESTORED, restore(valid).status)
+        assertEquals(at + 2, target.foodDao().consumption(meal)!!.occurredAt)
+        assertEquals(10_000L, target.foodDao().balance(batch))
+    }
+
+    @Test fun restoreRejectsADiaryInstantThatWouldSpendStockBeforeItsCount() = runBlocking {
+        val location = source.foodDao().originalBatch(batch)!!.locationId
+        val other = store.receive("other", BatchInput(version, location, 20_000, day, release = ReleaseStatus.RELEASED), true)
+        FoodStore(source) { at + 2 }.correctStock("count-up",
+            StockCountInput(batch, 90_000, 190_000, day, "Gezählt"), true)
+        val recorded = FoodStore(source) { at + 4 }
+        val meal = recorded.consume("late-meal", ConsumptionInput(version, day, "Mittag", 180_000,
+            listOf(Allocation(batch, 170_000), Allocation(other, 10_000)), occurredAt = at + 2), true)
+        val valid = recorded.captureBackup(appId, false, true)
+        val invalid = change(valid, "consumption_events", "occurredAt", BackupCell.Integer(at + 1), meal)
+        val result = runCatching { restore(invalid) }
+        if (result.isSuccess) fail("Restored diary instant ${target.foodDao().consumption(meal)!!.occurredAt} with movement instants " +
+            target.foodDao().movements("late-meal").map { it.occurredAt })
+        assertTrue(result.exceptionOrNull() is IllegalArgumentException)
+        emptyTarget()
+        val movement = source.foodDao().movements("late-meal").single { it.batchId == other }
+        val missingTime = change(valid, "stock_movements", "occurredAt", BackupCell.Unknown, movement.id)
+        assertTrue(runCatching { restore(missingTime) }.exceptionOrNull() is IllegalArgumentException)
+        emptyTarget()
+        val wrongKind = change(valid, "stock_movements", "kind", BackupCell.Text(MovementKind.PRODUCTION_INPUT.name), movement.id)
+        assertTrue(runCatching { restore(wrongKind) }.exceptionOrNull() is IllegalArgumentException)
+        emptyTarget()
+        assertEquals(BackupRestoreStatus.RESTORED, restore(valid).status)
+        assertEquals(at + 2, target.foodDao().consumption(meal)!!.occurredAt)
+        assertEquals(listOf(at + 2, at + 2), target.foodDao().movements("late-meal").map { it.occurredAt })
+    }
+
+    @Test fun historicalDayOnlyMealsPreserveUnknownTimesButCannotAcquireOneOnTheMovementAlone() = runBlocking {
+        val originalMeal = source.foodDao().consumptionForOperation("meal")!!
+        val movement = source.foodDao().movements("meal").single()
+        val unallocated = store.consume("unallocated", ConsumptionInput(version, day, "Ohne Lagerbezug", 10_000, occurredAt = at), true)
+        val recipe = store.saveRecipe("recipe", RecipeInput("Zubereitung", 1_000,
+            listOf(RecipeItemInput(version, 10_000)), "Garen"))
+        store.produce("produce", ProductionInput(recipe, 1_000, listOf(Allocation(batch, 10_000)),
+            source.foodDao().originalBatch(batch)!!.locationId, day, true, "Geprüft"), true)
+        store.reverse("undo-produce", ReversalInput("produce", day, "Korrektur"), true)
+        val valid = publishedBackupFixture(change(capture(false), "stock_movements", "occurredOn", BackupCell.Unknown, movement.id), 13)
+        val invalid = change(valid, "stock_movements", "occurredAt", BackupCell.Integer(at), movement.id)
+        val preview = runCatching { destination.validateBackupForPreview(invalid, appId, digest(invalid)) }
+        assertTrue("An unconfirmed occurrence was approved", preview.exceptionOrNull() is IllegalArgumentException)
+        emptyTarget()
+        assertTrue(destination.validateBackupForPreview(valid, appId, digest(valid)).olderSchema)
+        assertEquals(BackupRestoreStatus.RESTORED, restore(valid).status)
+        assertNull(target.foodDao().consumption(originalMeal.id)!!.occurredAt)
+        assertNull(target.foodDao().movements("meal").single().occurredAt)
+        assertNull(target.foodDao().movements("meal").single().occurredOn)
+        assertEquals(at, target.foodDao().consumption(unallocated)!!.occurredAt)
+        assertTrue(target.foodDao().movements("unallocated").isEmpty())
+        assertEquals(setOf(MovementKind.PRODUCTION_INPUT, MovementKind.PRODUCTION_OUTPUT),
+            target.foodDao().movements("produce").map { it.kind }.toSet())
+        assertEquals(2, target.foodDao().movements("undo-produce").size)
+    }
+
     @Test fun anExistingOriginalNeedsNoCopyAndDivergentTargetDataIsNeverOverwrittenOrMerged() = runBlocking {
         val archive = capture(); val count = source.foodDao().operationCount()
         val fileDigest = digest(archive)
