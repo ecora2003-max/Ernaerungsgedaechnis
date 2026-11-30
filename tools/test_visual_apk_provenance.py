@@ -162,15 +162,21 @@ class VisualApkTest(unittest.TestCase):
         self.assertLess(consumers.index("visual_apk_provenance.py bind"), consumers.index("visual_runtime/analyze.py"))
         self.assertEqual(2, consumers.count("disable-animations: false"))
         self.assertIn('capture.py catalog --render-control', consumers)
+        self.assertIn("test_check_kvm_capability.py", build)
+        self.assertLess(consumers.index("capture.py catalog --render-control"),
+                        consumers.index("check_kvm_capability.py app/build/outputs/catalog-render-control/kvm-capability.json"))
+        self.assertLess(consumers.index("check_kvm_capability.py app/build/outputs/catalog-render-control/kvm-capability.json"),
+                        consumers.index('visual_apk_provenance.py bind "$RUNNER_TEMP/visual-apk-input.json" "$out/render-control.json"'))
+
         self.assertIn("EG_VISUAL_PAIRED: ${{ matrix.scenario == 'catalog' && (inputs.render_control || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[render-control]'))) }}", consumers)
         self.assertIn('if [ "$EG_VISUAL_PAIRED" = true ]; then set -- "$@" --paired-recording; fi', consumers)
         self.assertIn('capture.py "$@"', consumers)
         self.assertIn("retention-days: 7", build)
         self.assertIn("permissions:\n  contents: read\n", build)
         self.assertNotIn("github-token:", consumers)
-        self.assertIn('["catalog","backup","fitness"{0}{1}{2}{3}{4}{5}{6}{7}{8}{9}{10}]', consumers)
+        self.assertIn('["catalog","backup","fitness"{0}{1}{2}{3}{4}{5}{6}{7}{8}{9}{10}{11}]', consumers)
         for marker in ("[ime-scroll]", "[body-correction]", "[workout-history]",
-                       "[planning-shopping]", "[receipt-review]", "[recipe-checkpoint]", "[nutrition-diary]", "[shopping-budget-unresolved]", "[data-quality-handoff]", "[recipe-piece-review]", "[timed-fefo-meal]"):
+                       "[planning-shopping]", "[receipt-review]", "[recipe-checkpoint]", "[nutrition-diary]", "[shopping-budget-unresolved]", "[data-quality-handoff]", "[recipe-piece-review]", "[timed-fefo-meal]", "[home-tasks]"):
             self.assertIn(marker, consumers)
         self.assertIn("inputs.startup_diagnostic", diagnostic)
         self.assertIn("inputs.trace_cold_start", diagnostic)

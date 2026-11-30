@@ -168,7 +168,17 @@ time_edit historical_ready invalid_edit invalid_ready repair_edit fresh_approval
 confirm_tap confirmed book_tap booked""".split()),
     ("fefo_time_scroll_begin",),
 )
+HOME_TASKS = Scenario(
+    "home-tasks", "de.ernaehrung.demo.VisualWorkspaceHomeTasksOnDeviceTest",
+    "openAppliedPlanningAndSelectTheCorrectPendingReceiptWithoutBooking",
+    tuple("home_tasks_" + suffix for suffix in (
+        "launch_begin home_ready details_tap counts_ready "
+        "plan_tap plan_ready plan_back home_restored receipts_tap chooser_ready "
+        "list_scroll_begin options_ready second_tap review_ready raw_tap original_ready scan_back unchanged_home"
+    ).split()),
+    ("home_tasks_list_scroll_begin",),
+)
 SCENARIOS = {scenario.name: scenario for scenario in (
     CATALOG, BACKUP, FITNESS, CATALOG_IME_SCROLL, BODY_CORRECTION, WORKOUT_HISTORY,
-    PLANNING_SHOPPING, RECEIPT_REVIEW, RECIPE_CHECKPOINT, NUTRITION_DIARY, SHOPPING_BUDGET_UNRESOLVED, DATA_QUALITY_HANDOFF, RECIPE_PIECE_REVIEW, TIMED_FEFO_MEAL,
+    PLANNING_SHOPPING, RECEIPT_REVIEW, RECIPE_CHECKPOINT, NUTRITION_DIARY, SHOPPING_BUDGET_UNRESOLVED, DATA_QUALITY_HANDOFF, RECIPE_PIECE_REVIEW, TIMED_FEFO_MEAL, HOME_TASKS,
 )}

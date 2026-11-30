@@ -52,7 +52,21 @@ internal class RecipeRoomShoppingSnapshotReader(private val db: FoodDatabase) {
         // A missed preparation can leave a planned portion unresolved without a product line.
         if (report.scope != scope || report.hasUnresolvedPlanRequirements || report.items.size > MAX_LINES) return null
         val rows = report.items.sortedBy { it.need.versionId }
-        if (rows.map { it.need.versionId }.toSet().size != rows.size) return null
+        val neededVersions = rows.mapTo(mutableSetOf()) { it.need.versionId }
+        if (neededVersions.size != rows.size) return null
+        if (neededVersions.isNotEmpty()) {
+            // Checklist revisions carry their recording instant in their author operation.
+            // An earlier capture cannot use a later revision for one of its projected lines.
+            db.openHelper.readableDatabase.query(
+                """SELECT DISTINCT m.versionId FROM shopping_marks m
+                   JOIN operations o ON o.id = m.operationId
+                   WHERE m.startsOn = ? AND m.endsOn = ? AND m.purchaseOn = ?
+                   AND o.recordedAt NOT BETWEEN 0 AND ?""",
+                arrayOf(scope.startsOn, scope.endsOn, scope.purchaseOn, asOfMillis)
+            ).use { cursor ->
+                while (cursor.moveToNext()) if (cursor.getString(0) in neededVersions) return null
+            }
+        }
         val dao = db.foodDao()
         // PlanningReader uses the latest revision of every plan series and
         // allocates earlier needs before the requested window. A future

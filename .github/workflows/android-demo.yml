@@ -59,8 +59,10 @@ jobs:
         run: python3 -m unittest discover -s tools -p 'test_signed_apk_smoke.py'
       - name: Rehearse synthetic Sheets catalogue migration on exported Room schema
         run: python3 -m unittest discover -s tools/sheets_rehearsal
-      - name: Verify fresh JUnit XML and migration regression counts
-        run: python3 tools/check_junit_xml.py app/build/test-results/testDebugUnitTest
+      - name: Verify fresh JUnit XML and exact migration coverage
+        run: |
+          python3 -m unittest discover -s tools -p 'test_check_junit_xml.py'
+          python3 tools/check_junit_xml.py app/build/test-results/testDebugUnitTest
 
       - name: Verify pinned recipe runtime and explicit Android compatibility patch
         run: python3 tools/check_recipe_reference_sources.py

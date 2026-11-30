@@ -146,6 +146,47 @@ class RecipeRoomShoppingSnapshotTest {
         assertTrue(db.foodDao().planningBatches().isEmpty())
     }
 
+    @Test fun aLaterChecklistRevisionCannotEnterAnEarlierShoppingContext() = runBlocking {
+        store.savePlan("rice-plan", plan(200_000L))
+        val original = requireNotNull(store.readRecipeRoomShoppingSnapshot(scope))
+        val row = store.shoppingReport(scope).items.single()
+        clock = at.plusSeconds(60).toEpochMilli()
+        store.markShopping("rice-checked", ShoppingMarkInput(scope, versionId, null, true, row.snapshot))
+        val later = requireNotNull(store.readRecipeRoomShoppingSnapshot(scope))
+        assertEquals(original.lines, later.lines)
+        assertNotEquals(original.revision, later.revision)
+
+        val operations = db.foodDao().operationCount()
+        clock = at.toEpochMilli()
+        assertNull("The shopping mark was recorded after this capture", store.readRecipeRoomShoppingSnapshot(scope))
+        val stale = review(original)
+        assertEquals(Gate.Status.REVIEW_REQUIRED, stale.status)
+        assertTrue("ROOM_SHOPPING_SNAPSHOT_STALE_OR_CHANGED" in stale.gaps)
+        assertNull(stale.approvalBasisDigest)
+        clock = at.plusSeconds(60).toEpochMilli()
+        assertEquals(later, store.readRecipeRoomShoppingSnapshot(scope))
+        assertEquals(operations, db.foodDao().operationCount())
+    }
+
+    @Test fun laterMarksForADifferentScopeOrAbsentItemDoNotInvalidateTheSelectedRiceNeed() = runBlocking {
+        store.savePlan("rice-plan", plan(200_000L))
+        val beans = store.rememberProduct("beans", ProductInput("Bohnen", quality = Quality.CONFIRMED))
+        val otherPlan = store.savePlan("bean-plan", plan(100_000L).copy(entries = listOf(
+            PlanEntryInput("bean-need", day, PlanKind.DIRECT_CONSUMPTION, beans, amount = 100_000L, unit = BaseUnit.GRAM))))
+        clock = at.plusSeconds(60).toEpochMilli()
+        val dayScope = scope.copy(endsOn = day)
+        val rice = store.shoppingReport(dayScope).items.single { it.need.versionId == versionId }
+        store.markShopping("rice-other-scope", ShoppingMarkInput(dayScope, versionId, null, true, rice.snapshot))
+        val bean = store.shoppingReport(scope).items.single { it.need.versionId == beans }
+        store.markShopping("bean-checked", ShoppingMarkInput(scope, beans, null, true, bean.snapshot))
+
+        clock = at.toEpochMilli()
+        store.cancelPlan("remove-bean-need", otherPlan, "Bohnen entfallen")
+        val row = requireNotNull(store.readRecipeRoomShoppingSnapshot(scope)).lines.single()
+        assertEquals(versionId, row.versionId)
+        assertEquals(200_000L, row.amountMilli)
+    }
+
     @Test fun unknownQuantityAndUntrustedScopeFailClosed() = runBlocking {
         store.savePlan("shopping-plan", plan(null))
         assertNull(store.readRecipeRoomShoppingSnapshot(scope))
