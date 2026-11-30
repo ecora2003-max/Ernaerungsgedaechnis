@@ -26,6 +26,12 @@ class ClockTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             read_events("\n".join(e + " 1" for e in CATALOG.events), CATALOG)
 
+    def test_diagnostic_prefix_rejects_empty_missing_repeated_or_nonmonotone_events(self):
+        first, second, third = CATALOG.events[:3]
+        for log in ("", f"{first} 1\n{third} 2", f"{first} 1\n{first} 2", f"{first} 2\n{second} 1"):
+            with self.subTest(log=log), self.assertRaises(ValueError):
+                read_events(log, CATALOG, allow_prefix=True)
+
     def test_backup_rejects_catalog_and_partial_marker_sets(self):
         log = "\n".join(f"{event} {i + 1}" for i, event in enumerate(BACKUP.events))
         self.assertEqual(len(read_events(log, BACKUP)), 16)
@@ -209,6 +215,31 @@ class ClockTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, f"Insufficient recorded motion for {start}"):
                     analyze(root, {}, ime)
                 event_ticks[i + 1] = original
+
+            # Runner failure can leave either an early prefix or every marker.
+            # Both remain diagnostic even with the verified video clock.
+            for count in (5, len(ime.events)):
+                with self.subTest(failed_capture_markers=count):
+                    failed = root / str(count)
+                    failed.mkdir()
+                    (failed / "screen.mp4").hardlink_to(movie)
+                    (failed / "capture.json").write_text(json.dumps({**proof, "status": "NOT_EVIDENCED"}))
+                    observed = ime_log().splitlines()[:count]
+                    observed[-1] = f"{ime.events[count - 1]} {ticks[-1] + 1}"
+                    (failed / "events-logcat.txt").write_text("\n".join(observed))
+                    result = {"status": "NOT_EVIDENCED"}
+                    with self.assertRaisesRegex(ValueError, "Visual instrumentation"):
+                        analyze(failed, result, ime)
+                    self.assertEqual(result["status"], "NOT_EVIDENCED")
+                    self.assertEqual(result["diagnosticEventCount"], count)
+                    with (failed / result["diagnosticEventBounds"]).open() as stream:
+                        bounds = list(csv.DictReader(stream))
+                    self.assertEqual([row["event"] for row in bounds], list(ime.events[:count]))
+                    self.assertEqual((bounds[0]["alignment"], bounds[0]["frameBefore"], bounds[0]["frameAfter"]),
+                                     ("BRACKETED", "1", "1"))
+                    self.assertEqual((bounds[-1]["alignment"], bounds[-1]["frameAfter"]), ("OUTSIDE_RECORDING", ""))
+                    self.assertFalse((failed / "events.csv").exists())
+                    self.assertNotIn("phases", result)
 
 
 if __name__ == "__main__":

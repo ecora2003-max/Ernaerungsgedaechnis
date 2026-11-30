@@ -17,9 +17,10 @@ from scenarios import CATALOG, SCENARIOS
 MAGIC = b"#VV1NSC0PET1ME2#"
 
 
-def read_events(log, scenario):
+def read_events(log, scenario, *, allow_prefix=False):
     entries = [line.split() for line in log.splitlines() if re.fullmatch(r"[a-z_]+ \d+", line.strip())]
-    if tuple(name for name, tick in entries) != scenario.events:
+    expected = scenario.events[:len(entries)] if allow_prefix else scenario.events
+    if not entries or tuple(name for name, tick in entries) != expected:
         raise ValueError("Missing, repeated or out-of-order instrumentation checkpoints")
     ticks = [int(tick) for name, tick in entries]
     if any(right <= left for left, right in zip(ticks, ticks[1:])):
@@ -101,6 +102,17 @@ def contact(movie, folder, frames, labels):
         (i, frame, " ".join(e for e, f in zip(labels, frames) if f == frame)) for i, frame in enumerate(nearest)])
 
 
+def write_event_bounds(path, names, events, ticks):
+    rows = []
+    for name, when in zip(names, events):
+        before = bisect_right(ticks, when) - 1
+        after = bisect_left(ticks, when)
+        bounded = before >= 0 and after < len(ticks)
+        rows.append([name, when, "BRACKETED" if bounded else "OUTSIDE_RECORDING",
+                     before if before >= 0 else "", after if after < len(ticks) else ""])
+    csv_file(path, ["event", "deviceElapsedNs", "alignment", "frameBefore", "frameAfter"], rows)
+
+
 def analyze(folder, result, expected_scenario=CATALOG):
     capture = json.loads((folder / "capture.json").read_text())
     result.update(commit=capture["commit"], runId=capture["runId"], captureId=capture["captureId"],
@@ -133,12 +145,24 @@ def analyze(folder, result, expected_scenario=CATALOG):
     # when no clock correlation or completed scenario can be demonstrated.
     samples = [i * (len(pts) - 1) // 11 for i in range(12)]
     contact(movie, folder, samples, [])
-    if capture["status"] != "CAPTURED" or capture["api"] != 35 or capture["animationScales"] != {
+    if capture["api"] != 35 or capture["animationScales"] != {
         key: 1.0 for key in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale")
     }:
         raise ValueError("Visual instrumentation, real device, or animation scales unverified")
-    events = read_events((folder / "events-logcat.txt").read_text(), expected_scenario)
+    event_log = folder / "events-logcat.txt"
     names = expected_scenario.events
+    if capture["status"] != "CAPTURED":
+        if ticks is not None and event_log.is_file():
+            try:
+                observed = read_events(event_log.read_text(), expected_scenario, allow_prefix=True)
+            except ValueError as error:
+                result["diagnosticAlignmentProblem"] = str(error)
+            else:
+                filename = "diagnostic-event-bounds.csv"
+                write_event_bounds(folder / filename, names, observed, ticks)
+                result.update(diagnosticEventBounds=filename, diagnosticEventCount=len(observed))
+        raise ValueError("Visual instrumentation, real device, or animation scales unverified")
+    events = read_events(event_log.read_text(), expected_scenario)
     csv_file(folder / "events.csv", ["event", "deviceElapsedNs"], zip(names, events))
     if ticks is None:
         result["status"] = "RECORDED_WITHOUT_EVENT_ALIGNMENT"
@@ -146,14 +170,7 @@ def analyze(folder, result, expected_scenario=CATALOG):
     if not ticks[0] <= events[0] < events[-1] <= ticks[-1]:
         # A verified clock exposes a genuine missing part of the recording.
         # Keep bounded observations and leave missing screen evidence empty.
-        partial = []
-        for name, when in zip(names, events):
-            before = bisect_right(ticks, when) - 1
-            after = bisect_left(ticks, when)
-            bounded = before >= 0 and after < len(ticks)
-            partial.append([name, when, "BRACKETED" if bounded else "OUTSIDE_RECORDING",
-                            before if before >= 0 else "", after if after < len(ticks) else ""])
-        csv_file(folder / "events.csv", ["event", "deviceElapsedNs", "alignment", "frameBefore", "frameAfter"], partial)
+        write_event_bounds(folder / "events.csv", names, events, ticks)
         result.update(status="RECORDED_INCOMPLETE_EVENT_RANGE", alignmentProblem="Events extend past recorded frames")
         return
     frames = []
