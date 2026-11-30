@@ -11,6 +11,7 @@ import time
 import uuid
 
 from analyze import csv_file, read_events
+from catalog_scroll_inputs import compare_scroll_inputs, read_scroll_inputs
 from scenarios import SCENARIOS
 
 
@@ -120,13 +121,15 @@ def check_catalog_profile(shell, proof, phase, expected):
     raise ValueError("Catalog SIM, connectivity or complete configuration differs at " + phase)
 
 
-def scroll_summary(raw, capture_id, ticks):
+def scroll_summary(raw, capture_id, ticks, *, require_inputs=False, display_size=None):
     """Attribute host-visible marker intervals to the original synchronous test calls."""
     lines = raw.decode("ascii").splitlines()
     if (len(raw) > 16_384 or not lines or lines[0] != capture_id
             or not re.fullmatch("[0-9a-f]{32}", capture_id)):
         raise ValueError("Invalid catalog scroll evidence size or capture identity")
-    rows = iter(line.split("\t") for line in lines[1:])
+    header = "scroll-input-v1"
+    timing_end = lines.index(header) if header in lines else len(lines)
+    rows = iter(line.split("\t") for line in lines[1:timing_end])
     events = dict(zip(SCENARIOS["catalog"].events, ticks, strict=True))
     operations = ("scrollable", "swipe", "idle", "target")
     summary = {}
@@ -162,6 +165,10 @@ def scroll_summary(raw, capture_id, ticks):
                               "callTimeNs": totals, "outsideCallsNs": end - begin - sum(totals.values())}
     if next(rows, None) is not None:
         raise ValueError("Unexpected trailing catalog scroll operations")
+    if timing_end < len(lines):
+        read_scroll_inputs(lines[timing_end + 1:], summary, display_size)
+    elif require_inputs:
+        raise ValueError("Missing catalog scroll input geometry")
     return {"file": "catalog-scroll.tsv", "sha256": hashlib.sha256(raw).hexdigest(),
             "directions": summary}
 
@@ -334,15 +341,18 @@ def main():
             scroll_file = out / "catalog-scroll.tsv"
             if not scroll_file.is_file():
                 raise ValueError("Missing catalog scroll observations")
-            proof["catalogScroll"] = scroll_summary(scroll_file.read_bytes(), ident, ticks)
+            proof["catalogScroll"] = scroll_summary(scroll_file.read_bytes(), ident, ticks, require_inputs=True,
+                                                   display_size=proof["displaySize"])
         if args.render_control:
             recorded = json.loads((RECORDED / "capture.json").read_text())
             verify_pair(recorded, proof)
             recorded_ticks = read_events((RECORDED / "events-logcat.txt").read_text(), scenario)
             recorded_scroll = scroll_summary((RECORDED / "catalog-scroll.tsv").read_bytes(),
-                                             recorded["captureId"], recorded_ticks)
+                                             recorded["captureId"], recorded_ticks, require_inputs=True,
+                                             display_size=recorded["displaySize"])
             if recorded.get("catalogScroll") != recorded_scroll or recorded["captureId"] == ident:
                 raise ValueError("Recorded catalog scroll evidence disagrees with capture")
+            proof["scrollInputComparison"] = compare_scroll_inputs(recorded_scroll, proof["catalogScroll"])
             csv_file(out / "events.csv", ["event", "deviceElapsedNs"], zip(scenario.events, ticks))
             proof["pairedCaptureId"] = recorded["captureId"]
             proof["status"] = "RENDER_CONTROL_MEASURED"

@@ -94,7 +94,18 @@ private fun ReceiptReviewEditor(report: ReceiptReview, data: LocalDataState, blo
             val match = current.value.matches.getOrNull(index)
             Fold("Bonposition ${index + 1} prüfen") {
                 Check("Position ${index + 1} übernehmen", include[index]) { enabled -> include = include.toMutableList().apply { this[index] = enabled }; confirmed = false }
-                current.value.lineClassifications.getOrNull(index)?.let { proposal ->
+                val rawLine = originals[index]
+                val scannedProposal = current.value.lineClassifications.getOrNull(index)
+                val classification = remember(rawLine, scannedProposal) {
+                    if (scannedProposal?.rawText == rawLine) scannedProposal
+                    else if (rawLine.isEmpty()) null
+                    else try {
+                        ProductReceiptClassifier.propose(rawLine)
+                    } catch (_: IllegalArgumentException) {
+                        null // An unclassifiable edit still leaves the line available for manual review.
+                    }
+                }
+                classification?.let { proposal ->
                     when (proposal.kind) {
                         ProductReceiptClassifier.Kind.NON_FOOD -> Hint("Automatische Prüfung: möglicherweise Non-Food; vor Übernahme als Lebensmittel gesondert prüfen.")
                         ProductReceiptClassifier.Kind.DEPOSIT -> Hint("Automatische Prüfung: Pfand ist kein Warenpreis. Position und Zahlungsbetrag gesondert prüfen.")

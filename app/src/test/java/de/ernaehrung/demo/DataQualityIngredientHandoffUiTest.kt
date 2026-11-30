@@ -142,6 +142,29 @@ class DataQualityIngredientHandoffUiTest {
         assertEquals(175_000L, updated.portionWeightGrams)
     }
 
+    @Test fun reenteringADeletedIngredientWithTheSameWeightDoesNotInheritItsPieceMeasurement() = runBlocking {
+        openQuantityIssues()
+        openIngredient(original.id, 1)
+        assertTargetShown(1)
+        amount(1).performTextReplacement("35")
+        tap("Zutat 1 entfernen")
+        tap("Weitere Rezeptzutat")
+        tap("Artikelversion Zutat 2")
+        val apple = input.ingredients.first().versionId
+        tap("choose_$apple")
+        amount(1).performScrollTo().performTextReplacement("111,375")
+        compose.onNode(hasText("Änderungsgrund des Rezepts") and hasSetTextAction())
+            .performScrollTo().performTextReplacement("Apfel neu in Gramm erfasst")
+        tap("Rezept lokal speichern")
+        compose.waitUntil(10_000) { runBlocking { dao.latestRecipeVersion(original.recipeId)?.revision == 2 } }
+        val saved = requireNotNull(dao.latestRecipeVersion(original.recipeId))
+        val rows = dao.ingredients(saved.id)
+        assertEquals(listOf(input.ingredients[1].versionId, apple), rows.map { it.productVersionId })
+        assertEquals(listOf(35_000L, 111_375L), rows.map { it.amount })
+        assertNull("Manually re-entered grams must not claim the removed row's piece measurement", rows[1].note)
+        assertEquals(pieceNote, dao.ingredients(original.id).first().note)
+    }
+
     @Test fun concurrentRevisionMovesTheIngredientAndNeverRetargetsTheOpenQuantityDraft() = runBlocking {
         openQuantityIssues()
         openIngredient(original.id, 1)

@@ -406,6 +406,53 @@ class RecognitionScreenTest {
     private val correctedScan = "TESTMARKT\n30.10.2026\nTOFU 200 g 1,99 A\nHAFER 400 g 2,00 B\nSUMME 3,99"
     private val riceLine = "REIS 500 g 1,99 A"
     private val firstPicker = "Produktvorschlag der Bonposition 1"
+    private val depositHint = "Automatische Prüfung: Pfand ist kein Warenpreis. Position und Zahlungsbetrag gesondert prüfen."
+
+    private fun openClassifiedReceipt(row: String): ReceiptScanEntity {
+        val raw = "TESTMARKT\n30.10.2026\n$row\nSUMME 0,25"
+        val stored = runBlocking {
+            FoodStore(db) { clock }.saveReceiptScan("kindtest", raw, "MANUAL_TEXT")
+            requireNotNull(db.foodDao().receiptScan("kindtest"))
+        }
+        val model = mount()
+        tap("Bon & OCR")
+        tap("Bonentwurf prüfen kindtest")
+        rule.waitUntil(15_000) { rule.waitForIdle(); model.receiptReview.value.review != null }
+        tap("Bonposition 1 prüfen")
+        rule.onNodeWithText("Gelesener Originaltext 1 · optional").assertTextContains(row)
+        return stored
+    }
+
+    private fun assertClassificationLeftPaymentAndScanUntouched(stored: ReceiptScanEntity) {
+        rule.onNodeWithText("Geprüfter Positionsbetrag 1 in EUR · optional").assertTextContains("0,25")
+        rule.onNodeWithText("Geprüfter bezahlter Gesamtbetrag in EUR · optional").assertTextContains("0,25")
+        rule.onNodeWithTag(firstPicker).assertTextContains("Produktversion ungeklärt")
+        runBlocking {
+            val dao = db.foodDao()
+            assertEquals(stored, dao.receiptScan(stored.operationId))
+            assertNull(dao.scanResolution(stored.operationId))
+            assertEquals(1, dao.operationCount())
+            assertTrue(dao.purchases().isEmpty() && dao.allPaidPrices().isEmpty() && dao.stockMovementSnapshotRows().isEmpty())
+        }
+    }
+
+    @Test fun correctingAReadDepositLineToRiceRemovesItsObsoleteDepositWarning() {
+        val stored = openClassifiedReceipt("FLASCHE LEERGUT 0,25 A")
+        rule.onNodeWithText(depositHint).assertExists()
+        field("Gelesener Originaltext 1 · optional", "REIS 0,50 A")
+        rule.onNodeWithText(depositHint).assertDoesNotExist()
+        field("Gelesener Originaltext 1 · optional", "FLASCHE LEERGUT 0,25 A")
+        rule.onNodeWithText(depositHint).assertExists()
+        assertClassificationLeftPaymentAndScanUntouched(stored)
+    }
+
+    @Test fun correctingAReadRiceLineToDepositShowsItsWarningWithoutChangingPayment() {
+        val stored = openClassifiedReceipt("REIS 0,25 A")
+        rule.onNodeWithText(depositHint).assertDoesNotExist()
+        field("Gelesener Originaltext 1 · optional", "PFAND 0,50 A")
+        rule.onNodeWithText(depositHint).assertExists()
+        assertClassificationLeftPaymentAndScanUntouched(stored)
+    }
 
     private fun openReceiptWithManuallyChosenTofu(): Pair<LocalDataViewModel, String> {
         val store = FoodStore(db) { clock }

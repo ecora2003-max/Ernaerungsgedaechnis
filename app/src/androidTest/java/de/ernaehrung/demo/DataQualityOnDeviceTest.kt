@@ -4,8 +4,10 @@ import android.content.Context
 import android.os.Build
 import android.view.WindowInsets
 import android.view.inputmethod.InputMethodManager
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.text.AnnotatedString
 import de.ernaehrung.demo.data.local.*
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -35,6 +37,72 @@ class DataQualityOnDeviceTest {
         finishEditing()
         compose.waitUntil(25_000) { compose.onAllNodesWithText(text, useUnmergedTree = true).fetchSemanticsNodes().size == 1 }
         compose.onNodeWithText(text, useUnmergedTree = true).performScrollTo().performClick()
+    }
+
+    @Test fun qualityActionCorrectsOnlyTheExactIngredientAfterRoomReopen() = runBlocking {
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val connectivity = target.getSystemService(ConnectivityManager::class.java)
+        assertNull(connectivity.activeNetwork)
+        val db = FoodDatabase.localSandbox(target)
+        val store = FoodStore(db)
+        val dao = db.foodDao()
+        val token = "quality-ingredient-${UUID.randomUUID()}"
+        val apple = store.rememberProduct("$token-apple", ProductInput("Synthetischer Apfel"))
+        val pear = store.rememberProduct("$token-pear", ProductInput("Synthetische Birne"))
+        val note = "RAW / PIECE · 3 Stück × 37,125 g/Stück (bestätigt)"
+        val input = RecipeInput("Synthetischer Obstsalat", 2_000,
+            listOf(RecipeItemInput(apple, 111_375, note), RecipeItemInput(pear, null)),
+            "Schneiden", portionWeightGrams = 175_000)
+        val other = requireNotNull(dao.recipeVersion(store.saveRecipe("$token-other", input.copy(
+            ingredients = listOf(input.ingredients.first(), RecipeItemInput(pear, 80_000))))))
+        val original = requireNotNull(dao.recipeVersion(store.saveRecipe("$token-target", input)))
+        val before = dao.ingredients(original.id)
+        val otherRows = dao.ingredients(other.id)
+        val operations = dao.operationCount()
+        val ignoreTables = setOf("operations", "recipe_versions", "recipe_ingredients")
+        suspend fun otherTables(source: FoodStore) = source.captureBackup(target.packageName, true, true).tables
+            .filterNot { it.name in ignoreTables }
+        val baseline = otherTables(store)
+        try {
+            tap("workspace_tab_MORE"); tap("workspace_go_QUALITY"); tap("quality_category_QUANTITY")
+            tap("quality_open_ingredient:${original.id}:1")
+            waitTag("workspace_page_KITCHEN")
+            val amount = compose.onNode(hasSetTextAction() and hasText("Rezeptmenge Zutat 2 in g"))
+            compose.waitUntil(15_000) { runCatching { amount.assertIsDisplayed() }.isSuccess }
+            amount.assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
+            assertEquals(operations, dao.operationCount())
+            amount.performTextReplacement("35")
+            finishEditing()
+            val reason = "Zweite Zutat in Gramm neu gewogen"
+            compose.onNode(hasSetTextAction() and hasText("Änderungsgrund des Rezepts"))
+                .performScrollTo().performTextReplacement(reason)
+            tap("Rezept lokal speichern")
+            compose.waitUntil(25_000) { runBlocking { dao.latestRecipeVersion(original.recipeId)?.revision == 2 } }
+            tap("workspace_back"); waitTag("quality_count_QUANTITY")
+            compose.waitUntil(15_000) {
+                compose.onAllNodesWithTag("quality_issue_ingredient:${original.id}:1").fetchSemanticsNodes().isEmpty()
+            }
+            val reopened = Room.databaseBuilder(target, FoodDatabase::class.java, FoodDatabase.TEST_DATABASE_NAME).build()
+            try {
+                val disk = reopened.foodDao()
+                val updated = requireNotNull(disk.latestRecipeVersion(original.recipeId))
+                assertEquals(original.copy(id = updated.id, revision = 2, recordedAt = updated.recordedAt, changeReason = reason), updated)
+                assertEquals(before.map { it.copy(recipeVersionId = updated.id,
+                    amount = if (it.position == 1) 35_000L else it.amount) }, disk.ingredients(updated.id))
+                assertEquals(original, disk.recipeVersion(original.id))
+                assertEquals(before, disk.ingredients(original.id))
+                assertEquals(other, disk.latestRecipeVersion(other.recipeId))
+                assertEquals(otherRows, disk.ingredients(other.id))
+                assertEquals(operations + 1, disk.operationCount())
+                val reopenedStore = FoodStore(reopened)
+                assertTrue(reopenedStore.dataQuality().first().issues.none { it.id == "ingredient:${updated.id}:1" })
+                assertEquals(baseline, otherTables(reopenedStore))
+            } finally { reopened.close() }
+            assertNull(connectivity.activeNetwork)
+        } catch (failure: Throwable) {
+            captureDeviceFailureEvidence("data-quality-recipe-ingredient")
+            throw failure
+        }
     }
 
     @Test fun actualQualityActionsCorrectOnlyTheReviewedProductAndRetainHistoricalDiaryGapsWithoutDisplayWrites() = runBlocking {

@@ -1,5 +1,6 @@
 package de.ernaehrung.demo
 
+import android.graphics.Rect
 import android.os.SystemClock
 import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.StaleObjectException
@@ -12,12 +13,24 @@ internal fun UiDevice.awaitVisualNode(
     timeoutMs: Long,
     description: String = selector.toString(),
     matches: (UiObject2) -> Boolean = { true }
+): UiObject2 = awaitVisualNode(selector, timeoutMs, description, null, matches)
+
+internal fun UiDevice.awaitVisualNode(
+    selector: BySelector,
+    timeoutMs: Long,
+    description: String = selector.toString(),
+    observedBounds: ((Rect) -> Unit)?,
+    matches: (UiObject2) -> Boolean = { true }
 ): UiObject2 {
     val deadline = SystemClock.uptimeMillis() + timeoutMs
     do {
         try {
             for (node in findObjects(selector)) {
-                if (!node.visibleBounds.isEmpty && matches(node)) return node
+                val bounds = node.visibleBounds
+                if (!bounds.isEmpty && matches(node)) {
+                    observedBounds?.invoke(bounds)
+                    return node
+                }
             }
         } catch (_: StaleObjectException) {
             // Only the lookup is retried. All user inputs stay outside this read.

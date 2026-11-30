@@ -5,7 +5,7 @@ from collections import defaultdict
 from pathlib import Path
 import re
 
-from android_device_suite_evidence import NEUTRAL_MEAL_CASE, RECEIPT_CORRECTION_CASE, REQUIRED_API35_CASES, baseline_cases
+from android_device_suite_evidence import NEUTRAL_MEAL_CASE, RECEIPT_CORRECTION_CASE, RECIPE_REPLY_CONTEXT_CASE, REQUIRED_API35_CASES, baseline_cases
 from check_junit_xml import required_host_cases
 
 # A lightweight source check for the current Kotlin JUnit4 convention, not a Kotlin parser.
@@ -50,7 +50,7 @@ def check_inventory(label, directory, cases):
 
 
 def check(root, target_schema):
-    native = {tuple(case.split("#", 1)) for case in REQUIRED_API35_CASES | baseline_cases(26) | {NEUTRAL_MEAL_CASE, RECEIPT_CORRECTION_CASE}}
+    native = {tuple(case.split("#", 1)) for case in REQUIRED_API35_CASES | baseline_cases(26) | {NEUTRAL_MEAL_CASE, RECEIPT_CORRECTION_CASE, RECIPE_REPLY_CONTEXT_CASE}}
     required = (
         ("Host", root / "app/src/test/java", required_host_cases(target_schema)),
         ("Native", root / "app/src/androidTest/java", native),

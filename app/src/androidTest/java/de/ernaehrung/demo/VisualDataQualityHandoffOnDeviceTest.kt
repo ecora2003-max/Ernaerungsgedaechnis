@@ -136,8 +136,15 @@ class VisualDataQualityHandoffOnDeviceTest {
             original.withNutrients(Nutrient.entries.associateWith { if (it == Nutrient.PROTEIN) null else 0.0 }),
             identity, "Neue synthetische Etikettfassung", previous)
         // A different currently complete product must stay out of the filtered catalog.
-        store.rememberProduct("quality-route-control", ProductInput("Synthetische Kontrollware")
+        val control = store.rememberProduct("quality-route-control", ProductInput("Synthetische Kontrollware")
             .withNutrients(Nutrient.entries.associateWith { 0.0 }))
+        val recipe = RecipeInput("Synthetische Rezeptprüfung", 2_000,
+            listOf(RecipeItemInput(current, 111_375, "RAW / PIECE · 3 Stück × 37,125 g/Stück (bestätigt)"),
+                RecipeItemInput(control, null)), "Schneiden")
+        store.saveRecipe("quality-other-recipe", recipe.copy(ingredients =
+            listOf(recipe.ingredients.first(), RecipeItemInput(control, 80_000))))
+        val recipeVersion = store.saveRecipe("quality-target-recipe", recipe)
+        val roomBefore = store.captureBackup(pkg, fitnessIncluded = true, confirmed = true).tables
         val versionsBefore = dao.allVersions()
         val dayBefore = store.dayNutrition(day)
         val operationsBefore = dao.operationCount()
@@ -244,6 +251,48 @@ class VisualDataQualityHandoffOnDeviceTest {
                     assertEquals(1, dao.activeConsumptionCount())
                     assertTrue(dao.purchases().isEmpty() && dao.stockMovementSnapshotRows().isEmpty())
                     mark("day_issue_restored")
+                    mark("quantity_tap")
+                    tap(reveal(text("Mengen & Einheiten · 1"), down = false))
+                    val recipeReference = text("Bezug: $recipeVersion / 1")
+                    reveal(recipeReference)
+                    device.awaitVisualNode(text("Synthetische Rezeptprüfung · Synthetische Kontrollware"), 5_000)
+                    mark("recipe_issue_ready")
+                    mark("ingredient_tap")
+                    tap(reveal(text("Rezeptfassung prüfen")))
+                    val amountLabel = "Rezeptmenge Zutat 2 in g"
+                    fun emptyAmount(): UiObject2 = device.awaitVisualNode(editor, 8_000, amountLabel) { field ->
+                        val bounds = field.visibleBounds
+                        field.isEnabled && (field.text.isNullOrBlank() || field.text == amountLabel) &&
+                            (field.hint == amountLabel || field.text == amountLabel ||
+                                device.findObjects(text(amountLabel)).any { labelNode ->
+                                    val label = labelNode.visibleBounds
+                                    !label.isEmpty && bounds.contains(label.centerX(), label.centerY())
+                                })
+                    }
+                    // Navigation itself must reveal the specific empty field, with its actual article.
+                    emptyAmount()
+                    device.awaitVisualNode(text("Synthetische Kontrollware · v1 · g · ${control.take(8)}"), 5_000)
+                    ime(scenario, false)
+                    mark("ingredient_ready")
+                    mark("amount_focus")
+                    tap(emptyAmount())
+                    ime(scenario, true)
+                    device.awaitVisualNode(editor.focused(true), 5_000)
+                    mark("amount_ime_ready")
+                    mark("amount_edit")
+                    device.executeShellCommand("input text 35")
+                    device.awaitVisualNode(editor.focused(true).text("35"), 5_000)
+                    assertTrue(device.pressBack())
+                    ime(scenario, false)
+                    device.awaitVisualNode(editor.text("35"), 5_000)
+                    assertNull(dao.ingredients(recipeVersion).single { it.position == 1 }.amount)
+                    mark("quantity_draft_ready")
+                    mark("ingredient_back")
+                    assertTrue(device.pressBack())
+                    reveal(recipeReference)
+                    device.awaitVisualNode(text("Synthetische Rezeptprüfung · Synthetische Kontrollware"), 5_000)
+                    assertEquals(roomBefore, store.captureBackup(pkg, fitnessIncluded = true, confirmed = true).tables)
+                    mark("ingredient_issue_restored")
                 } finally {
                     device.preserveVisualFrameStats(target)
                 }

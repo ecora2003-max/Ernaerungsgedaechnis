@@ -121,6 +121,8 @@ private fun RecipeEditor(state: LocalDataState, blocked: Boolean, key: String, m
     var reason by rememberSaveable { mutableStateOf("") }
     var versions by rememberSaveable { mutableStateOf<List<String>>(listOf("")) }
     var quantities by rememberSaveable { mutableStateOf<List<String>>(listOf("")) }
+    // A newly entered row has no measurement from the loaded recipe, even if its numbers match.
+    var sourcePositions by rememberSaveable { mutableStateOf<List<Int?>>(listOf(null)) }
     var targetApplied by rememberSaveable { mutableStateOf(false) }
     var scrollToTarget by rememberSaveable { mutableStateOf(false) }
     val amountPosition = remember { BringIntoViewRequester() }
@@ -138,6 +140,7 @@ private fun RecipeEditor(state: LocalDataState, blocked: Boolean, key: String, m
         val items = state.ingredients.filter { it.ingredient.recipeVersionId == previous?.id }
         versions = ArrayList(items.map { it.ingredient.productVersionId }.ifEmpty { listOf("") })
         quantities = ArrayList(items.map { it.ingredient.amount?.let(Amounts::format).orEmpty() }.ifEmpty { listOf("") })
+        sourcePositions = ArrayList(items.map { it.ingredient.position }.ifEmpty { listOf(null) })
     }
     if (initialIngredient != null && !targetApplied) {
         val version = state.recipes.find { it.id == initialIngredient.recipeVersionId }
@@ -174,6 +177,9 @@ private fun RecipeEditor(state: LocalDataState, blocked: Boolean, key: String, m
         versions.indices.forEach { position ->
             val product = state.versions.find { it.id == versions[position] }
             IdPicker("Artikelversion Zutat ${position + 1}", state.versions.map { it.id to "${it.name} · v${it.revision} · ${it.baseUnit.label} · ${it.id.take(8)}" }, versions[position]) { chosen ->
+                if (versions[position] != chosen) {
+                    sourcePositions = ArrayList(sourcePositions.mapIndexed { index, source -> if (index == position) null else source })
+                }
                 versions = ArrayList(versions).apply { this[position] = chosen }
             }
             val isTarget = initialIngredient != null && initialIngredient.position == position &&
@@ -188,9 +194,13 @@ private fun RecipeEditor(state: LocalDataState, blocked: Boolean, key: String, m
             }
             if (versions.size > 1) Action("Zutat ${position + 1} entfernen", true) {
                 versions = ArrayList(versions).apply { removeAt(position) }; quantities = ArrayList(quantities).apply { removeAt(position) }
+                sourcePositions = ArrayList(sourcePositions.filterIndexed { index, _ -> index != position })
             }
         }
-        Action("Weitere Rezeptzutat", true) { versions = ArrayList(versions).apply { add("") }; quantities = ArrayList(quantities).apply { add("") } }
+        Action("Weitere Rezeptzutat", true) {
+            versions = ArrayList(versions).apply { add("") }; quantities = ArrayList(quantities).apply { add("") }
+            sourcePositions = ArrayList(sourcePositions).apply { add(null) }
+        }
         OutlinedTextField(steps, { steps = it }, Modifier.fillMaxWidth(), label = { Text("Zubereitungsschritte") }, minLines = 3)
         OutlinedTextField(storageInstructions,{ storageInstructions = it },Modifier.fillMaxWidth().testTag("recipe_editor_storage"),
             label = { Text("Aufbewahrungshinweise des Rezepts · optional") },minLines = 2)
@@ -205,13 +215,16 @@ private fun RecipeEditor(state: LocalDataState, blocked: Boolean, key: String, m
             val weightText = portionWeight
             val storageText = storageInstructions; val safetyText = safetySource
             val ingredients = versions.zip(quantities).toList(); val identity = recipeId.takeIf { it.isNotEmpty() }
+            val origins = sourcePositions.toList()
             val previous = state.ingredients.map { it.ingredient }.filter { it.recipeVersionId == expected }
-                .associateBy { it.productVersionId }
+                .associateBy { it.position }
             val baseUnits = state.versions.associate { it.id to it.baseUnit }
             model.save(key) { saveRecipe(key, RecipeInput(recipeName, Amounts.parse(yield),
-                ingredients.map { (id, text) ->
+                ingredients.mapIndexed { position, (id, text) ->
                     val amount = text.takeIf(String::isNotBlank)?.let(Amounts::parse)
-                    val evidence = previous[id]?.takeIf { it.amount == amount && it.unit == baseUnits[id] }?.note
+                    val evidence = origins.getOrNull(position)?.let(previous::get)?.takeIf {
+                        it.productVersionId == id && it.amount == amount && it.unit == baseUnits[id]
+                    }?.note
                     RecipeItemInput(id, amount, evidence)
                 },
                 description,storageText.takeIf(String::isNotBlank),safetyText.takeIf(String::isNotBlank),mealPrep = prepFlag,

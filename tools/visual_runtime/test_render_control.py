@@ -28,9 +28,19 @@ def scroll_fixture(capture_id, ticks, attempts=2):
     return ("\n".join(rows) + "\n").encode()
 
 
+def measured_scroll_fixture(capture_id, ticks, attempts=2):
+    rows = ["scroll-input-v1", "heading\tDeine Arbeitsbereiche\t10\t20\t100\t90"]
+    for direction, start, end, label in (("down", 440, 160, "Trainingsjournal"), ("up", 160, 440, "Katalog")):
+        for index in range(1, attempts + 1):
+            rows.append(f"swipe\t{direction}\t{index}\t0\t20\t200\t580\t100\t{start}\t100\t{end}\t32")
+        rows.append(f"reached\t{direction}\t{label}\t10\t250\t110\t320")
+    return scroll_fixture(capture_id, ticks, attempts) + ("\n".join(rows) + "\n").encode()
+
+
 class RenderControlTest(unittest.TestCase):
     def test_paired_run_and_missing_evidence(self):
-        cases = {"matched": None, "paired recording": None, "ordinary recording": None,
+        cases = {"matched": None, "different steps": None, "paired recording": None, "ordinary recording": None,
+                 "missing input geometry": "Missing catalog scroll input geometry",
                  "online before ordinary recording": "Offline emulator did not settle",
                  "missing scroll control": "Missing catalog scroll observations",
                  "different scroll recording": "disagrees with capture",
@@ -52,7 +62,7 @@ class RenderControlTest(unittest.TestCase):
                 ticks = [i * 1000 for i in range(1, len(CATALOG.events) + 1)]
                 events = "\n".join(f"{name} {tick}" for name, tick in zip(CATALOG.events, ticks))
                 recorded_id = "a" * 32
-                recorded_bytes = scroll_fixture(recorded_id, ticks)
+                recorded_bytes = measured_scroll_fixture(recorded_id, ticks)
                 hashes = {capture.PACKAGE: "aaa", capture.PACKAGE + ".test": "aaa"}
                 config = capture.catalog_configuration()
                 reference = dict(format="eg-animated-ui-capture-v1", status="CAPTURED", captureId=recorded_id,
@@ -125,7 +135,12 @@ class RenderControlTest(unittest.TestCase):
                         if case == "missing scroll control":
                             raise subprocess.TimeoutExpired(args, 10)
                         source_id = "b" * 32 if case == "different scroll control" else scroll_id
-                        return subprocess.CompletedProcess(args, 0, scroll_fixture(source_id, ticks), b"")
+                        raw = measured_scroll_fixture(source_id, ticks)
+                        if case == "missing input geometry":
+                            raw = scroll_fixture(source_id, ticks)
+                        if case == "different steps":
+                            raw = raw.replace(b"\t32\n", b"\t31\n", 1)
+                        return subprocess.CompletedProcess(args, 0, raw, b"")
                     if "instrument" in args:
                         instrumented = True
                         if "eg_catalog_scroll_capture" in args:
@@ -177,13 +192,18 @@ class RenderControlTest(unittest.TestCase):
                     self.assertEqual(case == "paired recording", (destination / "catalog-scroll.tsv").exists())
                     continue
                 proof = json.loads((control / "render-control.json").read_text())
-                if case == "matched":
+                if case in ("matched", "different steps"):
                     self.assertEqual("RENDER_CONTROL_MEASURED", proof["status"])
                     self.assertEqual(recorded_id, proof["pairedCaptureId"])
                     self.assertEqual(2, proof["catalogScroll"]["directions"]["down"]["gestures"])
                     self.assertEqual(list(capture.PROFILE_PHASES), list(proof["catalogProfileChecks"]))
                     self.assertEqual(len(CATALOG.events) + 1, len((control / "events.csv").read_text().splitlines()))
                     self.assertTrue((control / "gfxinfo-in-activity.txt").is_file())
+                    compared = proof["scrollInputComparison"]
+                    self.assertEqual("GLEICHE_EINGABE", compared["up"]["status"])
+                    self.assertEqual("UNGLEICHE_EINGABE" if case == "different steps" else "GLEICHE_EINGABE",
+                                     compared["down"]["status"])
+                    self.assertEqual(["steps"] if case == "different steps" else [], compared["down"]["differences"])
                 else:
                     self.assertEqual("NOT_EVIDENCED", proof["status"])
                     self.assertTrue(proof["problem"])
@@ -238,6 +258,47 @@ class RenderControlTest(unittest.TestCase):
         self.assertEqual({"gestures": 2, "markerIntervalNs": 1000,
                           "callTimeNs": {"scrollable": 2, "swipe": 2, "idle": 2, "target": 3},
                           "outsideCallsNs": 991}, direction)
+
+    def test_input_geometry_and_measured_times_are_independent(self):
+        ident = "a" * 32
+        ticks = [i * 1000 for i in range(len(CATALOG.events))]
+        raw = measured_scroll_fixture(ident, ticks)
+        recorded = capture.scroll_summary(raw, ident, ticks, require_inputs=True)
+        self.assertEqual(recorded["directions"]["down"]["reachedTarget"], recorded["directions"]["up"]["startAnchor"])
+        altered_ticks = ticks.copy()
+        altered_ticks[CATALOG.events.index("scroll_down_ready")] += 20
+        cases = [
+            (raw, [], []),
+            (raw.replace(b"Deine Arbeitsbereiche\t10", b"Deine Arbeitsbereiche\t11"), ["startAnchor"], []),
+            (raw.replace(b"Trainingsjournal\t10", b"Trainingsjournal\t11"), [], ["startAnchor"]),
+            (raw.replace(b"Katalog\t10", b"Katalog\t11"), [], []),  # final outcome, not an input
+            (raw.replace(b"\t200\t580", b"\t201\t580", 1), ["viewport"], []),
+            (raw.replace(b"\t440\t100", b"\t441\t100", 1), ["coordinates"], []),
+            (raw.replace(b"\t32\n", b"\t31\n", 1), ["steps"], []),
+            (measured_scroll_fixture(ident, ticks, 1), ["gestureCount"], ["gestureCount"]),
+        ]
+        for changed, down, up in cases:
+            control = capture.scroll_summary(changed, ident, altered_ticks, require_inputs=True)
+            compared = capture.compare_scroll_inputs(recorded, control)
+            for direction, differences in (("down", down), ("up", up)):
+                self.assertEqual(differences, compared[direction]["differences"])
+                self.assertEqual("UNGLEICHE_EINGABE" if differences else "GLEICHE_EINGABE",
+                                 compared[direction]["status"])
+            self.assertEqual((1000, 1020), (compared["down"]["recordedIntervalNs"], compared["down"]["controlIntervalNs"]))
+        for invalid in (raw.replace(b"\t32\n", b"\t0\n", 1), raw.replace(b"\t200\t580", b"\t0\t580", 1),
+                        raw.replace(b"\t440\t100", b"\t581\t100", 1), raw.replace(b"Trainingsjournal", b"Katalog"),
+                        raw.replace(b"swipe\tup\t1", b"swipe\tup\t2"), raw + b"extra\n",
+                        raw.replace(b"10\t20\t100\t90", b"10\t50000\t100\t50100"),
+                        raw.replace(b"Trainingsjournal\t10\t250\t110\t320", b"Trainingsjournal\t210\t250\t240\t320"),
+                        raw.replace(b"Katalog\t10\t250\t110\t320", b"Katalog\t0\t580\t100\t600"),
+                        raw[:raw.index(b"reached\tup")], raw.replace(b"\t160\t32", b"\t450\t32", 1)):
+            with self.assertRaises(ValueError):
+                capture.scroll_summary(invalid, ident, ticks, require_inputs=True)
+        for display in ("Physical size: 1080x2400", "Physical size: 720x1600\nOverride size: 1080x2400"):
+            self.assertEqual(recorded, capture.scroll_summary(raw, ident, ticks, require_inputs=True, display_size=display))
+        for display in ("Physical size: 100x600", "Physical size: 1080x2400\nOverride size: 200x300", "unknown"):
+            with self.assertRaises(ValueError):
+                capture.scroll_summary(raw, ident, ticks, require_inputs=True, display_size=display)
 
     def test_waits_for_consecutive_complete_profiles_and_keeps_actual_last_mismatch(self):
         config = capture.catalog_configuration()

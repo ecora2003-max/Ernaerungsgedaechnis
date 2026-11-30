@@ -18,6 +18,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasTestTag
@@ -30,6 +31,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.isPopup
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.lifecycle.Lifecycle
@@ -124,8 +126,9 @@ class RecipeOnDeviceEndToEndTest {
         var focus: FocusManager? = null
         fun finishEditing() = finishDeviceTextEditing(compose) { focus?.clearFocus(force = true) }
         fun tap(tag: String) {
-            compose.waitUntil(25_000) { compose.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().size == 1 }
-            compose.onNodeWithTag(tag).performScrollTo().performClick()
+            val enabled = hasTestTag(tag) and isEnabled()
+            compose.waitUntil(25_000) { compose.onAllNodes(enabled).fetchSemanticsNodes().size == 1 }
+            compose.onNodeWithTag(tag).performScrollTo().assertIsEnabled().performClick()
         }
         try {
             val product = ProductInput("Apfel", packageAmount = 500_000L, source = Source.USER, quality = Quality.CONFIRMED)
@@ -157,21 +160,35 @@ class RecipeOnDeviceEndToEndTest {
             val weight = "recipe_draft_piece_mass_apple"
             compose.waitUntil(25_000) { compose.onAllNodes(hasTestTag(weight)).fetchSemanticsNodes().size == 1 }
             compose.onNodeWithTag(weight).assertIsNotEnabled()
-            compose.onNodeWithText("Unabhängig geprüfte Katalogversion").performScrollTo().performClick()
-            compose.onNode(hasText("Apfel geprüft · v2 · $version") and hasAnyAncestor(isPopup())).performClick()
+            val picker = "Unabhängig geprüfte Katalogversion"
+            val currentVersion = "Apfel geprüft · v2 · $version"
+            compose.onNodeWithText(picker).performScrollTo().performClick()
+            compose.onNode(hasText(currentVersion) and hasAnyAncestor(isPopup())).performClick()
+            compose.onNode(hasText(picker) and hasText(currentVersion)).assertExists()
             tap("recipe_draft_basis_apple_PIECE")
+            compose.onNodeWithTag("recipe_draft_basis_apple_PIECE").assertIsSelected()
             tap("recipe_draft_state_apple_RAW")
-            fun review() { tap("recipe_draft_manual_review_checkbox"); tap("recipe_draft_manual_review") }
+            compose.onNodeWithTag("recipe_draft_state_apple_RAW").assertIsSelected()
+            compose.onNodeWithTag(weight).assertIsEnabled()
+            val reviewCheckbox = compose.onNodeWithTag("recipe_draft_manual_review_checkbox")
+            fun review() {
+                reviewCheckbox.assertIsOff()
+                tap("recipe_draft_manual_review_checkbox")
+                reviewCheckbox.assertIsOn()
+                tap("recipe_draft_manual_review")
+            }
             review()
             val missing = "Das gewogene Gewicht je Stück fehlt für die geprüfte Produktversion."
             compose.waitUntil(25_000) { compose.onAllNodes(hasText(missing)).fetchSemanticsNodes().size == 1 }
             compose.onNodeWithText(missing).performScrollTo().assertIsDisplayed()
+            reviewCheckbox.assertIsOff()
             compose.onNodeWithTag("recipe_draft_consent_confirm").assertDoesNotExist()
             compose.onNodeWithTag(weight).performScrollTo().performTextReplacement("37,125")
             finishEditing()
             review()
             val note = "Mengenbasis · RAW / PIECE · 3 Stück × 37,125 g/Stück (bestätigt)"
             compose.waitUntil(25_000) { compose.onAllNodes(hasText(note)).fetchSemanticsNodes().size == 1 }
+            reviewCheckbox.assertIsOff()
             compose.onNodeWithText("Artikelversion $version · Menge in bestätigter Basiseinheit: 111,375")
                 .performScrollTo().assertIsDisplayed()
             compose.onNodeWithText(note).performScrollTo().assertIsDisplayed()
@@ -182,6 +199,17 @@ class RecipeOnDeviceEndToEndTest {
             assertEquals(baseline, db.foodDao().operationCount())
             assertTrue(db.foodDao().observeRecipes().first().isEmpty())
             assertTrue(db.foodDao().stockMovementSnapshotRows().isEmpty())
+        } catch (failure: Throwable) {
+            val state = model.recipeDraftConsentState.value
+            val review = state.review
+            val importMessages = runCatching {
+                compose.onAllNodes(hasTestTag("recipe_draft_import_error")).fetchSemanticsNodes().take(3)
+                    .flatMap { it.config[SemanticsProperties.Text] }.joinToString { it.text }.take(500)
+            }.getOrElse { "Unavailable (${it.javaClass.simpleName})" }
+            android.util.Log.e("EG_RECIPE_PIECE", "busy=${state.busy} review=${review?.status} " +
+                "blockers=${review?.blockers} gaps=${review?.gaps} error=${state.error} importMessages=$importMessages")
+            captureDeviceFailureEvidence("recipe-piece-review")
+            throw failure
         } finally {
             compose.runOnUiThread { compose.activity.setContent {} }
             model.viewModelScope.coroutineContext.job.cancelAndJoin()

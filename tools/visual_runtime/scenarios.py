@@ -142,7 +142,10 @@ quality_current_version_ready quality_editor_inspect quality_editor_restored qua
 quality_picker_ready quality_product_choose quality_product_selected quality_draft_focus quality_ime_ready
 quality_draft_edit quality_draft_ready quality_discard_back quality_issue_restored quality_days_tap
 quality_day_issue_ready quality_day_open quality_day_ready quality_coverage_inspect
-quality_historical_values_ready quality_return_back quality_day_issue_restored""".split()),
+quality_historical_values_ready quality_return_back quality_day_issue_restored
+quality_quantity_tap quality_recipe_issue_ready quality_ingredient_tap quality_ingredient_ready
+quality_amount_focus quality_amount_ime_ready quality_amount_edit quality_quantity_draft_ready
+quality_ingredient_back quality_ingredient_issue_restored""".split()),
     ("quality_menu_scroll_begin",),
 )
 RECIPE_PIECE_REVIEW = Scenario(

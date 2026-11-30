@@ -72,14 +72,20 @@ class VisualRuntimeOnDeviceTest {
             val lower = bounds.bottom - bounds.height() / 4
             val start = if (forwards) lower else upper
             val end = if (forwards) upper else lower
+            val x = bounds.centerX()
+            val steps = 32
             assertTrue(scrollDiagnostics.observe(direction, attempt, "swipe") {
-                device.swipe(bounds.centerX(), start, bounds.centerX(), end, 32)
+                device.swipe(x, start, x, end, steps)
             })
+            scrollDiagnostics?.swipe(direction, attempt, bounds, x, start, x, end, steps)
             scrollDiagnostics.observe(direction, attempt, "idle") { device.waitForIdle(350) }
-            val found = scrollDiagnostics.observe(direction, attempt, "target") {
-                device.findObject(selector)?.visibleBounds?.isEmpty == false
+            val reached = scrollDiagnostics.observe(direction, attempt, "target", resultFlag = { it?.isEmpty == false }) {
+                device.findObject(selector)?.visibleBounds
             }
-            if (found) return
+            if (reached != null && !reached.isEmpty) {
+                scrollDiagnostics?.reachedTarget(direction, label, reached)
+                return
+            }
         }
         throw AssertionError("Unable to scroll to '$label'")
     }
@@ -130,7 +136,10 @@ class VisualRuntimeOnDeviceTest {
                 selected("Start")
                 mark("home_ready")
                 tap(text("Mehr"), "more_tap")
-                visible(text("Deine Arbeitsbereiche"))
+                val heading = "Deine Arbeitsbereiche"
+                device.awaitVisualNode(text(heading), waitMs, observedBounds = scrollDiagnostics?.let { diagnostics ->
+                    { bounds -> diagnostics.menuHeading(heading, bounds) }
+                })
                 selected("Mehr")
                 mark("more_ready")
 
