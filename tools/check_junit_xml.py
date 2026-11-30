@@ -30,10 +30,10 @@ def required_host_cases(target_schema: int) -> set[tuple[str, str]]:
     if target_schema < 21:
         return original
     data = [line.split("\t") for line in SCHEMA21_REQUIRED.read_text().splitlines() if not line.startswith("#")]
-    if len(data) != 37 or any(len(row) != 2 or not all(v and v.strip() == v for v in row) for row in data):
+    if len(data) != 40 or any(len(row) != 2 or not all(v and v.strip() == v for v in row) for row in data):
         raise ValueError("invalid schema21 mandatory host-test identities")
     new = {tuple(row) for row in data}
-    if len(new) != 37 or original & new:
+    if len(new) != 40 or original & new:
         raise ValueError("duplicate schema21 mandatory host-test identities")
     return original | new
 
