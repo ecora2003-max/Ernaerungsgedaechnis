@@ -37,7 +37,8 @@ class SyntheticPersistenceInstrumentation : AndroidJUnitRunner() {
             "de.ernaehrung.demo.VisualCatalogImeScrollOnDeviceTest", "de.ernaehrung.demo.VisualBodyCorrectionOnDeviceTest",
             "de.ernaehrung.demo.VisualWorkoutHistoryOnDeviceTest",
             "de.ernaehrung.demo.VisualPlanningShoppingOnDeviceTest", "de.ernaehrung.demo.VisualReceiptReviewOnDeviceTest",
-            "de.ernaehrung.demo.VisualRecipeCheckpointOnDeviceTest")
+            "de.ernaehrung.demo.VisualRecipeCheckpointOnDeviceTest", "de.ernaehrung.demo.VisualNutritionDiaryOnDeviceTest",
+            "de.ernaehrung.demo.VisualShoppingBudgetUnresolvedOnDeviceTest")
         if (request.getString("eg_live_source") == "true") {
             require(request.getString("class") == liveClass) { "Explicit live test class required" }
         } else request.putString("notClass", listOfNotNull(request.getString("notClass"), liveClass).filter { it.isNotBlank() }.joinToString(","))

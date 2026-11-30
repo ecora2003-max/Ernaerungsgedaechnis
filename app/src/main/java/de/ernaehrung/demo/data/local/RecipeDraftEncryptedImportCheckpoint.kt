@@ -46,7 +46,8 @@ internal class PrivateRecipeDraftEncryptedImportCheckpoint(
         fileName))
 
     override fun save(json: String) = synchronized(lock) {
-        val bytes = json.toByteArray(StandardCharsets.UTF_8)
+        // A raw draft must round-trip exactly. Replacing a lone surrogate could silently repair invalid JSON.
+        val bytes = json.encodeToByteArray(throwOnInvalidSequence = true)
         require(bytes.isNotEmpty() && bytes.size <= MAX_PLAINTEXT_BYTES) {
             "Rezeptentwurf ist leer oder überschreitet die sichere Speichergrenze."
         }

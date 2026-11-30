@@ -78,7 +78,8 @@ internal class ShoppingReader(private val db: FoodDatabase, private val now: () 
                 if (limit != null && subtotal != null && (expenses == null || knownPaid != null))
                     (subtotal + (knownPaid ?: 0L) - limit).coerceAtLeast(0) else null,
                 budgetIssue, remaining, knownPaid, expenses?.totalCents, expenses?.scope?.endsOn,
-                if (remaining != null && total != null) remaining - total else null))
+                if (remaining != null && total != null) remaining - total else null),
+            hasUnresolvedPlanRequirements = planning.hasUnknownRequirements)
     }
 
     private fun quote(need: ShoppingNeed, offer: PriceObservationEntity?, obsolete: Boolean, firstNeeded: String?, purchaseOn: String): ShoppingQuote {

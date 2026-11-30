@@ -1,10 +1,13 @@
 package de.ernaehrung.demo
 
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModelProvider
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import de.ernaehrung.demo.data.local.*
+import de.ernaehrung.demo.ui.LocalDataViewModel
 import de.ernaehrung.demo.ui.screens.mealOccurrence
 import java.time.Instant
 import kotlinx.coroutines.runBlocking
@@ -113,6 +116,37 @@ class NutritionDayConfirmationUiTest {
         assertNull(report.totals[Nutrient.PROTEIN].knownAmount)
         assertEquals(before + 1, db.foodDao().operationCount())
         assertTrue(db.foodDao().movements(meal.event.operationId).isEmpty())
+    }
+
+    @Test fun restoredOffsetBelongsToTheReviewedDayWhenTheActivityResumesWithADifferentDay() = runBlocking {
+        val db = FoodDatabase.localSandbox(compose.activity.applicationContext)
+        val first = "2020-10-25"
+        val second = "2021-10-31"
+        val before = db.foodDao().operationCount()
+        fun openDetails() {
+            text("Tatsächlichen Verzehr erfassen")
+            text("Verzehrzeit und Erfassungsqualität")
+        }
+        openNutrition(); day(first); openDetails()
+        compose.onNodeWithTag("meal_time_input").performScrollTo().performTextReplacement("02:30")
+        tag("meal_offset_+01:00")
+        compose.activityRule.scenario.recreate()
+        waitTag("nutrition_applied_day_$first"); openDetails()
+        compose.onNodeWithTag("meal_offset_+01:00").assertIsSelected()
+
+        // The stopped screen still has the first day's saved form while the
+        // activity-owned model selects the second day before the new screen mounts.
+        val scenario = compose.activityRule.scenario
+        scenario.moveToState(Lifecycle.State.CREATED)
+        scenario.onActivity { ViewModelProvider(it)[LocalDataViewModel::class.java].showDay(second) }
+        scenario.recreate()
+        scenario.moveToState(Lifecycle.State.RESUMED)
+        waitTag("nutrition_applied_day_$second"); openDetails()
+        compose.onNodeWithTag("meal_time_input").assertTextContains("02:30")
+        compose.onNodeWithTag("meal_offset_+01:00").assertIsNotSelected()
+        compose.onNodeWithTag("meal_offset_+02:00").assertIsNotSelected()
+        compose.onNodeWithText("Tatsächlich gegessen · lokal speichern").assertIsOff()
+        assertEquals(before, db.foodDao().operationCount())
     }
 
     @Test fun missingTimeNormallyStaysUnknownAndTheBerlinBoundaryNeverInventsAnInstant() {

@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 from analyze import MAGIC, analyze, read_events, read_frame_clock
-from scenarios import BACKUP, BODY_CORRECTION, CATALOG, CATALOG_IME_SCROLL, FITNESS, PLANNING_SHOPPING, RECIPE_CHECKPOINT, RECEIPT_REVIEW, SCENARIOS, WORKOUT_HISTORY
+from scenarios import BACKUP, BODY_CORRECTION, CATALOG, CATALOG_IME_SCROLL, FITNESS, NUTRITION_DIARY, PLANNING_SHOPPING, RECIPE_CHECKPOINT, RECEIPT_REVIEW, SCENARIOS, SHOPPING_BUDGET_UNRESOLVED, WORKOUT_HISTORY
 
 
 class ClockTest(unittest.TestCase):
@@ -67,19 +67,41 @@ class ClockTest(unittest.TestCase):
             with self.subTest(marker=marker), self.assertRaises(ValueError):
                 read_events("\n".join(line for line in sequence if line.split()[0] != marker), scenario)
 
+    def test_diary_requires_rejection_offset_fresh_consent_and_one_recorded_meal(self):
+        scenario = NUTRITION_DIARY
+        sequence = [f"{event} {i + 1}" for i, event in enumerate(scenario.events)]
+        self.assertEqual(len(read_events("\n".join(sequence), scenario)), 32)
+        self.assertEqual(scenario.scroll_starts, ("diary_offset_scroll_begin", "diary_day_scroll_begin"))
+        for label in ("both_offsets_ready", "quality_ready", "first_consent_ready", "rejection_ready",
+                      "offset_selected", "fresh_consent_required", "fresh_consent_ready",
+                      "meal_recorded", "day_quality_ready", "coverage_ready"):
+            marker = f"diary_{label}"
+            with self.subTest(marker=marker), self.assertRaises(ValueError):
+                read_events("\n".join(line for line in sequence if line.split()[0] != marker), scenario)
+
     def test_new_scenes_require_exact_receipt_and_checkpoint_observations(self):
         for scenario, gates in (
-            (RECEIPT_REVIEW, ("receipt_line_unchanged", "receipt_preview_ready", "receipt_line_updated",
+            (RECEIPT_REVIEW, ("receipt_source_alias_invalidated", "receipt_source_unassigned", "receipt_line_unchanged", "receipt_preview_ready", "receipt_line_updated",
                               "receipt_conflict_ready", "receipt_unassigned_ready", "receipt_total_unchanged")),
             (RECIPE_CHECKPOINT, ("recipe_empty_ready", "recipe_stopped", "recipe_empty_restored",
                                  "recipe_json_restored", "recipe_preview_ready", "recipe_form_restored",
                                  "recipe_stale_answers_ready", "recipe_consent_off")),
         ):
             sequence = [f"{event} {i + 1}" for i, event in enumerate(scenario.events)]
-            self.assertEqual(len(read_events("\n".join(sequence), scenario)), 26)
+            self.assertEqual(len(read_events("\n".join(sequence), scenario)), 32 if scenario is RECEIPT_REVIEW else 26)
             for gate in gates:
                 with self.subTest(scenario=scenario.name, gate=gate), self.assertRaises(ValueError):
                     read_events("\n".join(line for line in sequence if line.split()[0] != gate), scenario)
+
+    def test_unresolved_budget_scene_requires_known_balance_and_explicit_uncertainty(self):
+        scenario = SHOPPING_BUDGET_UNRESOLVED
+        sequence = [f"{event} {i + 1}" for i, event in enumerate(scenario.events)]
+        self.assertEqual(len(read_events("\n".join(sequence), scenario)), 24)
+        for suffix in ("unknown_total_ready", "reconciled_ready", "known_price_ready",
+                       "unknown_reason_ready", "preview_ready", "saved_total_restored"):
+            gate = "budget_preview_" + suffix
+            with self.subTest(gate=gate), self.assertRaises(ValueError):
+                read_events("\n".join(line for line in sequence if line.split()[0] != gate), scenario)
 
     def test_all_scenes_pair_actions_and_observations_and_scroll_starts(self):
         for scenario in SCENARIOS.values():

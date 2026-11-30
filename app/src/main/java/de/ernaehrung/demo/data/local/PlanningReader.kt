@@ -117,7 +117,9 @@ internal class PlanningReader(private val db: FoodDatabase, private val now: () 
             ShoppingNeed(id, lines.first().name, lines.first().unit,
                 lines.fold(0L) { sum, line -> Math.addExact(sum, line.missing ?: 0) }, lines.count { it.required == null })
         }.filter { it.knownMissing > 0 || it.unknownRequirements > 0 }.sortedBy { it.name }
-        val unknown = results.any { result -> result.issues.any { it in setOf(PlanningIssue.UNKNOWN_AMOUNT, PlanningIssue.INVALID_REFERENCE,
+        // Future requirements beyond this horizon cannot consume stock before it.
+        // Keep uncertainty from earlier competing entries, including those before startsOn.
+        val unknown = results.filter { it.entry.date <= endsOn }.any { result -> result.issues.any { it in setOf(PlanningIssue.UNKNOWN_AMOUNT, PlanningIssue.INVALID_REFERENCE,
             PlanningIssue.UNKNOWN_EXECUTION, PlanningIssue.EXECUTION_REFERENCE_CHANGED) } ||
             result.demands.any { it.required == null } }
         val presentPositions = plans.flatMap { it.entries }.mapNotNull { it.positionId }.toSet()

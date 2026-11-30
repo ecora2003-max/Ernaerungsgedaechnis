@@ -158,6 +158,54 @@ class RecognitionScreenTest {
         }
     }
 
+    @Test fun editingTheCountedSourceLineDropsItsAliasStatusAndPreservesTheStoredScan() {
+        val row = "BIO TOFU 2 x 1,49 2,98 A"
+        val raw = "TESTMARKT\n$row\nSUMME 2,98"
+        val key = "raw-edit"
+        val dao = db.foodDao()
+        val version = runBlocking {
+            val store = FoodStore(db) { clock }
+            val id = store.rememberProduct("product", ProductInput("Naturtofu"))
+            store.saveAlias("alias", AliasInput(id, "BIO TOFU", "TESTMARKT", AliasKind.RECEIPT,
+                reason = "Synthetische Originalzeile geprüft"), confirmed = true)
+            store.saveReceiptScan(key, raw, "MANUAL_TEXT")
+            id
+        }
+        val before = runBlocking { dao.operationCount() }
+        val storedScan = runBlocking { requireNotNull(dao.receiptScan(key)) }
+        val scanOperation = runBlocking { requireNotNull(dao.operation(key)) }
+        assertEquals(raw, storedScan.rawText)
+        val picker = "Produktvorschlag der Bonposition 1"
+        val confirmedAlias = "Eindeutig bestätigter Alias · aktuelle Artikelversion"
+        val sourceField = "Gelesener Originaltext 1 · optional"
+        val model = mount()
+        tap("Bon & OCR")
+        tap("Bonentwurf prüfen $key")
+        rule.waitUntil(15_000) { rule.waitForIdle(); model.receiptReview.value.review != null }
+        tap("Bonposition 1 prüfen")
+        rule.onNodeWithText(confirmedAlias).assertExists()
+        rule.onNodeWithTag(picker).assertTextContains("Naturtofu · v1 · ${version.take(8)}")
+        field(sourceField, "ANDERE WARE 2 x 1,49 2,98 A")
+        rule.onNodeWithText("Aliasgrundlage geändert · Produktzuordnung neu prüfen").assertExists()
+        rule.onNodeWithText(confirmedAlias).assertDoesNotExist()
+        rule.onNodeWithText("Automatischen Aliasvorschlag manuell geändert.", substring = true).assertDoesNotExist()
+        rule.onNodeWithTag(picker).assertTextContains("Produktversion ungeklärt")
+        rule.onNodeWithTag("receipt_unit_price_0").assertDoesNotExist()
+        field(sourceField, row)
+        rule.onNodeWithTag("receipt_unit_price_0").assertTextContains("1,49")
+        rule.onNodeWithText("Produktzuordnung erneut prüfen").assertExists()
+        rule.onNodeWithTag(picker).assertTextContains("Produktversion ungeklärt")
+        runBlocking {
+            assertEquals(storedScan, dao.receiptScan(key))
+            assertEquals(scanOperation, dao.operation(key))
+            assertNull(dao.scanResolution(key))
+            assertEquals(before, dao.operationCount())
+            assertTrue(dao.purchases().isEmpty())
+            assertTrue(dao.stockMovementSnapshotRows().isEmpty())
+            assertTrue(dao.allPaidPrices().isEmpty())
+        }
+    }
+
     @Test @Config(qualifiers = "w320dp-h640dp-mdpi")
     fun multilineReceiptReviewUsesMerchantAliasKeepsUnresolvedLineAndWritesOnlyEditedConfirmedPayment() {
         val version = runBlocking {

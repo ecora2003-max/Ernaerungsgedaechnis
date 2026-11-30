@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import de.ernaehrung.demo.data.local.PrivateRecipeDraftEncryptedImportCheckpoint
 import java.io.File
+import java.nio.charset.CharacterCodingException
 import javax.crypto.spec.SecretKeySpec
 import org.junit.Assert.*
 import org.junit.Test
@@ -178,6 +179,32 @@ class RecipeDraftEncryptedImportCheckpointTest {
         } finally {
             store.discard()
         }
+    }
+
+    @Test fun unpairedHighAndLowSurrogatesLeaveThePreviousCiphertextIntact() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = PrivateRecipeDraftEncryptedImportCheckpoint(context, { 1_000L }, { keyA })
+        val file = File(context.noBackupFilesDir, "recipe-draft-encrypted-import-v1")
+        try {
+            store.save(json)
+            val original = file.readBytes()
+            val errors = listOf('\uD800', '\uDC00').map { unit ->
+                runCatching { store.save("""{"title":"Reis${unit}topf"}""") }.exceptionOrNull()
+            }
+            assertEquals(listOf(true, true), errors.map { it is CharacterCodingException })
+            assertArrayEquals(original, file.readBytes())
+            assertEquals(json, store.load())
+        } finally { store.discard() }
+    }
+
+    @Test fun unfinishedJsonWithSupplementaryUnicodeRoundTripsUnchanged() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = PrivateRecipeDraftEncryptedImportCheckpoint(context, { 1_000L }, { keyA })
+        val unfinished = "  {\"title\": \"🥕 und Cafe\u0301"
+        try {
+            store.save(unfinished)
+            assertEquals(unfinished, store.load())
+        } finally { store.discard() }
     }
 
     @Test fun keystoreFailureHasNoPlaintextFallback() {

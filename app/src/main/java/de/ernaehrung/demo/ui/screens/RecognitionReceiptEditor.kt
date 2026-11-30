@@ -98,9 +98,16 @@ private fun ReceiptReviewEditor(report: ReceiptReview, data: LocalDataState, blo
                         ProductReceiptClassifier.Kind.FOOD, ProductReceiptClassifier.Kind.UNKNOWN -> Unit
                     }
                 }
-                Text(if (AliasText.merchant(merchant) != AliasText.merchant(current.value.parsed.merchant) || names[index] != current.value.parsed.lines.getOrNull(index)?.name)
-                    "Aliasgrundlage geändert · Produktzuordnung neu prüfen" else match?.let { matchLabel(it.status) } ?: "Manuell ergänzte Position")
                 val sourceLine = current.value.parsed.lines.getOrNull(index)
+                Text(when {
+                    sourceLine == null || match == null -> "Manuell ergänzte Position"
+                    originals[index] != sourceLine.originalText || names[index] != sourceLine.name ||
+                        AliasText.merchant(merchant) != AliasText.merchant(current.value.parsed.merchant) ->
+                        "Aliasgrundlage geändert · Produktzuordnung neu prüfen"
+                    match.reusableVersionId != null && versions[index].isEmpty() && !manualVersions[index] ->
+                        "Produktzuordnung erneut prüfen"
+                    else -> matchLabel(match.status)
+                })
                 Field("Gelesener Originaltext ${index + 1} · optional", originals[index], { text ->
                     originals = originals.toMutableList().apply { this[index] = text }; confirmed = false
                     if (sourceLine?.printedUnitPrice != null) unitPrices = unitPrices.toMutableList().apply {
@@ -135,7 +142,7 @@ private fun ReceiptReviewEditor(report: ReceiptReview, data: LocalDataState, blo
                     manualVersions = manualVersions.toMutableList().apply { this[index] = true }; confirmed = false
                 }
                 val oldMatch = current.value.matches.getOrNull(index)?.reusableVersionId
-                if (oldMatch != null && versions[index] != oldMatch) Text("Automatischen Aliasvorschlag manuell geändert. Neue dauerhafte Aliasentscheidung getrennt unter Aliase bestätigen.")
+                if (manualVersions[index] && oldMatch != null && versions[index] != oldMatch) Text("Automatischen Aliasvorschlag manuell geändert. Neue dauerhafte Aliasentscheidung getrennt unter Aliase bestätigen.")
                 current.value.parsed.lines.getOrNull(index)?.quantityText?.let { Text("Gedruckte Mengenangabe: $it · Lagerbasis bleibt ungeklärt") }
                 Text("Die Produktzuordnung erzeugt hier keinen Lagerzugang. Nutzbare Menge, Einheit, Haltbarkeit und Ort später unter Käufe prüfen.")
             }

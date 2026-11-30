@@ -209,6 +209,26 @@ class PlanningDatabaseTest {
         assertTrue(PlanningIssue.QUANTITY_RANGE in hugeLine.issues)
         assertTrue(report().hasUnknownRequirements)
     }
+    @Test fun futureUnresolvedDemandDoesNotPolluteAnEarlierSliceButEarlierCompetitionRemainsVisible() = runBlocking {
+        val v = product()
+        stock(v, "finite", 80_000L)
+        store.savePlan("sequence", input(
+            direct("known-first", v, 100_000L, today),
+            direct("unknown-next", v, null, "2026-10-31"),
+            direct("known-later", v, 100_000L, "2026-11-01")
+        ))
+        val earlier = report(today, today)
+        assertFalse("A later unresolved requirement cannot affect the earlier slice", earlier.hasUnknownRequirements)
+        assertEquals(20_000L, earlier.shopping.single().knownMissing)
+        assertEquals(0, earlier.shopping.single().unknownRequirements)
+        val next = report("2026-10-31", "2026-10-31")
+        assertTrue(next.hasUnknownRequirements)
+        assertEquals(1, next.shopping.single().unknownRequirements)
+        val later = report("2026-11-01", "2026-11-01")
+        assertTrue("An earlier unresolved competitor can affect a later slice", later.hasUnknownRequirements)
+        assertEquals(100_000L, later.shopping.single().knownMissing)
+        assertEquals(0, later.shopping.single().unknownRequirements)
+    }
     @Test fun pastPreparationCannotBecomeAssumedStockForFutureMealsAndVersionsRemainSpecific() = runBlocking {
         val v = product(); val r = recipe(v)
         val data = input(prep("cook", r, 6000, "2026-10-29"), portion("eat", "cook", 1000, today)).copy(startsOn = "2026-10-29", endsOn = "2026-11-01")

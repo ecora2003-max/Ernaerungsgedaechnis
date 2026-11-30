@@ -153,6 +153,52 @@ class RecipeRoomShoppingSnapshotTest {
         assertNull(store.readRecipeRoomShoppingSnapshot(scope.copy(purchaseOn = "2026-10-31")))
     }
 
+    @Test fun unresolvedPreparedPortionInvalidatesShoppingContextEvenWithKnownProductNeed() = runBlocking {
+        store.savePlan("rice-plan", plan(200_000L))
+        val unpriced = store.shoppingReport(scope)
+        assertFalse(unpriced.hasUnresolvedPlanRequirements)
+        assertTrue(unpriced.incomplete)
+        assertNull(unpriced.items.single().calculatedCostCents)
+        val original = requireNotNull(store.readRecipeRoomShoppingSnapshot(scope))
+        assertEquals(200_000L, original.lines.single().amountMilli)
+        assertEquals(Gate.Status.READY_FOR_EXPLICIT_SAVE, review(original).status)
+
+        val recipe = store.saveRecipe("rice-recipe", RecipeInput("Reistopf", 2_000,
+            listOf(RecipeItemInput(versionId, 200_000)), "Garen"))
+        val yesterday = "2026-10-31"
+        store.savePlan("missed-preparation", PlanInput("Geplante Zubereitung", yesterday, day, listOf(
+            PlanEntryInput("cook", yesterday, PlanKind.PREPARATION,
+                recipeVersionId = recipe, amount = 2_000, unit = BaseUnit.PORTION),
+            PlanEntryInput("portion", day, PlanKind.PREPARED_PORTION,
+                amount = 1_000, unit = BaseUnit.PORTION, preparationKey = "cook")
+        ), "Synthetische Planung"))
+        assertNull(store.readRecipeRoomShoppingSnapshot(scope))
+        val stale = review(original)
+        assertEquals(Gate.Status.REVIEW_REQUIRED, stale.status)
+        assertTrue("ROOM_SHOPPING_SNAPSHOT_STALE_OR_CHANGED" in stale.gaps)
+        assertNull(stale.input)
+        assertNull(stale.approvalBasisDigest)
+
+        val offer = store.savePrice("rice-price", PriceInput(versionId, "Testmarkt", day,
+            200_000, 199, true, true, "200 g", day, day, true, "Testpreis"))
+        val current = store.shoppingReport(scope).items.single()
+        store.markShopping("rice-price-choice", ShoppingMarkInput(scope, versionId, offer, false, current.snapshot))
+        val before = db.foodDao().operationCount()
+        val priced = store.shoppingReport(scope)
+        assertTrue(priced.hasUnresolvedPlanRequirements)
+        val line = priced.items.single()
+        assertEquals(200_000L, line.need.knownMissing)
+        assertEquals(0, line.need.unknownRequirements)
+        assertEquals(199L, line.calculatedCostCents)
+        val context = store.readRecipeTypedContext(flags, scope)
+        assertNull(context.shopping)
+        assertNull(context.contentBinding)
+        assertEquals(setOf("SHOPPING_SNAPSHOT_UNAVAILABLE"), context.gaps)
+        assertEquals(before, db.foodDao().operationCount())
+        assertTrue(db.foodDao().purchases().isEmpty())
+        assertEquals(0, db.foodDao().consumptionCount())
+    }
+
     @Test fun shoppingReviewExpiresAtExactMillisecondNotRoundedSeconds() = runBlocking {
         store.savePlan("shopping-ttl-plan", plan(200_000L))
         val snapshot = requireNotNull(store.readRecipeRoomShoppingSnapshot(scope))

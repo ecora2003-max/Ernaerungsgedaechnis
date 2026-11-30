@@ -132,7 +132,10 @@ private fun LocalMealEditor(state: LocalDataState, date: String, blocked: Boolea
     var note by rememberSaveable { mutableStateOf("") }
     var time by rememberSaveable(key) { mutableStateOf("") }
     var quality by rememberSaveable(key) { mutableStateOf(Quality.UNKNOWN) }
-    var offset by rememberSaveable(key, date, time) { mutableStateOf<String?>(null) }
+    // Saved values must belong to the same operation and Berlin wall time
+    // even when a stopped Activity is recreated with a different selected day.
+    var offsetChoice by rememberSaveable(key, date, time) { mutableStateOf<ArrayList<String>?>(null) }
+    val offset = offsetChoice?.takeIf { it.size == 4 && it[0] == key && it[1] == date && it[2] == time }?.last()
     var confirmed by remember(key,date) { mutableStateOf(false) }
     Fold("Tatsächlichen Verzehr erfassen") {
         WrappingChoices(listOf("Ohne Lagerbezug", "Aus Charge", "Bestand nach FEFO"), mode, "meal_source_") {
@@ -163,7 +166,10 @@ private fun LocalMealEditor(state: LocalDataState, date: String, blocked: Boolea
             }
             if (offsets.size > 1) {
                 Text("Diese Uhrzeit kommt zweimal vor. Welcher UTC-Versatz gilt?")
-                WrappingChoices(offsets.map { it.id }, offset.orEmpty(), "meal_offset_") { offset = it; confirmed = false }
+                WrappingChoices(offsets.map { it.id }, offset.orEmpty(), "meal_offset_") {
+                    offsetChoice = arrayListOf(key, date, time, it)
+                    confirmed = false
+                }
             }
             Text("Qualität der Verzehrangabe")
             WrappingChoices(Quality.entries.map { it.label }, quality.label, "meal_quality_") { label ->

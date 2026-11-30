@@ -24,6 +24,19 @@ class AmountsTest {
         assertEquals("-1,234", Amounts.format(-1234))
         assertEquals(Amounts.MAX, Amounts.parse("1000000000"))
     }
+    @Test fun confirmedPackConversionsRejectNonRepresentableOrOverflowingAmountsWithoutRounding() {
+        assertEquals(1L, Amounts.convert("0,001", "Packung", BaseUnit.GRAM, 1_000L))
+        assertEquals(Amounts.MAX, Amounts.convert("1000000", "kg", BaseUnit.GRAM))
+        assertThrows(IllegalArgumentException::class.java) {
+            Amounts.convert("0,001", "Stück", BaseUnit.GRAM, 1L)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            Amounts.convert("1000000000", "Packung", BaseUnit.MILLILITRE, Amounts.MAX)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            Amounts.convert("1000000,001", "kg", BaseUnit.GRAM)
+        }
+    }
     @Test fun unknownConversionsAndInvalidQuantitiesAreRejected() {
         for (text in listOf("", "0", "-1", "1.0001", "NaN", "Infinity", "1e3", "1.000,5", "1000000001")) {
             assertThrows(IllegalArgumentException::class.java) { Amounts.parse(text) }

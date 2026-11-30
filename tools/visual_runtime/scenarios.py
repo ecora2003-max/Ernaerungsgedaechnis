@@ -91,6 +91,8 @@ receipt_mode_tap receipt_draft_ready receipt_review_tap receipt_review_ready
 receipt_first_tap receipt_unique_status receipt_choice_inspect_begin receipt_unique_ready
 receipt_unit_focus receipt_ime_ready receipt_edit_begin receipt_line_unchanged
 receipt_preview_inspect_begin receipt_preview_ready receipt_apply_tap receipt_line_updated
+receipt_source_focus receipt_source_ime_ready receipt_source_edit_begin receipt_source_alias_invalidated
+receipt_source_choice_inspect_begin receipt_source_unassigned
 receipt_second_tap receipt_conflict_ready receipt_conflict_choice_begin receipt_unassigned_ready
 receipt_total_scroll_begin receipt_total_unchanged""".split()),
     ("receipt_total_scroll_begin",),
@@ -107,7 +109,30 @@ recipe_stale_scroll_begin recipe_stale_answers_ready recipe_review_scroll_begin 
 recipe_back recipe_return_ready""".split()),
     ("recipe_json_scroll_begin", "recipe_stale_scroll_begin"),
 )
+NUTRITION_DIARY = Scenario(
+    "nutrition-diary", "de.ernaehrung.demo.VisualNutritionDiaryOnDeviceTest",
+    "resolveAmbiguousBerlinMealTimeAndShowRecordedQuality",
+    tuple("""diary_launch_begin diary_home_ready diary_menu_tap diary_menu_ready
+diary_open diary_page_ready diary_date_edit diary_day_ready diary_editor_open diary_product_ready
+diary_meal_edit diary_both_offsets_ready diary_quality_tap diary_quality_ready
+diary_first_consent_tap diary_first_consent_ready diary_ambiguous_book_tap diary_rejection_ready
+diary_offset_scroll_begin diary_offsets_restored diary_offset_tap diary_offset_selected
+diary_consent_inspect diary_fresh_consent_required diary_fresh_consent_tap diary_fresh_consent_ready
+diary_book_tap diary_meal_recorded diary_day_scroll_begin diary_day_quality_ready
+diary_coverage_inspect diary_coverage_ready""".split()),
+    ("diary_offset_scroll_begin", "diary_day_scroll_begin"),
+)
+SHOPPING_BUDGET_UNRESOLVED = Scenario(
+    "shopping-budget-unresolved", "de.ernaehrung.demo.VisualShoppingBudgetUnresolvedOnDeviceTest",
+    "inspectReconciledBudgetWithAnUnresolvedPreparedPortion",
+    tuple("budget_preview_" + suffix for suffix in """launch_begin home_ready menu_tap menu_ready
+shopping_tap shopping_ready picker_open picker_ready budget_choose scope_ready
+total_inspect unknown_total_ready balance_inspect reconciled_ready compare_scroll_begin known_price_ready
+reason_inspect unknown_reason_ready candidate_inspect candidate_ready choice_tap preview_ready
+summary_scroll_begin saved_total_restored""".split()),
+    ("budget_preview_compare_scroll_begin", "budget_preview_summary_scroll_begin"),
+)
 SCENARIOS = {scenario.name: scenario for scenario in (
     CATALOG, BACKUP, FITNESS, CATALOG_IME_SCROLL, BODY_CORRECTION, WORKOUT_HISTORY,
-    PLANNING_SHOPPING, RECEIPT_REVIEW, RECIPE_CHECKPOINT,
+    PLANNING_SHOPPING, RECEIPT_REVIEW, RECIPE_CHECKPOINT, NUTRITION_DIARY, SHOPPING_BUDGET_UNRESOLVED,
 )}

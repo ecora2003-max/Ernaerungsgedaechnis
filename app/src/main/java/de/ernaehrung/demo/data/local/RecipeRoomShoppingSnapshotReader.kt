@@ -49,7 +49,8 @@ internal class RecipeRoomShoppingSnapshotReader(private val db: FoodDatabase) {
         } catch (_: IllegalArgumentException) {
             return null
         }
-        if (report.scope != scope || report.items.size > MAX_LINES) return null
+        // A missed preparation can leave a planned portion unresolved without a product line.
+        if (report.scope != scope || report.hasUnresolvedPlanRequirements || report.items.size > MAX_LINES) return null
         val rows = report.items.sortedBy { it.need.versionId }
         if (rows.map { it.need.versionId }.toSet().size != rows.size) return null
         val dao = db.foodDao()

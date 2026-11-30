@@ -15,7 +15,7 @@ import de.ernaehrung.demo.ui.*
 /** Preview only: no budget claim without a reconciled expense balance and known other basket lines. */
 internal fun shoppingCandidateBudgetAfter(report: ShoppingReport, item: ShoppingLine, candidate: ShoppingQuote): Long? {
     val remaining = report.budget.remainingBudgetCents ?: return null
-    if (report.budget.issue != null || item.need.unknownRequirements > 0 ||
+    if (report.budget.issue != null || report.hasUnresolvedPlanRequirements || item.need.unknownRequirements > 0 ||
         candidate.issues.isNotEmpty() || candidate.exactPackCount == null) return null
     val cost = candidate.costCents ?: return null
     val otherLines = report.items.filter { it.need.versionId != item.need.versionId }
@@ -156,7 +156,7 @@ private fun ShoppingItem(line: ShoppingLine, report: ShoppingReport, blocked: St
             )
         }
         if (comparable.isNotEmpty() && comparable.none { shoppingCandidateBudgetAfter(report, item, it) != null }) {
-            Hint("Budgetwirkung nicht berechenbar: Budgetausgaben müssen vollständig abgeglichen und alle weiteren Listenpositionen bepreist sein.")
+            Hint("Budgetwirkung nicht berechenbar: Budgetausgaben müssen vollständig abgeglichen, Planbedarf geklärt und alle weiteren Listenpositionen bepreist sein.")
         }
         comparable.forEach { candidate ->
             val offer = candidate.offer!!

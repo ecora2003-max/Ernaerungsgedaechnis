@@ -61,6 +61,8 @@ data class ShoppingBudget(val record: BudgetEntity?, val usableLimitCents: Long?
     val paidTotalCents: Long? = null, val expensesThroughOn: String? = null, val afterPlannedCents: Long? = null)
 data class ShoppingReport(val scope: ShoppingScope, val asOf: String, val items: List<ShoppingLine>,
     val prices: List<PriceObservationEntity>, val budgets: List<BudgetEntity>, val knownSubtotalCents: Long?,
-    val estimatedTotalCents: Long?, val incomplete: Boolean, val budget: ShoppingBudget) {
+    val estimatedTotalCents: Long?, val incomplete: Boolean, val budget: ShoppingBudget,
+    /** Unresolved demands can exist without a purchasable product line (e.g. an unmade preparation). */
+    val hasUnresolvedPlanRequirements: Boolean) {
     companion object { const val CALCULATION_VERSION = "shopping-1" }
 }
