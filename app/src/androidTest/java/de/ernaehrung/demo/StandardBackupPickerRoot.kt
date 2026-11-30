@@ -6,10 +6,11 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.StaleObjectException
 import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
 import java.util.regex.Pattern
 
 /** Use only the foreground system picker. Retry reads during drawer transitions, never an input. */
-internal fun selectDownloadsForBackupExport(device: UiDevice) {
+internal fun useStandardBackupPicker(device: UiDevice, savedFilename: String? = null) {
     val pkg = requireNotNull(device.currentPackageName)
     check(pkg in setOf("com.android.documentsui", "com.google.android.documentsui")) {
         "Expected DocumentsUI for backup export, foreground package=$pkg"
@@ -44,15 +45,23 @@ internal fun selectDownloadsForBackupExport(device: UiDevice) {
             "visible matches=$matches, last bounds=$previous, stale reads=$staleReads")
     }
 
-    fun tapOnce(label: String, selector: BySelector) {
-        val bounds = awaitBounds(label, selector)
+    fun tapOnce(label: String, selector: BySelector, drawerClosed: Boolean = false) {
+        val bounds = awaitBounds(label, selector, drawerClosed)
         check(device.currentPackageName == pkg && device.click(bounds.centerX(), bounds.centerY())) {
             "DocumentsUI did not accept the $label tap at $bounds"
         }
     }
 
-    tapOnce("Show roots", By.pkg(pkg).desc("Show roots"))
-    tapOnce("Downloads root", downloadRow)
-    // The host additionally requires this exact export under /sdcard/Download before uninstall.
-    awaitBounds("filename editor after closing the root drawer", filename, drawerClosed = true)
+    val file = savedFilename?.let { By.pkg(pkg).text(it) }
+    if (file == null || !device.wait(Until.hasObject(file), 5_000L)) {
+        tapOnce("Show roots", By.pkg(pkg).desc("Show roots"))
+        tapOnce("Downloads root", downloadRow)
+    }
+    if (file != null) {
+        // The caller requires the selected file in the real app before preview.
+        tapOnce("saved backup file", file, drawerClosed = true)
+    } else {
+        // The host additionally requires this exact export under /sdcard/Download before uninstall.
+        awaitBounds("filename editor after closing the root drawer", filename, drawerClosed = true)
+    }
 }

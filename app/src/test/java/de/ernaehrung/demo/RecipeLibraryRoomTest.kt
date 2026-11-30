@@ -3,6 +3,7 @@ package de.ernaehrung.demo
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import de.ernaehrung.demo.data.backup.BackupArchiveCodec
 import de.ernaehrung.demo.data.local.*
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -61,6 +62,59 @@ class RecipeLibraryRoomTest {
         reject { store.saveRecipe("ordinary",old.copy(mealPrep = true)) }
         assertEquals(before,db.foodDao().operationCount())
         assertTrue(db.foodDao().planningBatches().isEmpty()); assertEquals(0,db.foodDao().activeConsumptionCount())
+    }
+
+    @Test fun measuredPortionWeightIsVersionedBoundToTheRetryAndNeverInheritedFromThePreviousVersion() = runBlocking {
+        val dao = db.foodDao()
+        val plain = input()
+        val first = store.saveRecipe("unknown", plain)
+        val recipeId = requireNotNull(dao.recipeVersion(first)).recipeId
+        assertNull(dao.recipeVersion(first)!!.portionWeightGrams)
+        val known = plain.copy(portionWeightGrams = 312_500L)
+        val weighed = store.saveRecipe("weighed", known, recipeId, "Portion gewogen", expectedVersionId = first)
+        assertEquals(312_500L, dao.recipeVersion(weighed)!!.portionWeightGrams)
+        reject { store.saveRecipe("weighed", plain, recipeId, "Portion gewogen", expectedVersionId = first) }
+        reject { store.saveRecipe("weighed", known.copy(portionWeightGrams = 312_501L), recipeId,
+            "Portion gewogen", expectedVersionId = first) }
+        val count = dao.operationCount()
+        for (invalid in listOf(0L, -1L, Amounts.MAX + 1)) {
+            reject { store.saveRecipe("clear", plain.copy(portionWeightGrams = invalid), recipeId,
+                "Messwert zurückgenommen", expectedVersionId = weighed) }
+        }
+        assertNull(dao.operation("clear"))
+        assertEquals(weighed, dao.latestRecipeVersion(recipeId)!!.id)
+        assertEquals(count, dao.operationCount())
+        val cleared = store.saveRecipe("clear", plain, recipeId, "Messwert zurückgenommen", expectedVersionId = weighed)
+        assertNull(dao.recipeVersion(cleared)!!.portionWeightGrams)
+        assertEquals(weighed, store.saveRecipe("weighed", known, recipeId, "Portion gewogen", expectedVersionId = first))
+        assertEquals(312_500L, dao.recipeVersion(weighed)!!.portionWeightGrams)
+        assertEquals(first, store.saveRecipe("unknown", plain))
+        assertEquals(count + 1, dao.operationCount())
+        assertTrue(dao.planningBatches().isEmpty())
+        assertEquals(0, dao.activeConsumptionCount())
+    }
+
+    @Test fun backupRestoresTheRecordedWeightAndTheHistoricalRetryWithoutRoundingOrSubstitution() = runBlocking {
+        val plain = input()
+        val known = plain.copy(portionWeightGrams = 312_501L)
+        val first = store.saveRecipe("measured", known)
+        val id = requireNotNull(db.foodDao().recipeVersion(first)).recipeId
+        val next = store.saveRecipe("unmeasured", plain, id, "Unbekannt", expectedVersionId = first)
+        val appId = "de.ernaehrung.demo"
+        val archive = store.captureBackup(appId, false, true)
+        val bytes = BackupArchiveCodec.encode(archive)
+        val target = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), FoodDatabase::class.java).build()
+        try {
+            val restored = FoodStore(target)
+            assertEquals(BackupRestoreStatus.RESTORED,
+                restored.restoreBackup("restore", BackupArchiveCodec.decode(bytes), BackupArchiveCodec.digest(bytes), appId, true).status)
+            assertEquals(312_501L, target.foodDao().recipeVersion(first)!!.portionWeightGrams)
+            assertNull(target.foodDao().recipeVersion(next)!!.portionWeightGrams)
+            assertEquals(next, target.foodDao().latestRecipeVersion(id)!!.id)
+            assertEquals(first, restored.saveRecipe("measured", known))
+        } finally {
+            target.close()
+        }
     }
 
     @Test fun exactLoadedVersionProtectsEditsAndSuccessfulRetryReturnsItsOwnHistoricalResultAfterFurtherChanges() = runBlocking {

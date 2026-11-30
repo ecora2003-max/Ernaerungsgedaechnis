@@ -1,4 +1,4 @@
-"""Rehearse synthetic catalogue, recipe and storage projections on a disposable Room 20 schema."""
+"""Rehearse synthetic catalogue, recipe and storage projections on the disposable exported Room schema."""
 
 import argparse
 import json
@@ -18,7 +18,9 @@ else:
     from source_stock_links import check_source_stock_links, example_stock_sheets
 
 HERE = Path(__file__).resolve().parent
-SCHEMA = HERE.parents[1] / "app/schemas/de.ernaehrung.demo.data.local.FoodDatabase/20.json"
+SCHEMA_DIRECTORY = HERE.parents[1] / "app/schemas/de.ernaehrung.demo.data.local.FoodDatabase"
+ROOM_IDENTITIES = {20: "116f8038c5cdfc021c1a113b53022b17", 21: "d75a7e1cffeffa857724e437e5e4e96c"}
+DEFAULT_ROOM_SCHEMA = 21
 SHEETS = (
     "Profil", "Tage", "Gewicht", "Aktivitaet", "Verzehr", "Artikel", "Rezepte", "Zutaten",
     "Chargen", "Bewegungen", "Lager", "Plan", "Bedarf", "Einkauf", "Preise", "Budget",
@@ -129,10 +131,12 @@ def timestamp(value):
     return integer(value, 0, 2**63 - 1)
 
 
-def create_schema(db):
-    schema = json.loads(SCHEMA.read_text(encoding="utf-8"))["database"]
-    if schema["version"] != 20:
-        raise ValueError("Expected exported Room schema 20")
+def create_schema(db, version=DEFAULT_ROOM_SCHEMA):
+    if type(version) is not int or version not in ROOM_IDENTITIES:
+        raise ValueError("Expected exported Room schema 20 or 21")
+    schema = json.loads((SCHEMA_DIRECTORY / f"{version}.json").read_text(encoding="utf-8"))["database"]
+    if schema["version"] != version or schema["identityHash"] != ROOM_IDENTITIES[version]:
+        raise ValueError("Exported Room schema identity mismatch")
     db.execute("PRAGMA foreign_keys = ON")
     for entity in schema["entities"]:
         name = entity["tableName"]
@@ -142,6 +146,15 @@ def create_schema(db):
         db.execute(view["createSql"].replace("${VIEW_NAME}", view["viewName"]))
     for statement in schema["setupQueries"]:
         db.execute(statement)
+    db.execute(f"PRAGMA user_version = {version}")
+
+
+def room_schema(db):
+    version, = db.execute("PRAGMA user_version").fetchone()
+    identity = db.execute("SELECT identity_hash FROM room_master_table WHERE id=42").fetchone()
+    if version not in ROOM_IDENTITIES or identity != (ROOM_IDENTITIES[version],):
+        raise ValueError("Synthetic target schema version and Room identity must match")
+    return version
 
 
 def stage_row(db, table, key_fields=("id",), **row):
@@ -302,6 +315,7 @@ def snapshot(db):
 
 def rehearse(db, fixture):
     """Use only the disposable, empty target created by main or the tests."""
+    target_version = room_schema(db)
     source_format = fixture.get("format")
     header_evidence = {}
     source_counts = {}
@@ -348,7 +362,7 @@ def rehearse(db, fixture):
         if snapshot(db) != before:
             raise RuntimeError("Rollback failed to restore the initial database")
     return {
-        "format": source_format, "source_schema": fixture["schema_version"], "room_schema": 20, **header_evidence,
+        "format": source_format, "source_schema": fixture["schema_version"], "room_schema": target_version, **header_evidence,
         "sheets": {sheet: {"rows": source_counts.get(sheet, len(sheets[sheet])), "mapped": sheet in FIELDS}
                    for sheet in SHEETS},
         **report, "replay_writes": 0, "rollback_verified": True,
@@ -363,6 +377,8 @@ def main():
                         help="also check fixed synthetic versioned plan references from demand rows")
     parser.add_argument("--source-stock-links", action="store_true",
                         help="also check explicit synthetic consumption/movement/batch references")
+    parser.add_argument("--room-schema", choices=sorted(ROOM_IDENTITIES), type=int, default=DEFAULT_ROOM_SCHEMA,
+                        help="use the exact exported schema (default current Room 21)")
     options = parser.parse_args()
     fixture = load_fixture()
     if options.source_event_links or options.source_plan_links or options.source_stock_links:
@@ -376,7 +392,7 @@ def main():
             fixture["format"] = "EG synthetic rehearsal 5"
             fixture["sheets"].update(example_stock_sheets(headers))
     with closing(sqlite3.connect(":memory:")) as db:
-        create_schema(db)
+        create_schema(db, options.room_schema)
         print(json.dumps(rehearse(db, fixture), ensure_ascii=False, indent=2))
 
 

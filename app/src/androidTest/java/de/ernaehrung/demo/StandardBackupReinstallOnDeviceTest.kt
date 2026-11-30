@@ -87,7 +87,7 @@ class StandardBackupReinstallOnDeviceTest {
     private fun openDocument() {
         tap("backup_choose_file")
         picker()
-        openBackupDocumentInPicker(device, fileName)
+        useStandardBackupPicker(device, savedFilename = fileName)
         waitTag("backup_file_selected")
     }
 
@@ -152,7 +152,7 @@ class StandardBackupReinstallOnDeviceTest {
         confirm("Diesen genauen Datenumfang verschlüsselt in einer von mir gewählten Datei speichern")
         tap("backup_export")
         picker()
-        selectDownloadsForBackupExport(device)
+        useStandardBackupPicker(device)
         nameBackupDocumentInPicker(device, fileName)
         waitTag("backup_result")
         compose.onNodeWithTag("backup_result").assertTextContains("Verschlüsselte Sicherung gespeichert", substring = true)

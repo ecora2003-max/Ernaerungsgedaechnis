@@ -15,15 +15,19 @@ ROWS = "b" * 64
 EXPECTED = {harness.APP: "c" * 64, harness.TEST: "d" * 64}
 
 
-class SyntheticAdb:
+class SyntheticAdb(harness.Adb):
     serial = "emulator-5554"
 
     def __init__(self):
+        super().__init__("emulator-5554")
         self.installed = set()
         self.calls = []
-        self.overrides = {("emu", "avd", "name"): harness.REINSTALL_AVD + "\nOK"}
+        self.overrides = {("shell", "getprop", "ro.boot.qemu.avd_name"): harness.REINSTALL_AVD}
         self.pid = 30
         self.stopped = False
+
+    def inventory(self):
+        return self.command("devices", "-l")
 
     def command(self, *args, **options):
         self.calls.append(args)
@@ -32,8 +36,8 @@ class SyntheticAdb:
             if isinstance(value, Exception):
                 raise value
             return value
-        if args == ("devices",):
-            return "List of devices attached\nemulator-5554\tdevice"
+        if args == ("devices", "-l"):
+            return "List of devices attached\nemulator-5554\tdevice product:test transport_id:7"
         if args[:2] == ("shell", "getprop"):
             return "35" if args[2].endswith("sdk") else "1"
         if args[:4] == ("shell", "pm", "list", "users"):
@@ -184,12 +188,18 @@ class ReinstallHarnessTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             suite = {"sourceCommit": SOURCE, "subjectApkSha256": EXPECTED[harness.APP],
-                     "testApkSha256": EXPECTED[harness.TEST], "status": "PASS", "actualSdk": 35, "testSelection": "default"}
+                     "testApkSha256": EXPECTED[harness.TEST], "status": "PASS", "actualSdk": 35, "testSelection": "default",
+                     "serial": "emulator-5554", "adbTransportId": "7"}
             (root / "instrumentation-suite.json").write_text(json.dumps(suite))
+            wrong = SyntheticAdb()
+            wrong.overrides[("devices", "-l")] = "List of devices attached\nemulator-5554 device transport_id:8"
+            with self.assertRaisesRegex(RuntimeError, "Standard suite emulator transport changed"):
+                harness.record_standard_apks(wrong, SOURCE, root)
+            self.assertEqual([("devices", "-l")], wrong.calls)
             first = SyntheticAdb()
             first.installed.update(harness.APKS)
-            name = ("emu", "avd", "name")
-            first.overrides[name] = "test\nOK"
+            name = ("shell", "getprop", "ro.boot.qemu.avd_name")
+            first.overrides[name] = "test"
             harness.record_standard_apks(first, SOURCE, root)
             self.assertFalse(any(call[0] in ("uninstall", "install") for call in first.calls))
             reference = json.loads((root / "backup-reinstall-apks.json").read_text())
@@ -202,7 +212,7 @@ class ReinstallHarnessTest(unittest.TestCase):
                     ("eg_backup_reinstall", dict(reference, avd="eg_backup_reinstall")), ("eg_backup_reinstall", reference),
                 ]:
                     adb = SyntheticAdb()
-                    adb.overrides[name] = avd + "\nOK"
+                    adb.overrides[name] = avd
                     if avd != "test" and evidence == reference:
                         result = harness.checked_run(adb, SOURCE, PROOF, root, Path("aapt2"), evidence)
                         self.assertEqual(result["standardRun"]["installed"], result["installedAfterReinstall"])
@@ -233,7 +243,7 @@ class ReinstallHarnessTest(unittest.TestCase):
         self.assertEqual(result["installedAfterReinstall"], EXPECTED)
 
     def assert_read_only(self, adb):
-        allowed = {("devices",), ("emu", "avd", "name"), ("shell", "getprop", "ro.kernel.qemu"),
+        allowed = {("devices", "-l"), ("shell", "getprop", "ro.boot.qemu.avd_name"), ("shell", "getprop", "ro.kernel.qemu"),
                    ("shell", "getprop", "ro.build.version.sdk"), ("shell", "pm", "list", "users"),
                    ("shell", "am", "get-current-user"), ("shell", "pm", "list", "packages", "-u"),
                    ("shell", "test", "!", "-e", f"/sdcard/Download/EG-reinstall-{PROOF}.egbackup")}
@@ -241,9 +251,9 @@ class ReinstallHarnessTest(unittest.TestCase):
 
     def test_unexpected_device_existing_package_or_document_gets_no_harness_writes(self):
         for package, override in [(harness.APP, {}), (harness.TEST, {}),
-                                  (None, {("devices",): "List of devices attached\nR58AY3\tdevice"}),
-                                  (None, {("devices",): "List of devices attached\nemulator-5556\tdevice"}),
-                                  (None, {("emu", "avd", "name"): "test\nOK"}),
+                                  (None, {("devices", "-l"): "List of devices attached\nR58AY3\tdevice"}),
+                                  (None, {("devices", "-l"): "List of devices attached\nemulator-5556\tdevice"}),
+                                  (None, {("shell", "getprop", "ro.boot.qemu.avd_name"): "test"}),
                                   (None, {("shell", "getprop", "ro.kernel.qemu"): "0"}),
                                   (None, {("shell", "getprop", "ro.build.version.sdk"): "26"}),
                                   (None, {("shell", "am", "get-current-user"): "10"}),
@@ -258,6 +268,69 @@ class ReinstallHarnessTest(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     self.run_fake(adb)
                 self.assert_read_only(adb)
+
+    def test_replacement_after_authorization_cannot_receive_uninstall_or_other_device_commands(self):
+        original = SyntheticAdb()
+        foreign = SyntheticAdb()
+        foreign.installed.update(harness.APKS)
+        preflight = "List of devices attached\nemulator-5554 device product:test transport_id:7"
+        active = "7"
+        hash_reads = 0
+        targeted = []
+
+        def sdk(args, **kwargs):
+            nonlocal active, hash_reads
+            self.assertEqual("adb", args[0])
+            targeted.append(args[1:3])
+            cmd = tuple(args[3:])
+            if args[1:3] == ["-t", "7"] and active == "8":
+                return subprocess.CompletedProcess(args, 1, "", "transport 7 is no longer available")
+            device = original if active == "7" else foreign
+            out = device.command(*cmd)
+            if cmd[:2] == ("shell", "sha256sum") and cmd[-1].endswith(harness.TEST + "/base.apk"):
+                hash_reads += 1
+                if hash_reads == 2:  # The last APK match, immediately before the first full uninstall.
+                    active = "8"
+            return subprocess.CompletedProcess(args, 0, out, "")
+
+        with patch.object(harness.subprocess, "check_output", return_value=preflight) as inventory, \
+             patch.object(harness.subprocess, "run", side_effect=sdk), self.assertRaisesRegex(RuntimeError, "transport 7"):
+            self.run_fake(harness.Adb(original.serial))
+        inventory.assert_called_once_with(["adb", "devices", "-l"], text=True, timeout=6)
+        self.assertTrue(targeted)
+        self.assertTrue(all(pair == ["-t", "7"] for pair in targeted))
+        self.assertEqual([], foreign.calls)
+        self.assertEqual(set(harness.APKS), foreign.installed)
+
+    def test_avd_identity_falls_back_only_on_an_empty_property(self):
+        modern = ("shell", "getprop", "ro.boot.qemu.avd_name")
+        old = ("shell", "getprop", "ro.kernel.qemu.avd_name")
+        for modern_value, old_value, accepted in (
+            ("", harness.REINSTALL_AVD, True),
+            ("", "", False),
+            ("test", harness.REINSTALL_AVD, False),
+            ("bad name", harness.REINSTALL_AVD, False),
+        ):
+            with self.subTest(modern=modern_value, legacy=old_value):
+                adb = SyntheticAdb()
+                adb.overrides.update({modern: modern_value, old: old_value})
+                if accepted:
+                    self.assertEqual("PASS", self.run_fake(adb)["status"])
+                else:
+                    with self.assertRaises(RuntimeError):
+                        self.run_fake(adb)
+                    self.assertFalse(any(call[0] in ("install", "uninstall") for call in adb.calls))
+                self.assertEqual(not modern_value, old in adb.calls)
+
+    def test_ambiguous_or_offline_transport_is_rejected_before_device_access(self):
+        for rows in ["emulator-5554 device", "emulator-5554 offline transport_id:7",
+                     "emulator-5554 device transport_id:7 transport_id:8",
+                     "emulator-5554 device transport_id:7\nemulator-5556 device transport_id:8"]:
+            with self.subTest(rows=rows), patch.object(harness.subprocess, "check_output",
+                    return_value="List of devices attached\n" + rows), patch.object(harness.subprocess, "run") as sdk:
+                with self.assertRaises(RuntimeError):
+                    self.run_fake(harness.Adb("emulator-5554"))
+                sdk.assert_not_called()
 
     def test_airplane_mode_must_be_enabled_before_installation(self):
         adb = SyntheticAdb()

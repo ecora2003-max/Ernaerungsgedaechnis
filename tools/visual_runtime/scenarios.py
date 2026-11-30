@@ -189,7 +189,20 @@ BARCODE_HISTORY = Scenario(
     ).split()),
     ("barcode_history_details_scroll_begin",),
 )
+UNIDENTIFIED_MEAL = Scenario(
+    "unidentified-meal", "de.ernaehrung.demo.VisualUnidentifiedMealOnDeviceTest",
+    "recordUnidentifiedMealsWithUnknownAmountAndMeasuredVolume",
+    tuple("neutral_" + suffix for suffix in (
+        "launch_begin home_ready more_tap menu_ready nutrition_tap empty_day_ready editor_open unidentified_ready "
+        "description_edit unknown_draft_ready unconfirmed_book rejection_ready first_consent first_consent_ready "
+        "first_book unknown_meal_ready new_operation second_draft_ready volume_edit unit_required_ready "
+        "unit_tap volume_approved unit_correct fresh_consent_ready second_consent second_consent_ready "
+        "second_book measured_meal_ready back_tap menu_restored reopen_tap reopened_day_ready "
+        "meal_inspect measured_value_ready gaps_scroll_begin gap_fold_ready gaps_tap coverage_ready"
+    ).split()),
+    ("neutral_gaps_scroll_begin",),
+)
 SCENARIOS = {scenario.name: scenario for scenario in (
     CATALOG, BACKUP, FITNESS, CATALOG_IME_SCROLL, BODY_CORRECTION, WORKOUT_HISTORY,
-    PLANNING_SHOPPING, RECEIPT_REVIEW, RECIPE_CHECKPOINT, NUTRITION_DIARY, SHOPPING_BUDGET_UNRESOLVED, DATA_QUALITY_HANDOFF, RECIPE_PIECE_REVIEW, TIMED_FEFO_MEAL, HOME_TASKS, BARCODE_HISTORY,
+    PLANNING_SHOPPING, RECEIPT_REVIEW, RECIPE_CHECKPOINT, NUTRITION_DIARY, SHOPPING_BUDGET_UNRESOLVED, DATA_QUALITY_HANDOFF, RECIPE_PIECE_REVIEW, TIMED_FEFO_MEAL, HOME_TASKS, BARCODE_HISTORY, UNIDENTIFIED_MEAL,
 )}

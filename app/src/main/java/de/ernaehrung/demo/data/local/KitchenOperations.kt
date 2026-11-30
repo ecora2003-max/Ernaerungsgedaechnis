@@ -15,7 +15,9 @@ data class RecipeInput(val name: String, val yieldPortions: Long, val ingredient
     /** Null retains the original manual/import API's meal-prep flag and retry digest. */
     val mealPrep: Boolean? = null,
     /** Whole minutes supplied by the user; null is unknown, zero is explicit. */
-    val activeMinutes: Int? = null,val totalMinutes: Int? = null)
+    val activeMinutes: Int? = null,val totalMinutes: Int? = null,
+    /** Explicit weight of one portion in thousandths of a gram, independently of recipe yield. */
+    val portionWeightGrams: Long? = null)
 data class ProductionInput(val recipeVersionId: String, val actualPortions: Long, val allocations: List<Allocation>,
     val locationId: String, val date: String, val storageChecked: Boolean, val storageNote: String,
     val release: ReleaseStatus = ReleaseStatus.UNCHECKED, val deviationNote: String? = null,
@@ -34,6 +36,7 @@ internal class KitchenOperations(private val db: FoodDatabase, private val now: 
     ): String = db.withTransaction {
         require(input.name.isNotBlank() && reason.isNotBlank()) { "Rezeptname und Änderungsgrund fehlen." }
         Amounts.positive(input.yieldPortions)
+        input.portionWeightGrams?.let(Amounts::positive)
         require(input.activeMinutes == null || input.activeMinutes >= 0) { "Aktive Zubereitungszeit darf nicht negativ sein." }
         require(input.totalMinutes == null || input.totalMinutes >= 0) { "Gesamte Zubereitungszeit darf nicht negativ sein." }
         require(input.activeMinutes == null || input.totalMinutes == null || input.activeMinutes <= input.totalMinutes) {
@@ -55,11 +58,12 @@ internal class KitchenOperations(private val db: FoodDatabase, private val now: 
             require(recipeId != null && expectedVersionId.isNotBlank()) { "Konkrete Vorgängerfassung für die Rezeptkorrektur fehlt." }
             fingerprint("RECIPE_EXPECTED_VERSION_V1",timedHash,expectedVersionId)
         }
-        val hash = if (approvalBasisDigest == null) currentHash else {
+        val weightHash = input.portionWeightGrams?.let { fingerprint("RECIPE_PORTION_WEIGHT_V1", currentHash, it) } ?: currentHash
+        val hash = if (approvalBasisDigest == null) weightHash else {
             require(approvalBasisDigest.matches(Regex("[0-9a-f]{64}"))) {
                 "Ungültiger Rezept-Freigabedigest."
             }
-            fingerprint("RECIPE_DRAFT_APPROVAL_BOUND_V1", currentHash, approvalBasisDigest)
+            fingerprint("RECIPE_DRAFT_APPROVAL_BOUND_V1", weightHash, approvalBasisDigest)
         }
         replay(dao, key, hash)?.let { return@withTransaction it }
         // One physical timestamp for the recipe, its version and the operation.
@@ -94,7 +98,7 @@ internal class KitchenOperations(private val db: FoodDatabase, private val now: 
         val version = id()
         if (previous == null) dao.insertRecipe(RecipeEntity(identity, recordedAt))
         dao.insertRecipeVersion(RecipeVersionEntity(version, identity, (previous?.revision ?: 0) + 1, input.name.trim(),
-            input.yieldPortions, null, input.steps, input.activeMinutes, input.totalMinutes, input.mealPrep ?: true, input.storageInstructions, input.safetySource, Quality.UNKNOWN, recordedAt, reason))
+            input.yieldPortions, input.portionWeightGrams, input.steps, input.activeMinutes, input.totalMinutes, input.mealPrep ?: true, input.storageInstructions, input.safetySource, Quality.UNKNOWN, recordedAt, reason))
         resolvedIngredients.forEachIndexed { position, (ingredient, product) ->
             dao.insertIngredient(RecipeIngredientEntity(version, position, product.id, ingredient.amount, product.baseUnit, ingredient.note))
         }

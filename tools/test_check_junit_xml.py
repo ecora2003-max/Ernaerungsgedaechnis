@@ -62,7 +62,7 @@ class JunitAuditTest(unittest.TestCase):
 
     def test_replacing_historical_case_and_blank_id_rejected(self):
         self.fixture(other_ids=("newlyInventedCase",))
-        with self.assertRaisesRegex(ValueError, "required historical host identities missing"):
+        with self.assertRaisesRegex(ValueError, "required historical or mandatory new host identities missing"):
             self.audit()
         self.fixture(other_ids=(" ",))
         with self.assertRaisesRegex(ValueError, "empty, mismatched or duplicate"):
@@ -81,4 +81,37 @@ class JunitAuditTest(unittest.TestCase):
         root.find("testcase").set("classname", "wrong.Class")
         ET.ElementTree(root).write(path)
         with self.assertRaisesRegex(ValueError, "mismatched"):
+            self.audit()
+
+    def test_schema21_requires_exact_new_migration_and_all_new_regressions(self):
+        # This small runner's setUp patches the historical minimum; use the authentic
+        # baseline and mandatory manifest to verify the production requirement itself.
+        with patch.object(check, "MIN_HOST_CASES", 1119):
+            earlier = check.required_host_cases(20)
+            later = check.required_host_cases(21)
+        self.assertEqual(17, len(later - earlier))
+        exact_migration = (MIGRATION, "upgradeFromPublishedV20PreservesSelfLinkedMealsAllocationsAndOriginalRetryAfterRollback")
+        self.assertIn(exact_migration, later)
+        self.assertIn(("de.ernaehrung.demo.BackupRoomTest",
+                       "unidentifiedMealArchiveRequiresItsOwnOperationAndNoAllocationMovementOrPlanLink"), later)
+        self.fixture((1, 2, 3), ("ordinary",))
+        with self.assertRaisesRegex(ValueError, "mandatory new host identities missing"):
+            check.audit(self.root, 4, self.required | {exact_migration})
+
+    def test_nested_failure_or_duplicate_outcome_not_hidden_by_output(self):
+        self.fixture()
+        path = self.root / f"TEST-{OTHER}.xml"
+        tree = ET.parse(path)
+        node = tree.getroot().find("testcase")
+        ET.SubElement(ET.SubElement(node, "system-out"), "failure")
+        tree.write(path)
+        with self.assertRaisesRegex(ValueError, "unexpected testcase content"):
+            self.audit()
+        self.fixture()
+        tree = ET.parse(path)
+        node = tree.getroot().find("testcase")
+        ET.SubElement(node, "failure")
+        ET.SubElement(node, "failure")
+        tree.write(path)
+        with self.assertRaisesRegex(ValueError, "conflicting testcase outcomes"):
             self.audit()

@@ -106,6 +106,7 @@ private fun RecipeEditor(state: LocalDataState, blocked: Boolean, key: String, m
     var mealPrep by rememberSaveable { mutableStateOf(false) }
     var name by rememberSaveable { mutableStateOf("") }
     var portions by rememberSaveable { mutableStateOf("") }
+    var portionWeight by rememberSaveable { mutableStateOf("") }
     var steps by rememberSaveable { mutableStateOf("") }
     var activeMinutes by rememberSaveable { mutableStateOf("") }
     var totalMinutes by rememberSaveable { mutableStateOf("") }
@@ -120,6 +121,7 @@ private fun RecipeEditor(state: LocalDataState, blocked: Boolean, key: String, m
         expectedVersionId = previous?.id
         mealPrep = previous?.mealPrep ?: false
         name = previous?.name.orEmpty(); portions = previous?.yieldPortions?.let(Amounts::format).orEmpty()
+        portionWeight = previous?.portionWeightGrams?.let(Amounts::format).orEmpty()
         steps = previous?.steps.orEmpty(); reason = ""
         activeMinutes = previous?.activeMinutes?.toString().orEmpty()
         totalMinutes = previous?.totalMinutes?.toString().orEmpty()
@@ -138,6 +140,8 @@ private fun RecipeEditor(state: LocalDataState, blocked: Boolean, key: String, m
         }
         Field("Rezeptname", name, { name = it }, modifier = Modifier.testTag("recipe_editor_name"))
         Field("Soll-Portionen des ganzen Rezepts", portions, { portions = it })
+        Field("Gemessenes Gewicht pro Portion in g · optional", portionWeight, { portionWeight = it },
+            modifier = Modifier.testTag("recipe_editor_portion_weight"))
         Check("Als Meal-Prep-Rezept kennzeichnen",mealPrep) { mealPrep = it }
         Text("Die Kennzeichnung ist keine Prüfung von Haltbarkeit, Lagerraum oder Eignung zum Einfrieren.")
         Text("Zeiten für den gesamten Rezeptansatz in ganzen Minuten. Leere Felder bleiben unbekannt; ausdrücklich 0 bleibt 0.")
@@ -166,12 +170,14 @@ private fun RecipeEditor(state: LocalDataState, blocked: Boolean, key: String, m
             val recipeName = name; val yield = portions; val description = steps; val change = reason
             val prepFlag = mealPrep; val expected = expectedVersionId
             val activeText = activeMinutes; val totalText = totalMinutes
+            val weightText = portionWeight
             val storageText = storageInstructions; val safetyText = safetySource
             val ingredients = versions.zip(quantities).toList(); val identity = recipeId.takeIf { it.isNotEmpty() }
             model.save(key) { saveRecipe(key, RecipeInput(recipeName, Amounts.parse(yield),
                 ingredients.map { (id, text) -> RecipeItemInput(id, text.takeIf { it.isNotBlank() }?.let(Amounts::parse)) },
                 description,storageText.takeIf(String::isNotBlank),safetyText.takeIf(String::isNotBlank),mealPrep = prepFlag,
-                activeMinutes = optionalRecipeMinutes(activeText),totalMinutes = optionalRecipeMinutes(totalText)), identity, change,expectedVersionId = expected) }
+                activeMinutes = optionalRecipeMinutes(activeText),totalMinutes = optionalRecipeMinutes(totalText),
+                portionWeightGrams = weightText.takeIf(String::isNotBlank)?.let(Amounts::parse)), identity, change,expectedVersionId = expected) }
         }
     }
 }

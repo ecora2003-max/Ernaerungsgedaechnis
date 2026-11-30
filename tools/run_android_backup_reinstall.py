@@ -75,9 +75,25 @@ def inspect_apk_pair(aapt2):
 class Adb:
     def __init__(self, serial):
         self.serial = serial
+        self.transport = None
+
+    def inventory(self):
+        return subprocess.check_output(["adb", "devices", "-l"], text=True, timeout=6)
+
+    def bind(self):
+        require(self.transport is None and re.fullmatch(r"emulator-[0-9]+", self.serial),
+                "Expected one unbound disposable emulator")
+        lines = [line.strip() for line in self.inventory().splitlines() if line.strip()]
+        require(len(lines) == 2 and lines[0] == "List of devices attached", "Exactly one emulator is required")
+        columns = lines[1].split()
+        ids = [col.removeprefix("transport_id:") for col in columns[2:] if col.startswith("transport_id:")]
+        require(columns[:2] == [self.serial, "device"] and len(ids) == 1 and re.fullmatch(r"[1-9][0-9]*", ids[0]),
+                "Missing or ambiguous selected emulator transport")
+        self.transport = ids[0]
 
     def command(self, *args, timeout=30, allow_missing=False):
-        result = subprocess.run(["adb", "-s", self.serial, *args], text=True, capture_output=True, timeout=timeout)
+        require(self.transport is not None, "Select the original emulator transport before device access")
+        result = subprocess.run(["adb", "-t", self.transport, *args], text=True, capture_output=True, timeout=timeout)
         if result.returncode and not (allow_missing and result.returncode == 1 and not result.stdout.strip() and not result.stderr.strip()):
             raise RuntimeError(f"adb {args[0]} failed ({result.returncode}): {result.stderr or result.stdout}")
         return result.stdout.strip()
@@ -132,8 +148,7 @@ def run_phase(adb, phase, proof, source, directory):
 
 
 def proof_run(adb, source, proof, directory, expected):
-    devices = [line.split() for line in adb.command("devices").splitlines()[1:] if line.strip()]
-    require(devices == [[adb.serial, "device"]] and re.fullmatch(r"emulator-\d+", adb.serial), "Exactly one emulator is required")
+    adb.bind()
     require(adb.command("shell", "getprop", "ro.kernel.qemu") == "1"
             and adb.command("shell", "getprop", "ro.build.version.sdk") == "35", "Expected a disposable API 35 emulator")
     require(avd_name(adb) == REINSTALL_AVD, "Unexpected reinstall AVD name")
@@ -184,7 +199,7 @@ def proof_run(adb, source, proof, directory, expected):
     require(checked["digest"] == seed["digest"] and restored["pid"] != checked["pid"], "Post-restart retry changed the original state")
     require(device_hash(adb, document) == encrypted, "The external original changed")
     return {"format": "android-standard-backup-reinstall-v1", "status": "PASS", "sourceCommit": source, "proofId": proof,
-            "actualSdk": 35, "serial": adb.serial, "apkSha256": expected, "encryptedFileSha256": encrypted,
+            "actualSdk": 35, "serial": adb.serial, "adbTransportId": adb.transport, "apkSha256": expected, "encryptedFileSha256": encrypted,
             "installedBeforeUninstall": source_apks, "installedAfterReinstall": fresh_apks,
             "mainPidBefore": before, "mainPidAfter": after, "phases": [seed, restored, checked]}
 
@@ -200,19 +215,28 @@ def expected_source(checkout):
 
 
 def avd_name(adb):
-    lines = adb.command("emu", "avd", "name").splitlines()
-    require(len(lines) == 2 and lines[1] == "OK" and re.fullmatch(r"[A-Za-z0-9_.-]+", lines[0]), "Cannot identify running AVD")
-    return lines[0]
+    # ADB's emulator-console command takes a serial. Read the Android 35 boot
+    # property through the bound transport, including when the serial is reused.
+    name = adb.command("shell", "getprop", "ro.boot.qemu.avd_name")
+    if not name:
+        # Older property from AOSP DevicePropertyNames; still the same bound transport.
+        name = adb.command("shell", "getprop", "ro.kernel.qemu.avd_name")
+    require(re.fullmatch(r"[A-Za-z0-9_.-]+", name), "Cannot identify running AVD")
+    return name
 
 
 def record_standard_apks(adb, source, diagnostics):
     suite = json.loads((diagnostics / "instrumentation-suite.json").read_text())
     require(suite.get("status") == "PASS" and suite.get("sourceCommit") == source and suite.get("actualSdk") == 35
             and suite.get("testSelection") == "default", "A passing full API 35 suite on this head is required")
+    adb.bind()
+    require((suite.get("serial"), suite.get("adbTransportId")) == (adb.serial, adb.transport),
+            "Standard suite emulator transport changed")
     built = {APP: suite["subjectApkSha256"], TEST: suite["testApkSha256"]}
     installed = {pkg: installed_hash(adb, pkg) for pkg in APKS}
     require(installed == built, "Standard AVD has a different APK pair than its suite")
-    record = {"sourceCommit": source, "avd": avd_name(adb), "installed": installed}
+    record = {"sourceCommit": source, "avd": avd_name(adb), "installed": installed,
+              "serial": adb.serial, "adbTransportId": adb.transport}
     (diagnostics / "backup-reinstall-apks.json").write_text(json.dumps(record, indent=2) + "\n")
 
 

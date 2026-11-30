@@ -8,10 +8,11 @@ python3 tools/sheets_rehearsal/rehearse.py --source-event-links
 python3 tools/sheets_rehearsal/rehearse.py --source-plan-links
 python3 tools/sheets_rehearsal/rehearse.py --source-stock-links
 python3 tools/sheets_rehearsal/source_shopping_prices.py
+python3 tools/sheets_rehearsal/source_ingredient_versions.py
 python3 -m unittest discover -s tools/sheets_rehearsal
 ```
 
-[§25 der Gesamtplanung](../../docs/product/Gesamtplanung-2026-10-30.txt) belegt die Quellversion 1.1.0 und 23 Blattnamen. Die Datenzeilen sind vollständig synthetisch. Format 2 nutzt für Lager die zehn belegten Überschriften aus dem [Quellspaltenvertrag](../../docs/SHEETS_SOURCE_CONTRACT.md); die fünf übrigen Projektionen verwenden eigene Testspalten. Der Probelauf liest die lokale Fixture und das [exportierte Room-20-Schema](../../app/schemas/de.ernaehrung.demo.data.local.FoodDatabase/20.json). SQLite führt dessen Tabellen-, Index- und Fremdschlüsseldefinitionen im Arbeitsspeicher aus.
+[§25 der Gesamtplanung](../../docs/product/Gesamtplanung-2026-10-30.txt) belegt die Quellversion 1.1.0 und 23 Blattnamen. Die Datenzeilen sind vollständig synthetisch. Format 2 nutzt für Lager die zehn belegten Überschriften aus dem [Quellspaltenvertrag](../../docs/SHEETS_SOURCE_CONTRACT.md); die fünf übrigen Projektionen verwenden eigene Testspalten. Der Probelauf liest die lokale Fixture und das [aktuell exportierte Room-21-Schema](../../app/schemas/de.ernaehrung.demo.data.local.FoodDatabase/21.json). Mit `--room-schema 20` wird der unveränderte historische [Export](../../app/schemas/de.ernaehrung.demo.data.local.FoodDatabase/20.json) verwendet. SQLite führt die tatsächlichen Tabellen-, Index- und Fremdschlüsseldefinitionen im Arbeitsspeicher aus; Quell- und Zielprojektion, Wiederholung und Rollback werden für beide Versionen getrennt geprüft.
 
 | Blatt in der Testfixture | Erprobte Zuordnung |
 | --- | --- |
@@ -39,3 +40,5 @@ Die synthetischen Regeln verlangen je Blatt eindeutige Textschlüssel und für j
 Der bisherige Probelauf mit Format 1 bleibt für ältere synthetische Eingaben verfügbar und erhält keinen Nachweis für die Lager-Kopfzeile. Offen bleiben Wertetypen und Schlüsselregeln der Quelle, der Abgleich der fachlichen Daten sowie eine separat bestätigte Produktivübernahme mit geprüftem Rückweg. Die Probe überträgt keine Daten an Sheets oder an eine App-Datenbank.
 
 `source_shopping_prices.py` prüft ein eigenständiges synthetisches Beispiel mit den belegten Kopfzeilen von `Einkauf` und `Preise`. Verweist eine Position auf eine `Preis_ID`, müssen Preiszeile und Position dieselbe `Artikel_Version_ID` haben. Im Gegenbeispiel gehört der gewählte Preis zur Fassung `01`, die Einkaufsposition aber zur Fassung `1`. Beide Fassungen kommen vor. Eine leere Preisreferenz wird gesondert gezählt, auch wenn es einen Preis zur gleichen Fassung gibt. Die Probe vergleicht Textschlüssel, zählt die übrigen belegten Felder und gibt ausschließlich Anzahlen aus. Die tatsächlichen Schlüsselregeln der Quelle bleiben offen. Die Prüfung liest weder Quelldaten noch Preise aus einer Datenbank und erzeugt keine Einkaufs- oder Budgetbuchung.
+
+`source_ingredient_versions.py` prüft synthetische Zutatenzeilen mit den belegten Kopfzeilen von `Zutaten`, `Rezepte` und `Artikel`. Jede `Rezept_Version_ID` muss im Rezeptblatt, jede `Artikel_Version_ID` im Artikelblatt vorkommen. Derselbe Textschlüssel darf in beiden Blättern stehen. Mehrere Zutatenzeilen dürfen dasselbe Paar referenzieren. Gleichlautende Namen, die Zeilenreihenfolge und eine geplante Menge liefern keine Versionsidentität. Der Bericht enthält nur Anzahlen. Die Probe ordnet keine Room-Zutatenpositionen zu und erzeugt keine Rezept-, Bestands- oder Verzehrbuchungen.

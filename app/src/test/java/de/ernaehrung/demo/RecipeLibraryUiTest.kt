@@ -2,6 +2,9 @@ package de.ernaehrung.demo
 
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.text.AnnotatedString
+import androidx.room.withTransaction
 import de.ernaehrung.demo.data.local.*
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -25,6 +28,65 @@ class RecipeLibraryUiTest {
         compose.onNodeWithTag(label).performScrollTo().performClick()
         compose.onNodeWithTag("choose_$id").performScrollTo().performClick()
     }
+
+    @Test fun editingOnlyTheStepsPreservesTheMeasuredPortionWeightOfTheLoadedVersion() = runBlocking {
+        val db = FoodDatabase.localSandbox(compose.activity.applicationContext)
+        val dao = db.foodDao()
+        val store = FoodStore(db)
+        val token = UUID.randomUUID().toString()
+        val product = store.rememberProduct("$token-product", ProductInput("Testzutat"))
+        val name = "Portionsgewicht $token"
+        val old = store.saveRecipe("$token-recipe", RecipeInput(name, 2_000,
+            listOf(RecipeItemInput(product, 100_000)), "Rühren"))
+        // Historical databases and backups can already contain this optional weight in thousandths of a gram.
+        db.withTransaction {
+            db.openHelper.writableDatabase.execSQL("UPDATE recipe_versions SET portionWeightGrams = ? WHERE id = ?",
+                arrayOf(312_500L, old))
+        }
+        val original = requireNotNull(dao.recipeVersion(old))
+        assertEquals(312_500L, original.portionWeightGrams)
+        val before = dao.operationCount()
+        val batches = dao.planningBatches()
+        val meals = dao.activeConsumptionCount()
+
+        compose.onNodeWithTag("workspace_tab_MORE").performClick()
+        compose.onNodeWithTag("workspace_go_KITCHEN").performScrollTo().performClick()
+        waitTag("recipe_library_search")
+        tap("Rezept speichern / neue Version")
+        choose("Rezept bearbeiten", original.recipeId)
+        compose.onNodeWithText("Zubereitungsschritte").performScrollTo().performTextReplacement("Langsam rühren")
+        compose.onNodeWithText("Änderungsgrund des Rezepts").performScrollTo().performTextReplacement("Schritt präzisiert")
+        compose.onNodeWithTag("Rezept lokal speichern").performScrollTo().performClick()
+        compose.waitUntil(25_000) { runBlocking { dao.latestRecipeVersion(original.recipeId)?.revision == 2 } }
+        val latest = requireNotNull(dao.latestRecipeVersion(original.recipeId))
+        assertEquals("Langsam rühren", latest.steps)
+        assertEquals(312_500L, latest.portionWeightGrams)
+        assertEquals(original, dao.recipeVersion(old))
+
+        tap("Rezept speichern / neue Version")
+        tap("Zeiten und Aufbewahrung · $name")
+        compose.onNodeWithTag("recipe_portion_weight_library_${latest.id}").performScrollTo()
+            .assertTextContains("312,5 g", substring = true)
+
+        compose.onNodeWithTag("Neuen Vorgang beginnen").performScrollTo().performClick()
+        tap("Rezept speichern / neue Version")
+        choose("Rezept bearbeiten", "")
+        val weight = compose.onNodeWithTag("recipe_editor_portion_weight", useUnmergedTree = true)
+        weight.assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
+        choose("Rezept bearbeiten", original.recipeId)
+        weight.assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("312,5")))
+        weight.performScrollTo().performTextReplacement("")
+        compose.onNodeWithText("Änderungsgrund des Rezepts").performScrollTo().performTextReplacement("Messwert zurückgenommen")
+        compose.onNodeWithTag("Rezept lokal speichern").performScrollTo().performClick()
+        compose.waitUntil(25_000) { runBlocking { dao.latestRecipeVersion(original.recipeId)?.revision == 3 } }
+        val cleared = requireNotNull(dao.latestRecipeVersion(original.recipeId))
+        assertNull(cleared.portionWeightGrams)
+        assertEquals(312_500L, dao.recipeVersion(latest.id)!!.portionWeightGrams)
+        assertEquals(before + 2, dao.operationCount())
+        assertEquals(batches, dao.planningBatches())
+        assertEquals(meals, dao.activeConsumptionCount())
+    }
+
     @Test fun currentRecipeSearchFiltersLiveStockAndHandsOffWithoutCookingWhileStaleEditsRequireExplicitReload() = runBlocking {
         val db = FoodDatabase.localSandbox(compose.activity.applicationContext)
         val store = FoodStore(db)

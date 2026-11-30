@@ -42,7 +42,8 @@ class SyntheticPersistenceInstrumentation : AndroidJUnitRunner() {
             "de.ernaehrung.demo.VisualRecipePieceReviewOnDeviceTest",
             "de.ernaehrung.demo.VisualTimedFefoMealOnDeviceTest",
             "de.ernaehrung.demo.VisualWorkspaceHomeTasksOnDeviceTest",
-            "de.ernaehrung.demo.VisualBarcodeHistoryOnDeviceTest")
+            "de.ernaehrung.demo.VisualBarcodeHistoryOnDeviceTest",
+            "de.ernaehrung.demo.VisualUnidentifiedMealOnDeviceTest")
         if (request.getString("eg_live_source") == "true") {
             require(request.getString("class") == liveClass) { "Explicit live test class required" }
         } else request.putString("notClass", listOfNotNull(request.getString("notClass"), liveClass).filter { it.isNotBlank() }.joinToString(","))

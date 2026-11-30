@@ -1,0 +1,290 @@
+package de.ernaehrung.demo
+
+import android.app.Activity
+import android.net.ConnectivityManager
+import android.os.Build
+import android.os.SystemClock
+import android.provider.Settings
+import android.util.Log
+import android.view.KeyEvent
+import android.view.WindowInsets
+import androidx.room.Room
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.BySelector
+import androidx.test.uiautomator.Configurator
+import androidx.test.uiautomator.StaleObjectException
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.UiObject2
+import de.ernaehrung.demo.data.local.*
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class VisualUnidentifiedMealOnDeviceTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val target = instrumentation.targetContext
+    private val device = UiDevice.getInstance(instrumentation)
+    private val pkg = target.packageName
+    private val editor get() = By.pkg(pkg).clazz("android.widget.EditText")
+    private val approve = "Tatsächlich gegessen · lokal speichern"
+    private val book = "Verzehr lokal buchen"
+    private fun text(label: String) = By.pkg(pkg).text(label)
+    private fun contains(label: String) = By.pkg(pkg).textContains(label)
+    private fun mark(event: String) = Log.i("EG_VISUAL", "neutral_$event ${SystemClock.elapsedRealtimeNanos()}")
+
+    private fun requireRecordingEmulator() {
+        assertEquals("true", InstrumentationRegistry.getArguments().getString("eg_visual_runtime"))
+        assertEquals(35, Build.VERSION.SDK_INT)
+        assertEquals("1", device.executeShellCommand("getprop ro.kernel.qemu").trim())
+        assertTrue(device.displayHeight > device.displayWidth)
+        for (key in listOf(Settings.Global.WINDOW_ANIMATION_SCALE, Settings.Global.TRANSITION_ANIMATION_SCALE,
+            Settings.Global.ANIMATOR_DURATION_SCALE)) {
+            assertEquals(key, 1f, Settings.Global.getFloat(target.contentResolver, key, -1f), 0f)
+        }
+        instrumentation.uiAutomation.adoptShellPermissionIdentity(android.Manifest.permission.ACCESS_NETWORK_STATE)
+        try {
+            assertNull(target.getSystemService(ConnectivityManager::class.java).activeNetwork)
+        } finally {
+            instrumentation.uiAutomation.dropShellPermissionIdentity()
+        }
+    }
+
+    private fun reveal(first: BySelector, down: Boolean = true, alternative: BySelector? = null,
+                       requireSwipe: Boolean = false): UiObject2 {
+        val deadline = SystemClock.uptimeMillis() + 15_000
+        var swipedInDirection = false
+        do {
+            try {
+                val area = device.awaitVisualNode(By.pkg(pkg).scrollable(true), 5_000) {
+                    it.visibleBounds.width() > device.displayWidth / 2
+                }.visibleBounds
+                val found = listOfNotNull(first, alternative).firstNotNullOfOrNull { selector ->
+                    device.findObjects(selector).firstOrNull { !it.visibleBounds.isEmpty }
+                }
+                val row = found?.visibleBounds
+                if (found != null && row != null && row.top >= area.top + 2 && row.bottom <= area.bottom - 2) {
+                    assertTrue("Expected a physical scroll to $first, down=$down", !requireSwipe || swipedInDirection)
+                    return found
+                }
+                val forward = if (row == null) down else row.top >= area.top + 2
+                val high = area.top + area.height() / 5
+                val low = area.bottom - area.height() / 5
+                assertTrue(device.swipe(area.centerX(), if (forward) low else high, area.centerX(), if (forward) high else low, 28))
+                if (forward == down) swipedInDirection = true
+                device.waitForIdle(180)
+            } catch (_: StaleObjectException) {
+                // Re-read bounds when an animated layout replaces its accessibility nodes.
+            }
+        } while (SystemClock.uptimeMillis() < deadline)
+        throw AssertionError("Could not reveal $first while scrolling down=$down")
+    }
+
+    private fun tap(node: UiObject2) {
+        val point = node.visibleCenter
+        assertTrue(device.click(point.x, point.y))
+    }
+
+    private fun ime(scenario: ActivityScenario<Activity>, expected: Boolean) {
+        val deadline = SystemClock.uptimeMillis() + 5_000
+        do {
+            var visible: Boolean? = null
+            scenario.onActivity { visible = it.window.decorView.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) }
+            if (visible == expected) return
+            SystemClock.sleep(50)
+        } while (SystemClock.uptimeMillis() < deadline)
+        throw AssertionError("Expected keyboard visible=$expected")
+    }
+
+    private fun edit(scenario: ActivityScenario<Activity>, selector: BySelector, value: String, label: String, down: Boolean = true) {
+        tap(reveal(selector, down, alternative = editor.hintContains(label)))
+        device.awaitVisualNode(editor.focused(true), 5_000)
+        ime(scenario, true)
+        assertTrue(device.pressKeyCode(KeyEvent.KEYCODE_A, KeyEvent.META_CTRL_ON))
+        device.executeShellCommand("input text $value")
+        device.awaitVisualNode(editor.focused(true).textContains(value), 5_000)
+        device.pressBack()
+        ime(scenario, false)
+    }
+
+    private fun choice(label: String, selected: Boolean) = device.awaitVisualNode(text(label), 5_000) { item ->
+        item.selfOrAncestorMatches { it.isClickable && it.isEnabled } &&
+            item.selfOrAncestorMatches { it.isSelected || it.isCheckable && it.isChecked } == selected
+    }
+
+    private fun consent(checked: Boolean, down: Boolean = true): UiObject2 {
+        reveal(text(approve), down)
+        return device.awaitVisualNode(text(approve), 5_000) { item ->
+            item.selfOrAncestorMatches { it.isCheckable && it.isChecked == checked }
+        }
+    }
+
+    private fun visibleQuantity(value: String) {
+        val label = reveal(text("Menge")).visibleBounds
+        device.awaitVisualNode(text(value), 5_000) {
+            val bounds = it.visibleBounds
+            bounds.left >= label.right && label.top < bounds.bottom && label.bottom > bounds.top
+        }
+    }
+
+    @Test fun recordUnidentifiedMealsWithUnknownAmountAndMeasuredVolume() = runBlocking {
+        requireRecordingEmulator()
+        val db = FoodDatabase.localSandbox(target)
+        val dao = db.foodDao()
+        val store = FoodStore(db)
+        val day = AppCalendar.today().toString()
+        val unknownLabel = "Bistroessen"
+        val measuredLabel = "Bistrogetraenk"
+        val nameField = "Mahlzeit / Beschreibung"
+        val amountField = "Gegessene Menge · optional"
+        val unknownFood = "Artikel unbekannt · ohne Zuordnung"
+        val gapFold = "Weitere Tagesnährwerte & Datenqualität"
+        suspend fun assertCounts(meals: Int) {
+            assertEquals(meals, dao.operationCount())
+            assertEquals(meals, dao.activeConsumptionCount())
+            db.openHelper.readableDatabase.query("SELECT (SELECT COUNT(*) FROM products) + (SELECT COUNT(*) FROM consumption_allocations)").use {
+                assertTrue(it.moveToFirst())
+                assertEquals(0L, it.getLong(0))
+            }
+            assertTrue(dao.allVersions().isEmpty())
+            assertTrue(dao.planningBatches().isEmpty())
+            assertTrue(dao.stockMovementSnapshotRows().isEmpty())
+        }
+        assertCounts(0)
+        val config = Configurator.getInstance()
+        val usualIdle = config.waitForIdleTimeout
+        try {
+            config.waitForIdleTimeout = 200
+            mark("launch_begin")
+            ActivityScenario.launch<Activity>(requireNotNull(target.packageManager.getLaunchIntentForPackage(pkg))).use { scenario ->
+                try {
+                    device.awaitVisualNode(text("Bekannte Produkte: 0"), 10_000)
+                    mark("home_ready")
+                    mark("more_tap")
+                    tap(device.awaitVisualNode(text("Mehr"), 5_000))
+                    device.awaitVisualNode(text("Deine Arbeitsbereiche"), 8_000)
+                    mark("menu_ready")
+                    mark("nutrition_tap")
+                    tap(reveal(text("Ernährung")))
+                    reveal(text("0 aktive Verzehre"))
+                    mark("empty_day_ready")
+                    mark("editor_open")
+                    tap(reveal(text("Tatsächlichen Verzehr erfassen")))
+                    tap(reveal(text(unknownFood)))
+                    reveal(text("Beschreibung genügt. Ohne Artikelzuordnung bleiben die Nährwerte unbekannt."))
+                    mark("unidentified_ready")
+                    mark("description_edit")
+                    edit(scenario, text(nameField), unknownLabel, nameField)
+                    consent(false)
+                    assertCounts(0)
+                    mark("unknown_draft_ready")
+                    mark("unconfirmed_book")
+                    tap(reveal(text(book)))
+                    reveal(contains("Nicht gespeichert. Tatsächlichen Verzehr bestätigen."), down = false)
+                    assertCounts(0)
+                    mark("rejection_ready")
+                    mark("first_consent")
+                    tap(consent(false))
+                    consent(true)
+                    mark("first_consent_ready")
+                    mark("first_book")
+                    tap(reveal(text(book)))
+                    reveal(text("Kein Artikel zugeordnet"))
+                    visibleQuantity("Unbekannt")
+                    val first = store.dayNutrition(day).meals.single()
+                    assertEquals(unknownLabel, first.event.meal)
+                    assertNull(first.event.productVersionId)
+                    assertNull(first.event.amount)
+                    assertNull(first.unit)
+                    assertCounts(1)
+                    mark("unknown_meal_ready")
+                    mark("new_operation")
+                    tap(reveal(text("Neuen Vorgang beginnen"), down = false))
+                    consent(false)
+                    assertCounts(1)
+                    mark("second_draft_ready")
+                    mark("volume_edit")
+                    edit(scenario, editor.textContains(unknownLabel), measuredLabel, nameField, down = false)
+                    edit(scenario, text(amountField), "125", amountField)
+                    reveal(text(book))
+                    device.awaitVisualNode(text(book), 5_000) { it.selfOrAncestorMatches { node -> !node.isEnabled } }
+                    assertCounts(1)
+                    mark("unit_required_ready")
+                    mark("unit_tap")
+                    tap(reveal(text("g"), down = false))
+                    choice("g", true)
+                    tap(consent(false))
+                    consent(true)
+                    mark("volume_approved")
+                    mark("unit_correct")
+                    tap(reveal(text("ml"), down = false))
+                    choice("ml", true)
+                    consent(false)
+                    assertCounts(1)
+                    mark("fresh_consent_ready")
+                    mark("second_consent")
+                    tap(consent(false))
+                    consent(true)
+                    mark("second_consent_ready")
+                    mark("second_book")
+                    tap(reveal(text(book)))
+                    reveal(text("125 ml"))
+                    assertCounts(2)
+                    mark("measured_meal_ready")
+                    mark("back_tap")
+                    tap(device.awaitVisualNode(By.pkg(pkg).desc("Zurück"), 5_000))
+                    device.awaitVisualNode(text("Mehr"), 5_000) { item ->
+                        item.selfOrAncestorMatches { it.isSelected }
+                    }
+                    device.awaitVisualMenuAction(text("Ernährung"), 5_000)
+                    mark("menu_restored")
+                    mark("reopen_tap")
+                    tap(reveal(text("Ernährung")))
+                    reveal(text("2 aktive Verzehre"))
+                    mark("reopened_day_ready")
+                    mark("meal_inspect")
+                    reveal(text(measuredLabel))
+                    reveal(text("125 ml"))
+                    val reopened = Room.databaseBuilder(target, FoodDatabase::class.java, FoodDatabase.TEST_DATABASE_NAME).build()
+                    try {
+                        val report = FoodStore(reopened).dayNutrition(day)
+                        assertEquals(DayStatus.PARTIAL, report.status)
+                        assertEquals(first, report.meals.single { it.event.id == first.event.id })
+                        val measured = report.meals.single { it.event.meal == measuredLabel }
+                        assertNull(measured.event.productVersionId)
+                        assertEquals(125_000L, measured.event.amount)
+                        assertEquals(BaseUnit.MILLILITRE, measured.unit)
+                        assertTrue(measured.nutrition.values.values.all { it.gaps == setOf(NutritionGap.UNIDENTIFIED_FOOD) })
+                        assertTrue(report.totals.values.values.all {
+                            it.knownAmount == null && it.missingCount == 2 &&
+                                it.gaps == setOf(NutritionGap.UNIDENTIFIED_FOOD, NutritionGap.UNKNOWN_AMOUNT)
+                        })
+                    } finally { reopened.close() }
+                    mark("measured_value_ready")
+                    mark("gaps_scroll_begin")
+                    reveal(text(gapFold), down = false, requireSwipe = true)
+                    mark("gap_fold_ready")
+                    mark("gaps_tap")
+                    tap(reveal(text(gapFold)))
+                    val foodGap = "Für mindestens eine Mahlzeit ist kein Artikel zugeordnet."
+                    val amountGap = "Mindestens eine Menge ist ungeklärt."
+                    reveal(text(foodGap))
+                    reveal(text(amountGap))
+                    device.awaitVisualNode(text(foodGap), 5_000)
+                    assertCounts(2)
+                    mark("coverage_ready")
+                } finally {
+                    device.preserveVisualFrameStats(target)
+                }
+                device.recordVisualPostroll()
+            }
+        } finally {
+            config.waitForIdleTimeout = usualIdle
+        }
+        Unit
+    }
+}
