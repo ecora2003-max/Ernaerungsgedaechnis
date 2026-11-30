@@ -134,14 +134,32 @@ def read_cases(report_dir, started=None, *, since_ns=0):
             continue
         suite = ET.parse(path).getroot()
         nodes = suite.findall("testcase")
+        if any(child.tag not in ("properties", "testcase", "system-out", "system-err")
+               for child in suite):
+            raise ValueError(f"Unexpected or nested JUnit suite content in {path.name}")
+        for child in suite:
+            if child.tag == "properties":
+                if any(prop.tag != "property" or len(prop) for prop in child):
+                    raise ValueError(f"Unexpected JUnit properties in {path.name}")
+            elif child.tag != "testcase" and len(child):
+                raise ValueError(f"Nested JUnit output in {path.name}")
         if suite.tag != "testsuite" or int(suite.attrib["tests"]) != len(nodes):
             raise ValueError(f"Invalid original test count in {path.name}")
         outcomes = {"failure": 0, "error": 0, "skipped": 0}
         for node in nodes:
-            name = node.attrib["classname"] + "#" + node.attrib["name"]
+            parts = (node.attrib["classname"], node.attrib["name"])
+            if any(not part or part.strip() != part or "#" in part for part in parts):
+                raise ValueError(f"Invalid original testcase identity in {path.name}")
+            name = "#".join(parts)
+            if any(child.tag not in ("failure", "error", "skipped", "system-out", "system-err")
+                   or len(child) for child in node):
+                raise ValueError(f"Unexpected or nested testcase content: {name}")
+            results = [child.tag for child in node if child.tag in outcomes]
+            if len(results) > 1:
+                raise ValueError(f"Conflicting testcase outcomes: {name}")
             if name in cases:
                 raise ValueError(f"Duplicate result for {name}")
-            outcome = next((key for key in outcomes if node.find(key) is not None), "passed")
+            outcome = results[0] if results else "passed"
             if outcome != "passed":
                 outcomes[outcome] += 1
             cases[name] = outcome
@@ -152,10 +170,39 @@ def read_cases(report_dir, started=None, *, since_ns=0):
     return reports, cases
 
 
+NATIVE_BASELINE = Path(__file__).with_name("native_junit_required_332.json")
+
+
+def baseline_cases(api):
+    raw = json.loads(NATIVE_BASELINE.read_text())
+    if raw.get("format") != "eg-native-junit-baseline-v1":
+        raise ValueError("Unknown native JUnit baseline format")
+    rows = raw[f"api{api}"]["requiredCases"]
+    if (not isinstance(rows, list) or not rows or len(rows) != len(set(rows))
+            or any(not isinstance(case, str) or case.strip() != case or case.count("#") != 1
+                   or not all(case.split("#")) for case in rows)):
+        raise ValueError(f"Invalid native baseline for API {api}")
+    return set(rows)
+
+
+NEUTRAL_MEAL_CASE = "de.ernaehrung.demo.NutritionDayConfirmationOnDeviceTest#restaurantMealWithKnownVolumeAndUnidentifiedFoodPersistsOfflineWithoutCatalogOrStockEffects"
+
+
+def require_api26_default(cases):
+    historical = baseline_cases(26)
+    if len(historical) != 40:
+        raise ValueError("Expected all 40 historical API26 identities")
+    required = historical | {NEUTRAL_MEAL_CASE}
+    if len(required) != 41 or set(cases) != required:
+        raise ValueError(f"Incomplete default API 26 suite: missing {sorted(required - set(cases))}; "
+                         f"unexpected {sorted(set(cases) - required)}")
+
+
 # Mandatory acceptance regressions must be present even when a partial
 # report still exceeds the historical suite-size lower bound.
-MIN_DEFAULT_API35_CASES = 76
-REQUIRED_API35_CASES = {
+MIN_DEFAULT_API35_CASES = 77
+REQUIRED_API35_CASES = baseline_cases(35) | {
+    NEUTRAL_MEAL_CASE,
     "de.ernaehrung.demo.ProductSourceReviewOnDeviceTest#editedLookupCannotKeepTheSourceOrAnOldPackAliasWithoutFreshReview",
     "de.ernaehrung.demo.MultiBatchMealOnDeviceTest#preciseMealUsesHistoricallyReviewedBatchAndLocationAfterAClockEdit",
     "de.ernaehrung.demo.RecognitionOnDeviceTest#bundledMlKitSeparatesPrintedCountPriceAndTotalOnOneMerchandiseLine",
@@ -172,6 +219,10 @@ REQUIRED_API35_CASES = {
     "de.ernaehrung.demo.BodyRawHistoryOnDeviceTest#overlappingRawPointsFromSevenGroupsCanBeReadSeparatelyAfterCorrection",
     "de.ernaehrung.demo.BodyRawHistoryOnDeviceTest#earlierMediansShowTheirOwnWindowSampleAndRangeWithoutBridgingSourcesOrMissingDays",
 }
+
+
+if len(baseline_cases(35)) != 75 or len(REQUIRED_API35_CASES) != MIN_DEFAULT_API35_CASES:
+    raise ValueError("Expected all 75 historical API35 identities plus mandatory new tests")
 
 
 def main():

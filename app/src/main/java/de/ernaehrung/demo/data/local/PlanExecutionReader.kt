@@ -49,7 +49,7 @@ internal class ExecutionLedger private constructor(private val dao: FoodDao, val
             val reversed = dao.reversal(id) != null
             actuals[id] = when (op?.kind) {
                 "CONSUMPTION" -> dao.consumptionForOperation(id)?.let { meal ->
-                    val product = dao.version(meal.productVersionId)
+                    val product = meal.productVersionId?.let { dao.version(it) }
                     product?.let { ActualExecution(id, op.kind, meal.date, meal.meal, meal.amount?.takeIf { it in 1..Amounts.MAX },
                         it.baseUnit, it.id, null, reversed) }
                 }

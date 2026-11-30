@@ -76,6 +76,57 @@ class NutritionDatabaseTest {
         assertEquals(before.snapshot, store.dayNutrition(day).snapshot)
         assertEquals(v, store.dayNutrition(day).meals.single().event.productVersionId)
     }
+    @Test fun unidentifiedMealsHaveNoInventedVersionUnitNutritionStockOrPlanningExecution() = runBlocking {
+        val unknown = ReportedMealInput(day, "  Mittag außer Haus  ", quality = Quality.ESTIMATED, note = "Rezept unbekannt")
+        rejects { store.recordUnidentifiedMeal("denied", unknown, false) }
+        rejects { store.recordUnidentifiedMeal("unit-only", unknown.copy(reportedUnit = BaseUnit.GRAM), true) }
+        rejects { store.recordUnidentifiedMeal("amount-only", unknown.copy(amount = 5_000L), true) }
+        rejects { store.recordUnidentifiedMeal("zero", unknown.copy(amount = 0, reportedUnit = BaseUnit.GRAM), true) }
+        rejects { store.recordUnidentifiedMeal("wrong-day", unknown.copy(occurredAt = 0L), true) }
+        assertEquals(0, dao.operationCount())
+        val id = store.recordUnidentifiedMeal("meal", unknown, true)
+        val single = store.dayNutrition(day).meals.single()
+        assertEquals(id, single.event.id)
+        assertNull(single.event.productVersionId)
+        assertNull(single.event.amount)
+        assertNull(single.unit)
+        assertEquals("Mittag außer Haus", single.event.meal)
+        assertTrue(single.nutrition.values.values.all { it.knownAmount == null && it.missingCount == 1 &&
+            it.gaps == setOf(NutritionGap.UNIDENTIFIED_FOOD, NutritionGap.UNKNOWN_AMOUNT) })
+        suspend fun dayDetails() = DataQualityReader(db) { 1_800_000_000_000L }.read().issues.single { it.id == "day:$day" }.details
+        assertTrue(dayDetails().contains("1 tatsächlich erfasster Verzehr; Pläne zählen nicht als Zufuhr."))
+        assertEquals(id, FoodStore(db) { error("Replay must precede the clock") }.recordUnidentifiedMeal("meal", unknown, true))
+        val measured = unknown.copy(amount = 125_000, reportedUnit = BaseUnit.MILLILITRE)
+        rejects { store.recordUnidentifiedMeal("meal", measured, true) }
+        val measuredId = store.recordUnidentifiedMeal("glass", measured, true)
+        assertEquals(measuredId, store.recordUnidentifiedMeal("glass", measured, true))
+        val measuredNutrition = store.dayNutrition(day).meals.single { it.event.id == measuredId }.nutrition
+        assertTrue(measuredNutrition.values.values.all { it.knownAmount == null && it.missingCount == 1 &&
+            it.gaps == setOf(NutritionGap.UNIDENTIFIED_FOOD) })
+        rejects { store.recordUnidentifiedMeal("glass", measured.copy(reportedUnit = BaseUnit.GRAM), true) }
+        assertTrue(dao.allVersions().isEmpty())
+        assertTrue(dao.stockMovementSnapshotRows().isEmpty())
+        val version = product("known-zero", 0.0)
+        eat("known", version, 100_000)
+        val report = store.dayNutrition(day)
+        equal("0", report.totals[Nutrient.ENERGY])
+        assertEquals(2, report.totals[Nutrient.ENERGY].missingCount)
+        assertTrue(dayDetails().contains("3 tatsächlich erfasste Verzehre; Pläne zählen nicht als Zufuhr."))
+        store.setDayStatus("closed", day, DayStatus.COMPLETE, report.snapshot, true)
+        store.reverse("correction", ReversalInput("meal", day, "Nachträglich korrigiert"), true)
+        assertEquals(DayStatus.PARTIAL, store.dayNutrition(day).status)
+        assertEquals(1, store.dayNutrition(day).totals[Nutrient.ENERGY].missingCount)
+        assertEquals(Source.USER, dao.consumption(measuredId)!!.source)
+        assertTrue(dao.movements("correction").isEmpty())
+        val plan = store.savePlan("plan", PlanInput("Tatsächlicher Vergleich", day, day, listOf(
+            PlanEntryInput("position", day, PlanKind.DIRECT_CONSUMPTION, version, amount = 10_000, unit = BaseUnit.GRAM)), "Planung"))
+        val entry = dao.allPlannedEntries().single { it.planId == plan }
+        val execution = store.planExecution(entry.id)
+        assertTrue(execution.candidates.none { it.operationId == "glass" })
+        rejects { store.linkPlanExecution("link", LinkPlanExecutionInput(entry.id, "glass", execution.status.snapshot, "Geprüft", true), true) }
+        assertTrue(dao.allPlanExecutions().isEmpty())
+    }
+
     @Test fun unknownQuantityAndMissingNutrientsKeepKnownSubtotalsWithoutFalseZeros() = runBlocking {
         val known = product("known"); val missing = product("missing", null)
         eat("known-meal", known, 100_000); eat("unknown-energy", missing, 50_000); eat("unknown-amount", known, null)
@@ -180,7 +231,7 @@ class NutritionDatabaseTest {
             val before = store.dayNutrition(day); db.close()
             db = Room.databaseBuilder(context, FoodDatabase::class.java, filename).build(); store = FoodStore(db)
             assertEquals(before, store.dayNutrition(day)); equal("132", store.dayNutrition(day).totals[Nutrient.ENERGY])
-            assertEquals(20, db.openHelper.readableDatabase.version)
+            assertEquals(21, db.openHelper.readableDatabase.version)
         } finally { db.close(); context.deleteDatabase(filename) }
     }
 }

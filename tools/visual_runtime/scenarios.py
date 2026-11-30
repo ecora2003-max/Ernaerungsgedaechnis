@@ -178,7 +178,18 @@ HOME_TASKS = Scenario(
     ).split()),
     ("home_tasks_list_scroll_begin",),
 )
+BARCODE_HISTORY = Scenario(
+    "barcode-history", "de.ernaehrung.demo.VisualBarcodeHistoryOnDeviceTest",
+    "openHistoricalAliasAndInspectCurrentWithoutCopyingTheScannedCode",
+    tuple("barcode_history_" + suffix for suffix in (
+        "launch_begin home_ready scan_tap scan_ready input_tap ime_visible code_input_begin code_ready "
+        "ime_hide ime_hidden lookup_tap match_ready historical_tap historical_ready old_pack_begin old_pack_ready "
+        "old_source_begin old_source_ready read_only_begin read_only_ready details_tap nutrient_ready details_scroll_begin switch_ready "
+        "current_tap current_ready blank_barcode_begin blank_barcode_ready current_pack_begin current_pack_ready unconfirmed_begin unconfirmed_ready back_begin unchanged_home"
+    ).split()),
+    ("barcode_history_details_scroll_begin",),
+)
 SCENARIOS = {scenario.name: scenario for scenario in (
     CATALOG, BACKUP, FITNESS, CATALOG_IME_SCROLL, BODY_CORRECTION, WORKOUT_HISTORY,
-    PLANNING_SHOPPING, RECEIPT_REVIEW, RECIPE_CHECKPOINT, NUTRITION_DIARY, SHOPPING_BUDGET_UNRESOLVED, DATA_QUALITY_HANDOFF, RECIPE_PIECE_REVIEW, TIMED_FEFO_MEAL, HOME_TASKS,
+    PLANNING_SHOPPING, RECEIPT_REVIEW, RECIPE_CHECKPOINT, NUTRITION_DIARY, SHOPPING_BUDGET_UNRESOLVED, DATA_QUALITY_HANDOFF, RECIPE_PIECE_REVIEW, TIMED_FEFO_MEAL, HOME_TASKS, BARCODE_HISTORY,
 )}

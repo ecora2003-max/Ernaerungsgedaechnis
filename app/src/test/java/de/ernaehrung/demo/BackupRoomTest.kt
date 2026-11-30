@@ -67,6 +67,43 @@ class BackupRoomTest {
         })
     })
 
+    @Test fun unidentifiedMealArchiveRequiresItsOwnOperationAndNoAllocationMovementOrPlanLink() = runBlocking {
+        val report = ReportedMealInput(day, "Essen außer Haus", 125_000, BaseUnit.MILLILITRE, quality = Quality.ESTIMATED)
+        val neutral = store.recordUnidentifiedMeal("neutral", report, true)
+        val archive = capture(false)
+        val mealTable = "consumption_events"
+        suspend fun rejectBeforeWrite(invalid: BackupArchive) {
+            rejected { destination.validateBackupForPreview(invalid, appId, digest(invalid)) }
+            rejected { restore(invalid) }
+        }
+        rejectBeforeWrite(change(archive, mealTable, "reportedUnit", BackupCell.Unknown, neutral))
+        rejectBeforeWrite(change(archive, mealTable, "amount", BackupCell.Integer(0), neutral))
+        rejectBeforeWrite(change(archive, mealTable, "source", BackupCell.Text("LABEL"), neutral))
+        val otherMeal = requireNotNull(source.foodDao().consumptionForOperation("meal"))
+        rejectBeforeWrite(change(archive, mealTable, "correctsId", BackupCell.Text(otherMeal.id), neutral))
+        rejectBeforeWrite(change(archive, "operations", "kind", BackupCell.Text("PRICE"), "neutral"))
+        rejectBeforeWrite(change(archive, "operations", "resultId", BackupCell.Text("another"), "neutral"))
+        rejectBeforeWrite(change(archive, "operations", "fingerprint", BackupCell.Text("wrong"), "neutral"))
+        rejectBeforeWrite(change(archive, "stock_movements", "operationId", BackupCell.Text("neutral")))
+        val allocation = change(archive, "consumption_allocations", "consumptionId", BackupCell.Text(neutral))
+        rejectBeforeWrite(allocation.copy(tables = allocation.tables.map { if (it.name == "stock_movements") it.copy(rows = emptyList()) else it }))
+        val withLink = archive.copy(tables = archive.tables.map { table ->
+            if (table.name != "plan_executions") table else table.copy(rows = listOf(table.columns.map { column -> when (column) {
+                "actualOperationId" -> BackupCell.Text("neutral")
+                "revision", "assigned" -> BackupCell.Integer(1L)
+                "previousId" -> BackupCell.Unknown
+                else -> BackupCell.Text("synthetic")
+            } }))
+        })
+        rejectBeforeWrite(withLink)
+        for (old in 13..20) rejectBeforeWrite(publishedBackupFixture(archive, old))
+        assertEquals(BackupRestoreStatus.RESTORED, restore(archive).status)
+        assertEquals(BackupRestoreStatus.ALREADY_PRESENT, restore(archive).status)
+        assertEquals(neutral, destination.recordUnidentifiedMeal("neutral", report, true))
+        assertEquals(store.dayNutrition(day), destination.dayNutrition(day))
+        assertTrue(target.foodDao().movements("neutral").isEmpty())
+    }
+
     @Test fun fullEncryptedRestorePreservesOriginalIdsNullZeroDecimalsReviewsAndHistoryButDoesNotEnableAProvider() = runBlocking {
         val before = source.foodDao().operationCount()
         val archive = capture(); assertEquals(56, archive.tables.size)
@@ -143,10 +180,17 @@ class BackupRoomTest {
     }
 
     @Test fun pinnedPublishedThirteenThroughNineteenArchivesGainOnlyEmptyExtraDomainsAndKeepOriginalRetryDigest(): Unit = runBlocking {
+        val provider = SyntheticExtraSource()
+        store.authorizeHealthExtra("extra-permission", HealthExtraSelection(HealthExtraKind.entries.toSet()), provider, true)
+        store.syncHealthExtra("extra-read", provider)
+        val extraRows = source.healthExtraDao().latest()
+        val extraSamples = source.healthExtraDao().latestSamples()
+        assertTrue(extraRows.isNotEmpty() && extraSamples.isNotEmpty())
         val full = capture()
         val pins = mapOf(13 to "ddbdbf0fb475ae9d3a5c9a40b4284aa3", 14 to "adf43266f88da0de1632891687871124",
             15 to "f0276403a772111cf77efeaf250b4b2b", 16 to "e2d5d92fe1b98be4adaf09fc57288228",
-            17 to "ac53ed935c0fb8f4986777c82f6cdfb5", 18 to "ee216143184cd60023a7c45e8dd1db92", 19 to "8f344563dbaf81105d195b506157c252")
+            17 to "ac53ed935c0fb8f4986777c82f6cdfb5", 18 to "ee216143184cd60023a7c45e8dd1db92", 19 to "8f344563dbaf81105d195b506157c252",
+            20 to "116f8038c5cdfc021c1a113b53022b17")
         for ((version, pin) in pins) {
             target.close(); target = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), FoodDatabase::class.java).build()
             destination = FoodStore(target) { at }
@@ -158,6 +202,14 @@ class BackupRoomTest {
             assertEquals(BackupRestoreStatus.ALREADY_PRESENT, restore(archive, "same-original").status)
             target.healthDao().runs(FitnessHealthPolicy.SAMSUNG_PACKAGE).forEach {
                 assertNull(it.workoutDurationMillis); assertNull(it.workoutExternalId); assertNull(it.workoutDurationStatus); assertNull(it.workoutDurationAttempt)
+            }
+            if (version == 20) {
+                assertEquals(extraRows, target.healthExtraDao().latest())
+                assertEquals(extraSamples, target.healthExtraDao().latestSamples())
+                assertFalse(target.healthExtraDao().state()!!.enabled)
+            } else {
+                assertTrue(target.healthExtraDao().latest().isEmpty())
+                assertTrue(target.healthExtraDao().latestSamples().isEmpty())
             }
             assertFalse(target.healthDao().state(FitnessHealthPolicy.SAMSUNG_PACKAGE)!!.enabled)
         }

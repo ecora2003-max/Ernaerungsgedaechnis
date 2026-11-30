@@ -229,6 +229,8 @@ exit 17
 
     def test_default_api35_rejects_large_but_incomplete_report(self):
         required = sorted(evidence.REQUIRED_API35_CASES)
+        self.assertEqual(75, len(evidence.baseline_cases(35)))
+        self.assertTrue(evidence.baseline_cases(35) <= set(required))
         synthetic = [f"de.example.DeviceTest#case{i}" for i in range(evidence.MIN_DEFAULT_API35_CASES - len(required))]
         def report_names(names):
             cases = "".join(
@@ -242,6 +244,36 @@ exit 17
         self.assertEqual(self.run_proof(sdk="35")["status"], "PASS")
         report_names(synthetic + required[:-1] + ["de.example.DeviceTest#replacement"])
         self.assertEqual(self.run_proof(sdk="35")["status"], "INVALID_EVIDENCE")
+
+    def test_api26_default_requires_every_historical_identity_not_just_the_count(self):
+        historical = evidence.baseline_cases(26)
+        self.assertEqual(40, len(historical))
+        required = historical | {evidence.NEUTRAL_MEAL_CASE}
+        self.assertEqual(41, len(required))
+        evidence.require_api26_default(required)
+        with self.assertRaisesRegex(ValueError, "Incomplete default API 26 suite"):
+            evidence.require_api26_default(historical)
+        victim = sorted(required)[0]
+        replacement = (required - {victim}) | {"de.example.DeviceTest#substitutedCase"}
+        with self.assertRaisesRegex(ValueError, "Incomplete default API 26 suite"):
+            evidence.require_api26_default(replacement)
+
+    def test_unknown_nested_or_conflicting_native_results_cannot_pass(self):
+        scenarios = [
+            '<testcase classname="de.example.DeviceTest" name="scenario"><rerunFailure/></testcase>',
+            '<testcase classname="de.example.DeviceTest" name="scenario"><system-out><failure/></system-out></testcase>',
+            '<testcase classname="de.example.DeviceTest" name="scenario"><failure/><skipped/></testcase>',
+            '<testcase classname=" de.example.DeviceTest" name="scenario"/>',
+            '<testcase classname="de.example.DeviceTest" name="scenario"/><testsuite/>',
+            '<testcase classname="de.example.DeviceTest" name="scenario"/><properties><testcase/></properties>',
+        ]
+        for nodes in scenarios:
+            with self.subTest(nodes=nodes):
+                self.report.write_text(
+                    '<testsuite tests="1" errors="0" failures="0" skipped="0">' + nodes + '</testsuite>')
+                result = self.run_proof(selected="de.example.DeviceTest#scenario")
+                self.assertEqual("INVALID_EVIDENCE", result["status"])
+                self.assertFalse(any("uninstall" in args for args in self.calls))
 
     def test_bad_original_counts_fail(self):
         self.report_case("failure")

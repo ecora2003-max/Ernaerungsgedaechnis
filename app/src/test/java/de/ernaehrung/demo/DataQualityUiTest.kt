@@ -59,6 +59,8 @@ class DataQualityUiTest {
         store.consume("$token-meal", ConsumptionInput(old, day, "Synthetisch tatsächlich erfasst", 100_000), true)
         store.setDayStatus("$token-day", day, DayStatus.COMPLETE, store.dayNutrition(day).snapshot, true)
         val scan = store.saveReceiptScan("$token-scan", "QUALITAETSTEST\n19.06.2019\nWARE 1,00\nSUMME 1,00", "MANUAL_TEXT")
+        val location = store.addLocation("$token-location", "Synthetisches Testlager", true)
+        store.receive("$token-batch", BatchInput(old, location, 100_000), true)
         val authBefore = db.healthDao().state("com.sec.android.app.shealth")
         val healthBefore = db.healthDao().history("com.sec.android.app.shealth")
         val bodyBefore = db.bodyDao().versions()
@@ -68,6 +70,9 @@ class DataQualityUiTest {
             val before = db.foodDao().operationCount()
             tap("workspace_tab_MORE"); tap("workspace_go_QUALITY")
             waitTag("quality_issue_product:$old")
+            compose.onNodeWithTag("quality_scope").assertTextEquals(
+                "1 aktuelles Produkt · 1 Charge mit aktivem Bestand · 1 belegter Ernährungstag")
+            compose.onNodeWithTag("quality_count_PRODUCT").assertTextEquals("Produktnährwerte: 1 offener Prüfpunkt")
             compose.onNodeWithTag("quality_issue_product:$old").performScrollTo().assertTextEquals(input.name)
             assertEquals(before, db.foodDao().operationCount())
             tap("quality_category_RECEIPT"); tap("quality_open_scan:$scan")
@@ -94,6 +99,7 @@ class DataQualityUiTest {
             assertEquals(before + 1, afterSave)
             tap("workspace_back"); waitTag("quality_count_PRODUCT")
             compose.waitUntil(25_000) { compose.onAllNodesWithTag("quality_issue_product:$old").fetchSemanticsNodes().isEmpty() }
+            compose.onNodeWithTag("quality_count_PRODUCT").assertTextEquals("Produktnährwerte: 0 offene Prüfpunkte")
             assertTrue(store.dataQuality().first().issues.none { it.category == DataQualityCategory.PRODUCT && it.argument == identity })
             tap("quality_category_DAY"); tap("quality_open_day:$day")
             waitTag("day_ENERGY")

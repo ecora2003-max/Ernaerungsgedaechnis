@@ -4,6 +4,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import de.ernaehrung.demo.data.local.*
 import de.ernaehrung.demo.data.fitness.*
 import kotlinx.coroutines.runBlocking
@@ -66,20 +68,49 @@ object PublishedDatabaseMigrationFixture {
                 if (fromVersion >= 17) seedV17(old)
                 if (fromVersion >= 18) seedV18(old)
                 if (fromVersion >= 19) seedV19(old)
+                if (fromVersion >= 20) seedV20(old)
                 old.version = fromVersion
                 snapshot { old.rawQuery(it, null) }
             }
-            assertEquals(when (fromVersion) { 1 -> 22; 2 -> 25; 3 -> 26; 4 -> 28; 5 -> 29; 6 -> 32; 7 -> 35; 8 -> 36; 9 -> 39; 10 -> 41; 13 -> 45; 14 -> 46; 15 -> 49; 16 -> 50; 17 -> 51; 18, 19 -> 52; else -> 44 }, before.size)
+            assertEquals(when (fromVersion) { 1 -> 22; 2 -> 25; 3 -> 26; 4 -> 28; 5 -> 29; 6 -> 32; 7 -> 35; 8 -> 36; 9 -> 39; 10 -> 41; 13 -> 45; 14 -> 46; 15 -> 49; 16 -> 50; 17 -> 51; 18, 19 -> 52; 20 -> 56; else -> 44 }, before.size)
             assertTrue("All old modules have representative records", before.values.all { it.isNotEmpty() })
+            if (fromVersion == 20) {
+                val interrupted = object : Migration(20, 21) {
+                    override fun migrate(db: SupportSQLiteDatabase) {
+                        FoodMigrations.MIGRATION_20_21.migrate(db)
+                        throw IllegalStateException("Injected interruption after the complete meal table rebuild")
+                    }
+                }
+                val candidate = Room.databaseBuilder(context, FoodDatabase::class.java, name).addMigrations(interrupted).build()
+                val failure = try { runCatching { candidate.openHelper.writableDatabase }.exceptionOrNull() }
+                    finally { candidate.close() }
+                assertTrue(generateSequence(failure) { it.cause }.any { it.message?.contains("Injected interruption") == true })
+                SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).use { old ->
+                    assertEquals(20, old.version)
+                    assertEquals(before, snapshot { old.rawQuery(it, null) })
+                    old.rawQuery("PRAGMA foreign_key_check", null).use { assertEquals(0, it.count) }
+                }
+            }
             upgraded = Room.databaseBuilder(context, FoodDatabase::class.java, name)
-                .addMigrations(FoodMigrations.MIGRATION_1_2, FoodMigrations.MIGRATION_2_3, FoodMigrations.MIGRATION_3_4, FoodMigrations.MIGRATION_4_5, FoodMigrations.MIGRATION_5_6, FoodMigrations.MIGRATION_6_7, FoodMigrations.MIGRATION_7_8, FoodMigrations.MIGRATION_8_9, FoodMigrations.MIGRATION_9_10, FoodMigrations.MIGRATION_10_11, FoodMigrations.MIGRATION_11_12, FoodMigrations.MIGRATION_12_13, FoodMigrations.MIGRATION_13_14, FoodMigrations.MIGRATION_14_15, FoodMigrations.MIGRATION_15_16, FoodMigrations.MIGRATION_16_17, FoodMigrations.MIGRATION_17_18, FoodMigrations.MIGRATION_18_19, FoodMigrations.MIGRATION_19_20).build()
-            val sql = upgraded.openHelper.writableDatabase // Room validates the complete migrated schema against v20.
+                .addMigrations(FoodMigrations.MIGRATION_1_2, FoodMigrations.MIGRATION_2_3, FoodMigrations.MIGRATION_3_4, FoodMigrations.MIGRATION_4_5, FoodMigrations.MIGRATION_5_6, FoodMigrations.MIGRATION_6_7, FoodMigrations.MIGRATION_7_8, FoodMigrations.MIGRATION_8_9, FoodMigrations.MIGRATION_9_10, FoodMigrations.MIGRATION_10_11, FoodMigrations.MIGRATION_11_12, FoodMigrations.MIGRATION_12_13, FoodMigrations.MIGRATION_13_14, FoodMigrations.MIGRATION_14_15, FoodMigrations.MIGRATION_15_16, FoodMigrations.MIGRATION_16_17, FoodMigrations.MIGRATION_17_18, FoodMigrations.MIGRATION_18_19, FoodMigrations.MIGRATION_19_20, FoodMigrations.MIGRATION_20_21).build()
+            val sql = upgraded.openHelper.writableDatabase // Room validates the complete migrated schema against v21.
             assertEquals(before, snapshot { sql.query(it) })
             sql.query("PRAGMA foreign_key_check").use { assertEquals(0, it.count) }
-            assertEquals(20, sql.version)
-            assertNull(upgraded.healthExtraDao().state())
-            assertTrue(upgraded.healthExtraDao().latest().isEmpty())
-            assertTrue(upgraded.healthExtraDao().latestSamples().isEmpty())
+            assertEquals(21, sql.version)
+            if (fromVersion == 20) {
+                assertEquals(false, upgraded.healthExtraDao().state()?.enabled)
+                assertEquals("extra-v20", upgraded.healthExtraDao().latest().single().externalId)
+                assertEquals(64L, upgraded.healthExtraDao().latestSamples().single().bpm)
+                assertEquals("old-meal-predecessor", upgraded.foodDao().consumption("meal")!!.correctsId)
+            } else {
+                assertNull(upgraded.healthExtraDao().state())
+                assertTrue(upgraded.healthExtraDao().latest().isEmpty())
+                assertTrue(upgraded.healthExtraDao().latestSamples().isEmpty())
+            }
+            sql.query("SELECT COUNT(*) FROM consumption_events WHERE productVersionId IS NULL OR reportedUnit IS NOT NULL").use {
+                assertTrue(it.moveToFirst())
+                assertEquals(0, it.getInt(0))
+            }
             assertEquals(if (fromVersion >= 15) 2 else 0, upgraded.nutritionGoalDao().versions().size)
             assertEquals(if (fromVersion >= 15) 2 else 0, upgraded.nutritionGoalDao().values().size)
             assertEquals(if (fromVersion >= 16) 2 else 0,upgraded.personalRestrictionDao().history().size)
@@ -198,9 +229,9 @@ object PublishedDatabaseMigrationFixture {
             assertEquals(50_000L, dao.balance("batch")); assertEquals(100_000L, dao.balance(moved))
             upgraded.close()
             upgraded = Room.databaseBuilder(context, FoodDatabase::class.java, name)
-                .addMigrations(FoodMigrations.MIGRATION_1_2, FoodMigrations.MIGRATION_2_3, FoodMigrations.MIGRATION_3_4, FoodMigrations.MIGRATION_4_5, FoodMigrations.MIGRATION_5_6, FoodMigrations.MIGRATION_6_7, FoodMigrations.MIGRATION_7_8, FoodMigrations.MIGRATION_8_9, FoodMigrations.MIGRATION_9_10, FoodMigrations.MIGRATION_10_11, FoodMigrations.MIGRATION_11_12, FoodMigrations.MIGRATION_12_13, FoodMigrations.MIGRATION_13_14, FoodMigrations.MIGRATION_14_15, FoodMigrations.MIGRATION_15_16, FoodMigrations.MIGRATION_16_17, FoodMigrations.MIGRATION_17_18, FoodMigrations.MIGRATION_18_19, FoodMigrations.MIGRATION_19_20).build()
+                .addMigrations(FoodMigrations.MIGRATION_1_2, FoodMigrations.MIGRATION_2_3, FoodMigrations.MIGRATION_3_4, FoodMigrations.MIGRATION_4_5, FoodMigrations.MIGRATION_5_6, FoodMigrations.MIGRATION_6_7, FoodMigrations.MIGRATION_7_8, FoodMigrations.MIGRATION_8_9, FoodMigrations.MIGRATION_9_10, FoodMigrations.MIGRATION_10_11, FoodMigrations.MIGRATION_11_12, FoodMigrations.MIGRATION_12_13, FoodMigrations.MIGRATION_13_14, FoodMigrations.MIGRATION_14_15, FoodMigrations.MIGRATION_15_16, FoodMigrations.MIGRATION_16_17, FoodMigrations.MIGRATION_17_18, FoodMigrations.MIGRATION_18_19, FoodMigrations.MIGRATION_19_20, FoodMigrations.MIGRATION_20_21).build()
             assertEquals(100_000L, upgraded.foodDao().balance(moved))
-            assertEquals(when (fromVersion) { 1 -> 4; 2 -> 8; 3 -> 9; 4 -> 10; 5 -> 13; 6 -> 16; 7 -> 19; 13 -> 21; 14, 15, 16, 17 -> 22; 18, 19 -> 23; else -> 20 }, upgraded.foodDao().operationCount())
+            assertEquals(when (fromVersion) { 1 -> 4; 2 -> 8; 3 -> 9; 4 -> 10; 5 -> 13; 6 -> 16; 7 -> 19; 13 -> 21; 14, 15, 16, 17 -> 22; 18, 19 -> 23; 20 -> 25; else -> 20 }, upgraded.foodDao().operationCount())
             val legacy = upgraded.foodDao().plan("plan")!!
             assertEquals("plan", legacy.seriesId); assertNull(legacy.title)
             val newPlan = FoodStore(upgraded).savePlan("new-plan", PlanInput("Überarbeitet", legacy.startsOn, legacy.endsOn,
@@ -233,6 +264,25 @@ object PublishedDatabaseMigrationFixture {
             'Selbst eingeschätzt','MANUAL','USER_REPORTED','Datum selbst geprüft')""")
         db.execSQL("""INSERT INTO manual_workout_sets(id,versionId,position,exercise,rawRepetitions,repetitions,
             rawLoadKg,loadKg) VALUES('workout-v11-set','workout-v11-version',0,'Kniebeuge','008',8,'40,0000','40')""")
+    }
+
+    private fun seedV20(db: SQLiteDatabase) {
+        db.execSQL("""INSERT INTO operations VALUES
+            ('old-predecessor','CONSUMPTION','old-predecessor-fp',1,'old-meal-predecessor'),
+            ('old-predecessor-undo','REVERSAL','old-undo-fp',2,'old-predecessor')""")
+        db.execSQL("""INSERT INTO consumption_events(id,operationId,productVersionId,date,meal,source,quality)
+            VALUES('old-meal-predecessor','old-predecessor','pv1','2026-10-30','Frühere Fassung','USER','UNKNOWN')""")
+        db.execSQL("UPDATE consumption_events SET correctsId='old-meal-predecessor' WHERE id='meal'")
+        db.execSQL("""INSERT INTO operation_reversals VALUES('old-predecessor','old-predecessor-undo','2026-10-30','Korrigiert')""")
+        db.execSQL("""INSERT INTO health_extra_runs(id,kind,fingerprint,recordedAt,authorizationRevision,changedRecords,hiddenRecords)
+            VALUES('v20-extra-sync','SYNC','extra-fingerprint',100,1,1,0)""")
+        db.execSQL("""INSERT INTO health_extra_state(id,enabled,authorizationRevision,kinds,windowDays,historyOptIn,lastSuccessRunId)
+            VALUES('health-extra-v1',0,1,'HEART_RATE',7,0,'v20-extra-sync')""")
+        db.execSQL("""INSERT INTO health_extra_versions(sourcePackage,kind,externalId,revision,runId,visible,reason,fingerprint,
+            unit,startAt,endAt,sourceModifiedAt,clientRecordVersion,recordingMethod)
+            VALUES('test.synthetic.v20','HEART_RATE','extra-v20',1,'v20-extra-sync',1,'VISIBLE','extra-source','bpm',1,10,10,1,1)""")
+        db.execSQL("""INSERT INTO health_extra_samples(sourcePackage,kind,externalId,revision,position,at,bpm)
+            VALUES('test.synthetic.v20','HEART_RATE','extra-v20',1,0,5,64)""")
     }
 
     private fun seedV18(db: SQLiteDatabase) {

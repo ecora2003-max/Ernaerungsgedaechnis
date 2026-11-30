@@ -33,17 +33,22 @@ internal fun OfferArticleReviewPanel(model: LiveOffersViewModel, offer: LiveOffe
     var organic by remember(offer) { mutableStateOf("unknown") }
     var from by remember(offer) { mutableStateOf(offer.validFrom?.toString().orEmpty()) }
     var until by remember(offer) { mutableStateOf(offer.validUntil?.toString().orEmpty()) }
-    var identity by remember(offer) { mutableStateOf(false) }
-    var pack by remember(offer) { mutableStateOf(false) }
-    var conditions by remember(offer) { mutableStateOf(false) }
-    var depositForWholeOffer by remember(offer, scope, selected, amount, count, basis) { mutableStateOf(false) }
     var attributes by remember(offer) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    val variantAttributes = remember(attributes) {
+        attributes.mapValues { it.value.trim() }.filterValues { it.isNotEmpty() }
+    }
+    val amountPerPack = amount.toLongOrNull()
+    val packCount = count.toLongOrNull()
+    var identity by remember(offer, scope, selected, type.trim(), organic, variantAttributes) { mutableStateOf(false) }
+    var pack by remember(offer, scope, selected, amountPerPack, packCount, basis) { mutableStateOf(false) }
+    var depositForWholeOffer by remember(offer, scope, selected, amountPerPack, packCount, basis) { mutableStateOf(false) }
+    var conditions by remember(offer, scope, selected, from, until) { mutableStateOf(false) }
     var prompt by remember { mutableStateOf<ArticlePrompt?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var alive by remember { mutableStateOf(true) }
-    val draft = runCatching { LiveArticleReviewDraft(selected, type, requireNotNull(amount.toLongOrNull()),
-        requireNotNull(count.toLongOrNull()), basis, when (organic) { "yes" -> true; "no" -> false; else -> null },
-        LocalDate.parse(from), LocalDate.parse(until), attributes.filterValues { it.isNotBlank() }, identity, pack, conditions,
+    val draft = runCatching { LiveArticleReviewDraft(selected, type.trim(), requireNotNull(amountPerPack),
+        requireNotNull(packCount), basis, when (organic) { "yes" -> true; "no" -> false; else -> null },
+        LocalDate.parse(from), LocalDate.parse(until), variantAttributes, identity, pack, conditions,
         depositForWholeOffer) }.getOrNull()
     val latestDraft by rememberUpdatedState(draft)
     val latestOffer by rememberUpdatedState(offer)
@@ -74,9 +79,7 @@ internal fun OfferArticleReviewPanel(model: LiveOffersViewModel, offer: LiveOffe
         Text("Wähle eine aktuelle eigene Produktfassung und prüfe das Originalangebot. Quellenname und Barcode allein bestätigen keine gleiche Variante. Diese Zuordnung gilt nur für diese Sitzung und erzeugt keinen Einkauf.")
         if (catalog.isEmpty()) Text("Keine geeignete eigene Produktfassung vorhanden. Im Katalog eine tatsächliche g/ml-Produktfassung erfassen und bestätigen; Beispieldaten erlauben keinen produktiven Abgleich.")
         if (onOpenCatalog != null) OutlinedButton(onOpenCatalog, enabled = prompt == null) { Text("Eigenen Produktkatalog öffnen") }
-        IdPicker("Eigene Produktfassung", catalog.map { it.id to "${it.name} · ${it.brand ?: "Marke unbekannt"} · Fassung ${it.revision}" }, selected) {
-            selected = it; identity = false; pack = false; conditions = false
-        }
+        IdPicker("Eigene Produktfassung", catalog.map { it.id to "${it.name} · ${it.brand ?: "Marke unbekannt"} · Fassung ${it.revision}" }, selected) { selected = it }
         Field("Produkttyp · selbst benennen", type, { type = it }, modifier = Modifier.testTag("article_review_type"))
         val version = catalog.singleOrNull { it.id == selected }
         Text("Katalogmenge: ${version?.packageAmount?.let(Amounts::format) ?: "unbekannt"} ${version?.baseUnit?.label.orEmpty()} · GTIN ${version?.barcode ?: "unbekannt"}")

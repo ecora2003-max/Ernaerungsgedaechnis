@@ -4,6 +4,41 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 object FoodMigrations {
+    val MIGRATION_20_21 = object : Migration(20, 21) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            // Room executes this migration in one transaction. Snapshot incoming and self references
+            // before rebuilding the parent under its original name with foreign keys enabled.
+            db.execSQL("CREATE TEMP TABLE old_meals_21 AS SELECT * FROM consumption_events")
+            db.execSQL("CREATE TEMP TABLE old_allocations_21 AS SELECT * FROM consumption_allocations")
+            db.execSQL("DROP TABLE consumption_allocations")
+            db.execSQL("UPDATE consumption_events SET correctsId=NULL WHERE correctsId IS NOT NULL")
+            db.execSQL("DROP TABLE consumption_events")
+            db.execSQL("""CREATE TABLE consumption_events (
+                id TEXT NOT NULL PRIMARY KEY, operationId TEXT NOT NULL, productVersionId TEXT, date TEXT NOT NULL,
+                occurredAt INTEGER, meal TEXT NOT NULL, amount INTEGER, source TEXT NOT NULL, quality TEXT NOT NULL,
+                note TEXT, correctsId TEXT, reportedUnit TEXT,
+                FOREIGN KEY(productVersionId) REFERENCES product_versions(id) ON UPDATE NO ACTION ON DELETE RESTRICT,
+                FOREIGN KEY(operationId) REFERENCES operations(id) ON UPDATE NO ACTION ON DELETE RESTRICT,
+                FOREIGN KEY(correctsId) REFERENCES consumption_events(id) ON UPDATE NO ACTION ON DELETE RESTRICT)""")
+            db.execSQL("CREATE INDEX index_consumption_events_productVersionId ON consumption_events(productVersionId)")
+            db.execSQL("CREATE UNIQUE INDEX index_consumption_events_operationId ON consumption_events(operationId)")
+            db.execSQL("CREATE INDEX index_consumption_events_correctsId ON consumption_events(correctsId)")
+            db.execSQL("CREATE INDEX index_consumption_events_date ON consumption_events(date)")
+            val oldColumns = "id,operationId,productVersionId,date,occurredAt,meal,amount,source,quality,note,correctsId"
+            db.execSQL("INSERT INTO consumption_events($oldColumns) SELECT $oldColumns FROM old_meals_21")
+            db.execSQL("""CREATE TABLE consumption_allocations (
+                consumptionId TEXT NOT NULL, batchId TEXT NOT NULL, amount INTEGER NOT NULL, PRIMARY KEY(consumptionId,batchId),
+                FOREIGN KEY(consumptionId) REFERENCES consumption_events(id) ON UPDATE NO ACTION ON DELETE RESTRICT,
+                FOREIGN KEY(batchId) REFERENCES batches(id) ON UPDATE NO ACTION ON DELETE RESTRICT)""")
+            db.execSQL("CREATE INDEX index_consumption_allocations_batchId ON consumption_allocations(batchId)")
+            db.execSQL("""INSERT INTO consumption_allocations(consumptionId,batchId,amount)
+                SELECT consumptionId,batchId,amount FROM old_allocations_21""")
+            db.execSQL("DROP TABLE old_allocations_21")
+            db.execSQL("DROP TABLE old_meals_21")
+            db.query("PRAGMA foreign_key_check").use { require(!it.moveToFirst()) { "Ungültiger Verweis nach der Verzehrmigration." } }
+        }
+    }
+
     /** Empty optional observations; no existing source, consent or fact is rewritten. */
     val MIGRATION_19_20 = object : Migration(19, 20) {
         override fun migrate(db: SupportSQLiteDatabase) {

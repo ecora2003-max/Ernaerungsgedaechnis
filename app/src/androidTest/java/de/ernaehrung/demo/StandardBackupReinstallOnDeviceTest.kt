@@ -9,9 +9,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
-import androidx.test.uiautomator.Until
 import de.ernaehrung.demo.data.backup.BackupArchiveCodec
 import de.ernaehrung.demo.data.backup.BackupCell
 import de.ernaehrung.demo.data.local.*
@@ -107,7 +105,15 @@ class StandardBackupReinstallOnDeviceTest {
         val dao = db.foodDao()
         val batch = requireNotNull(dao.operation("batch-$proof")).resultId
         assertEquals(75_000L, dao.balance(batch))
-        assertEquals(1, dao.consumptionCount())
+        assertEquals(2, dao.consumptionCount())
+        val reported = requireNotNull(dao.consumptionForOperation("neutral-$proof"))
+        assertNull(reported.productVersionId)
+        assertNull(reported.amount)
+        assertNull(reported.reportedUnit)
+        assertTrue(dao.movements("neutral-$proof").isEmpty())
+        val energy = store.dayNutrition("2026-11-05").totals[Nutrient.ENERGY]
+        assertEquals(0, energy.knownAmount!!.signum())
+        assertEquals(1, energy.missingCount)
         val article = dao.allVersions().single()
         assertEquals("Synthetischer Reis $proof", article.name)
         assertEquals(0.0, article.energyKcal!!, 0.0)
@@ -118,7 +124,7 @@ class StandardBackupReinstallOnDeviceTest {
             if (table.name != "operations") table else {
                 val kind = table.columns.indexOf("kind")
                 val originals = table.rows.filter { it[kind] != BackupCell.Text("LOCAL_BACKUP_RESTORE_V1") }
-                assertEquals(4, originals.size)
+                assertEquals(5, originals.size)
                 assertEquals(if (restored) 1 else 0, table.rows.size - originals.size)
                 table.copy(rows = originals)
             }
@@ -138,6 +144,7 @@ class StandardBackupReinstallOnDeviceTest {
         val shelf = store.addLocation("shelf-$proof", "Testfach", true)
         val batch = store.receive("batch-$proof", BatchInput(article, shelf, 100_000, "2026-11-05", release = ReleaseStatus.RELEASED), true)
         store.consume("meal-$proof", ConsumptionInput(article, "2026-11-05", "Test", 25_000, listOf(Allocation(batch, 25_000))), true)
+        store.recordUnidentifiedMeal("neutral-$proof", ReportedMealInput("2026-11-05", "Unterwegs $proof"), true)
         val original = fingerprint(false)
         openBackup()
         type("backup_export_password", password)
@@ -145,8 +152,7 @@ class StandardBackupReinstallOnDeviceTest {
         confirm("Diesen genauen Datenumfang verschlüsselt in einer von mir gewählten Datei speichern")
         tap("backup_export")
         picker()
-        device.wait(Until.findObject(By.desc("Show roots")), 15_000L).also { requireNotNull(it).click() }
-        device.wait(Until.findObject(By.text("Downloads")), 15_000L).also { requireNotNull(it).click() }
+        selectDownloadsForBackupExport(device)
         nameBackupDocumentInPicker(device, fileName)
         waitTag("backup_result")
         compose.onNodeWithTag("backup_result").assertTextContains("Verschlüsselte Sicherung gespeichert", substring = true)

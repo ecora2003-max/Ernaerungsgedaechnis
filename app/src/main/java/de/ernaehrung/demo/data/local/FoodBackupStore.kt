@@ -193,7 +193,7 @@ internal class FoodBackupStore(private val db: FoodDatabase, private val now: ()
                 16 -> setOf("storage_location_reviews", "recipe_favorites")
                 17 -> setOf("storage_location_reviews")
                 else -> emptySet()
-            } + EXTRA_TABLES
+            } + if (original.databaseVersion < 20) EXTRA_TABLES else emptySet()
             val pin = when (original.databaseVersion) {
                 13 -> "ddbdbf0fb475ae9d3a5c9a40b4284aa3"
                 14 -> "adf43266f88da0de1632891687871124"
@@ -202,22 +202,30 @@ internal class FoodBackupStore(private val db: FoodDatabase, private val now: ()
                 17 -> "ac53ed935c0fb8f4986777c82f6cdfb5"
                 18 -> "ee216143184cd60023a7c45e8dd1db92"
                 19 -> "8f344563dbaf81105d195b506157c252"
+                20 -> "116f8038c5cdfc021c1a113b53022b17"
                 else -> null
             }
-            require(sql.version == 20 && pin != null && original.identityHash == pin &&
+            require(sql.version == 21 && pin != null && original.identityHash == pin &&
                 original.tables.map { it.name }.toSet() == TABLES - missing && original.tables.size == TABLES.size - missing.size) {
                 "Datenbankschema dieser Sicherung wird noch nicht unterstützt. Keine Daten wurden geändert." }
             val metricColumns = listOf("workoutExternalId", "workoutRecordRevision", "workoutRecordFingerprint",
                 "workoutDurationMillis", "workoutDurationStatus", "workoutDurationAttempt")
             val bridged = original.tables.map { table ->
-                if (table.name != "health_import_runs" || original.databaseVersion >= 19) table else {
-                    val expected = currentSchema.getValue(table.name).map { it.name }
-                    require(table.columns == expected.dropLast(metricColumns.size) && expected.takeLast(metricColumns.size) == metricColumns &&
-                        table.rows.all { it.size == table.columns.size }) { "Sicherung enthält unerwartete Spalten." }
-                    table.copy(columns = expected, rows = table.rows.map { it + List(metricColumns.size) { BackupCell.Unknown } })
+                val added = when {
+                    table.name == "consumption_events" -> listOf("reportedUnit")
+                    table.name == "health_import_runs" && original.databaseVersion < 19 -> metricColumns
+                    else -> return@map table
                 }
+                val expected = currentSchema.getValue(table.name).map { it.name }
+                require(table.columns == expected.dropLast(added.size) && expected.takeLast(added.size) == added &&
+                    table.rows.all { it.size == table.columns.size }) { "Sicherung enthält unerwartete Spalten." }
+                if (table.name == "consumption_events") {
+                    val version = table.columns.indexOf("productVersionId")
+                    require(table.rows.all { it[version] is BackupCell.Text }) { "Der ursprüngliche Verzehr erfordert eine Artikelversion." }
+                }
+                table.copy(columns = expected, rows = table.rows.map { it + List(added.size) { BackupCell.Unknown } })
             }
-            original.copy(databaseVersion = 20, identityHash = identity(sql), tables = bridged + missing.sorted().map {
+            original.copy(databaseVersion = 21, identityHash = identity(sql), tables = bridged + missing.sorted().map {
                 BackupTable(it, currentSchema.getValue(it).map { column -> column.name }, emptyList())
             })
         }
@@ -265,7 +273,55 @@ internal class FoodBackupStore(private val db: FoodDatabase, private val now: ()
                 "product_versions" -> requireEnumNames(table, "baseUnit", BaseUnit.entries)
             }
         }
+        validateUnidentifiedMeals(archive)
         validateStockHistory(archive)
+    }
+
+    private fun validateUnidentifiedMeals(archive: BackupArchive) {
+        val tables = archive.tables.associateBy { it.name }
+        val meals = tables.getValue("consumption_events")
+        val version = meals.columns.indexOf("productVersionId")
+        val amount = meals.columns.indexOf("amount")
+        val unit = meals.columns.indexOf("reportedUnit")
+        val id = meals.columns.indexOf("id")
+        val operation = meals.columns.indexOf("operationId")
+        val neutralIds = mutableSetOf<BackupCell>()
+        val neutralOperations = mutableSetOf<BackupCell>()
+        val ops = tables.getValue("operations")
+        val byId by lazy { ops.rows.associateBy { it[ops.columns.indexOf("id")] } }
+        for (row in meals.rows) {
+            if (row[version] == BackupCell.Unknown) {
+                fun text(column: String) = (row[meals.columns.indexOf(column)] as? BackupCell.Text)?.value
+                val origin = requireNotNull(byId[row[operation]]) { "Ursprungsvorgang der Mahlzeit fehlt." }
+                require(origin[ops.columns.indexOf("kind")] == BackupCell.Text("CONSUMPTION") &&
+                    origin[ops.columns.indexOf("resultId")] == row[id] && text("source") == Source.USER.name &&
+                    row[meals.columns.indexOf("correctsId")] == BackupCell.Unknown) {
+                    "Unzugeordneter Verzehr gehört nicht zum eigenen bestätigten Verzehrvorgang."
+                }
+                val input = ReportedMealInput(requireNotNull(text("date")), requireNotNull(text("meal")),
+                    (row[amount] as? BackupCell.Integer)?.value, (row[unit] as? BackupCell.Text)?.value?.let(BaseUnit::valueOf),
+                    (row[meals.columns.indexOf("occurredAt")] as? BackupCell.Integer)?.value,
+                    Quality.valueOf(requireNotNull(text("quality"))), text("note"))
+                input.requireRecordedTime((origin[ops.columns.indexOf("recordedAt")] as BackupCell.Integer).value)
+                require(input.meal == input.meal.trim() &&
+                    origin[ops.columns.indexOf("fingerprint")] == BackupCell.Text(input.unidentifiedFingerprint())) {
+                    "Unzugeordnete Mahlzeit stimmt nicht mit ihrem gespeicherten Verzehrvorgang überein."
+                }
+                neutralIds += row[id]
+                neutralOperations += row[operation]
+            } else require(row[unit] == BackupCell.Unknown) { "Einheit einer zugeordneten Mahlzeit folgt ihrer Artikelversion." }
+        }
+        if (neutralIds.isEmpty()) return
+        fun unrelated(table: String, column: String, disallowed: Set<BackupCell>): Boolean {
+            val rows = tables.getValue(table)
+            val index = rows.columns.indexOf(column)
+            return rows.rows.none { it[index] in disallowed }
+        }
+        require(unrelated("consumption_allocations", "consumptionId", neutralIds) &&
+            unrelated("stock_movements", "operationId", neutralOperations) &&
+            unrelated("plan_executions", "actualOperationId", neutralOperations)) {
+            "Unzugeordneter Verzehr enthält einen unzulässigen Bestands- oder Planbezug."
+        }
     }
 
     private fun validateStockHistory(archive: BackupArchive) {

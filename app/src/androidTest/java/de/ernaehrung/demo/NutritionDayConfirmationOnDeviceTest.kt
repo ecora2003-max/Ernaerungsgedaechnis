@@ -40,6 +40,54 @@ class NutritionDayConfirmationOnDeviceTest {
         tag("Tag anzeigen"); waitTag("nutrition_applied_day_$date")
     }
 
+    @Test fun restaurantMealWithKnownVolumeAndUnidentifiedFoodPersistsOfflineWithoutCatalogOrStockEffects() = runBlocking {
+        assertTrue(Build.FINGERPRINT.contains("generic") || Build.MODEL.contains("sdk_gphone"))
+        val target = compose.activity.applicationContext
+        val connectivity = target.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        assertNull(connectivity.activeNetwork)
+        val db = FoodDatabase.localSandbox(target)
+        val store = FoodStore(db)
+        val dao = db.foodDao()
+        val date = "2020-04-13"
+        val consent = "Tatsächlich gegessen · lokal speichern"
+        val label = "Unterwegs ${UUID.randomUUID()}"
+        val versions = dao.allVersions()
+        val stock = dao.stockMovementSnapshotRows()
+        assertTrue(store.dayNutrition(date).meals.isEmpty())
+        try {
+            compose.onNodeWithTag("workspace_tab_MORE").performClick(); tag("workspace_go_NUTRITION")
+            day(date); text("Tatsächlichen Verzehr erfassen")
+            text("Artikel unbekannt · ohne Zuordnung")
+            field("Mahlzeit / Beschreibung", label)
+            field("Gegessene Menge · optional", "125")
+            compose.onNodeWithTag("Verzehr lokal buchen").assertIsNotEnabled()
+            tag("meal_reported_unit_g"); text(consent)
+            tag("meal_reported_unit_ml"); compose.onNodeWithText(consent).assertIsOff()
+            assertTrue(store.dayNutrition(date).meals.isEmpty())
+            text(consent); tag("Verzehr lokal buchen")
+            waitTag("day_meal_quality")
+            compose.onNodeWithTag("day_ENERGY").performScrollTo().assertIsDisplayed().assertTextContains("Unbekannt", substring = true)
+            val original = store.dayNutrition(date).meals.single()
+            val inMeal = hasAnyAncestor(hasTestTag("meal_${original.event.id}"))
+            compose.onNode(inMeal and hasText("Kein Artikel zugeordnet")).performScrollTo().assertIsDisplayed()
+            compose.onNode(inMeal and hasText("125 ml")).performScrollTo().assertIsDisplayed()
+            assertNull(original.event.productVersionId)
+            assertEquals(label, original.event.meal)
+            assertEquals(125_000L, original.event.amount)
+            assertEquals(BaseUnit.MILLILITRE, original.unit)
+            val reopened = Room.databaseBuilder(target, FoodDatabase::class.java, FoodDatabase.TEST_DATABASE_NAME).build()
+            try {
+                val after = FoodStore(reopened).dayNutrition(date)
+                assertEquals(original, after.meals.single())
+                assertEquals(DayStatus.PARTIAL, after.status)
+                assertTrue(after.totals.values.values.all { it.knownAmount == null && it.missingCount == 1 })
+            } finally { reopened.close() }
+            assertEquals(versions, dao.allVersions())
+            assertEquals(stock, dao.stockMovementSnapshotRows())
+            assertNull(connectivity.activeNetwork)
+        } catch (failure: Throwable) { captureDeviceFailureEvidence("unidentified-offline-meal"); throw failure }
+    }
+
     @Test fun offlineDaySwitchPreservesTheUnconfirmedMealAndOnlyFreshGesturesCanSaveOrCompleteTheCorrectDay() = runBlocking {
         assertTrue("Synthetic nutrition fixture requires disposable emulator",Build.FINGERPRINT.contains("generic") || Build.MODEL.contains("sdk_gphone"))
         val target = compose.activity.applicationContext

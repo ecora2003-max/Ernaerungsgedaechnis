@@ -62,7 +62,7 @@ jobs:
       - name: Verify fresh JUnit XML and exact migration coverage
         run: |
           python3 -m unittest discover -s tools -p 'test_check_junit_xml.py'
-          python3 tools/check_junit_xml.py app/build/test-results/testDebugUnitTest
+          python3 tools/check_junit_xml.py app/build/test-results/testDebugUnitTest --target-schema 21
 
       - name: Verify pinned recipe runtime and explicit Android compatibility patch
         run: python3 tools/check_recipe_reference_sources.py
@@ -209,5 +209,6 @@ jobs:
             app/schemas/de.ernaehrung.demo.data.local.FoodDatabase/18.json
             app/schemas/de.ernaehrung.demo.data.local.FoodDatabase/19.json
             app/schemas/de.ernaehrung.demo.data.local.FoodDatabase/20.json
+            app/schemas/de.ernaehrung.demo.data.local.FoodDatabase/21.json
           if-no-files-found: ignore
           retention-days: 7

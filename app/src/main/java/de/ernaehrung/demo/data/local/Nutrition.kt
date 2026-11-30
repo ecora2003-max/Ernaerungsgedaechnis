@@ -9,7 +9,7 @@ enum class Nutrient(val label: String, val unit: String) {
     CALCIUM("Calcium", "mg"), IRON("Eisen", "mg"), MAGNESIUM("Magnesium", "mg"), IODINE("Jod", "µg"),
     B12("Vitamin B12", "µg"), VITAMIN_D("Vitamin D", "µg")
 }
-enum class NutritionGap { UNKNOWN_AMOUNT, MISSING_VALUE, MISSING_VERSION, UNIT_MISMATCH, INVALID_PRODUCTION, REVERSED_PRODUCTION, CYCLE }
+enum class NutritionGap { UNKNOWN_AMOUNT, MISSING_VALUE, MISSING_VERSION, UNIT_MISMATCH, INVALID_PRODUCTION, REVERSED_PRODUCTION, CYCLE, UNIDENTIFIED_FOOD }
 
 /** knownAmount is a known subtotal, never a zero substituted for missing data. Counts are contributions, not percentages. */
 data class NutrientResult(val knownAmount: BigDecimal?, val knownCount: Int, val missingCount: Int,
@@ -27,7 +27,8 @@ data class NutritionResult(val values: Map<Nutrient, NutrientResult>) {
     companion object {
         val PRECISION: MathContext = MathContext.DECIMAL128
         const val CALCULATION_VERSION = "nutrition-1"
-        fun unknown(gap: NutritionGap) = NutritionResult(Nutrient.entries.associateWith { NutrientResult(null, 0, 1, setOf(gap)) })
+        fun unknown(gap: NutritionGap) = unknown(setOf(gap))
+        fun unknown(gaps: Set<NutritionGap>) = NutritionResult(Nutrient.entries.associateWith { NutrientResult(null, 0, 1, gaps) })
         fun sum(parts: List<NutritionResult>) = NutritionResult(Nutrient.entries.associateWith { nutrient ->
             val items = parts.map { it[nutrient] }
             val known = items.mapNotNull { it.knownAmount }
@@ -55,7 +56,7 @@ fun ProductVersionEntity.nutrient(value: Nutrient): Double? = when (value) {
     Nutrient.B12 -> vitaminB12Micrograms; Nutrient.VITAMIN_D -> vitaminDMicrograms
 }
 
-data class MealNutrition(val event: ConsumptionEntity, val productName: String, val unit: BaseUnit,
+data class MealNutrition(val event: ConsumptionEntity, val productName: String, val unit: BaseUnit?,
     val revision: Int?, val nutrition: NutritionResult)
 data class DayNutrition(val date: String, val status: DayStatus, val confirmedAt: Long?, val meals: List<MealNutrition>,
     val totals: NutritionResult, val snapshot: String)

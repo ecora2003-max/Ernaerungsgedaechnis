@@ -45,6 +45,44 @@ class NutritionDayConfirmationUiTest {
         compose.onNodeWithTag("workspace_tab_MORE").performClick(); tag("workspace_go_NUTRITION"); waitTag("day_status")
     }
 
+    @Test fun unknownRestaurantMealRequiresFreshConsentAndNeverCreatesAnArticleOrQuantity() = runBlocking {
+        val db = FoodDatabase.localSandbox(compose.activity.applicationContext)
+        val store = FoodStore(db)
+        val date = "2020-04-13"
+        openNutrition(); day(date); text("Tatsächlichen Verzehr erfassen")
+        val consent = "Tatsächlich gegessen · lokal speichern"
+        text(consent)
+        text("Artikel unbekannt · ohne Zuordnung")
+        compose.onNodeWithText(consent).assertIsOff()
+        compose.onNodeWithText("Mahlzeit / Beschreibung").performScrollTo().performTextReplacement("Mittag im Restaurant")
+        text(consent)
+        compose.onNodeWithText("Gegessene Menge · optional").performScrollTo().performTextReplacement("125")
+        compose.onNodeWithText(consent).assertIsOff()
+        compose.onNodeWithTag("Verzehr lokal buchen").assertIsNotEnabled()
+        tag("meal_reported_unit_ml")
+        text(consent)
+        compose.onNodeWithText("Gegessene Menge · optional").performScrollTo().performTextReplacement("")
+        compose.onNodeWithText(consent).assertIsOff()
+        tag("Verzehr lokal buchen")
+        compose.waitUntil(25_000) {
+            compose.onAllNodesWithText("Tatsächlichen Verzehr bestätigen.", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals(0, db.foodDao().activeConsumptionCount())
+        text(consent); tag("Verzehr lokal buchen")
+        waitTag("day_meal_quality")
+        val meal = store.dayNutrition(date).meals.single()
+        assertNull(meal.event.productVersionId)
+        assertNull(meal.event.amount)
+        assertNull(meal.unit)
+        compose.onNodeWithText("Kein Artikel zugeordnet").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("day_ENERGY").performScrollTo().assertIsDisplayed().assertTextContains("Unbekannt", substring = true)
+        text("Weitere Tagesnährwerte & Datenqualität")
+        compose.onNodeWithText("Für mindestens eine Mahlzeit ist kein Artikel zugeordnet.").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Mindestens eine Menge ist ungeklärt.").performScrollTo().assertIsDisplayed()
+        assertTrue(db.foodDao().allVersions().isEmpty())
+        assertTrue(db.foodDao().movements(meal.event.operationId).isEmpty())
+    }
+
     @Test fun switchingTheActualDayWithdrawsManualMealApprovalAndFreshApprovalBooksOnlyThatDay() = runBlocking {
         val db = FoodDatabase.localSandbox(compose.activity.applicationContext); val dao = db.foodDao(); val store = FoodStore(db)
         val version = store.rememberProduct("product",ProductInput("Synthetische Tageszutat",energyKcal = 0.0))

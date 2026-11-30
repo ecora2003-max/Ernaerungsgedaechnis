@@ -7,6 +7,7 @@ python3 tools/sheets_rehearsal/rehearse.py
 python3 tools/sheets_rehearsal/rehearse.py --source-event-links
 python3 tools/sheets_rehearsal/rehearse.py --source-plan-links
 python3 tools/sheets_rehearsal/rehearse.py --source-stock-links
+python3 tools/sheets_rehearsal/source_shopping_prices.py
 python3 -m unittest discover -s tools/sheets_rehearsal
 ```
 
@@ -36,3 +37,5 @@ Die synthetischen Regeln verlangen je Blatt eindeutige Textschlüssel und für j
 `--source-stock-links` ergänzt das synthetische Beispiel um drei Quellblätter. Die Probe umfasst Verzehrzeilen mit ausdrücklicher `Bewegung_ID` und `Charge_ID` sowie Bewegungszeilen mit ausdrücklicher `Charge_ID`. Jede dieser Chargen muss im Testblatt `Chargen` vorkommen, und die Verzehrzeile muss auf dieselbe Charge verweisen wie ihre Bewegung. Bei einem ausgefüllten `Bewegungen.Verzehr_ID` prüft die Probe zusätzlich den Rückverweis. Die Zahlen im Bericht betreffen nur diese künstlichen Schlüsselbeziehungen. Die Bedeutung von Mengen, Wirksamkeitsfeldern, Vorzeichen und Datumswerten bleibt offen. Es entstehen weder Verbrauchs- noch Bestandsbuchungen.
 
 Der bisherige Probelauf mit Format 1 bleibt für ältere synthetische Eingaben verfügbar und erhält keinen Nachweis für die Lager-Kopfzeile. Offen bleiben Wertetypen und Schlüsselregeln der Quelle, der Abgleich der fachlichen Daten sowie eine separat bestätigte Produktivübernahme mit geprüftem Rückweg. Die Probe überträgt keine Daten an Sheets oder an eine App-Datenbank.
+
+`source_shopping_prices.py` prüft ein eigenständiges synthetisches Beispiel mit den belegten Kopfzeilen von `Einkauf` und `Preise`. Verweist eine Position auf eine `Preis_ID`, müssen Preiszeile und Position dieselbe `Artikel_Version_ID` haben. Im Gegenbeispiel gehört der gewählte Preis zur Fassung `01`, die Einkaufsposition aber zur Fassung `1`. Beide Fassungen kommen vor. Eine leere Preisreferenz wird gesondert gezählt, auch wenn es einen Preis zur gleichen Fassung gibt. Die Probe vergleicht Textschlüssel, zählt die übrigen belegten Felder und gibt ausschließlich Anzahlen aus. Die tatsächlichen Schlüsselregeln der Quelle bleiben offen. Die Prüfung liest weder Quelldaten noch Preise aus einer Datenbank und erzeugt keine Einkaufs- oder Budgetbuchung.

@@ -74,8 +74,9 @@ internal fun NutritionScreen(state: LocalDataState, blocked: Boolean, operationI
         var reverseId by rememberSaveable { mutableStateOf<String?>(null) }
         report.meals.forEach { meal -> key(meal.event.id) {
             Panel(Modifier.testTag("meal_${meal.event.id}")) {
-                Section(meal.event.meal, "${meal.productName} · Version ${meal.revision ?: "unbekannt"}")
-                KV("Menge", meal.event.amount?.let { "${Amounts.format(it)} ${meal.unit.label}" } ?: "Unbekannt")
+                Section(meal.event.meal, if (meal.event.productVersionId == null) meal.productName
+                    else "${meal.productName} · Version ${meal.revision ?: "unbekannt"}")
+                KV("Menge", meal.event.amount?.let { "${Amounts.format(it)} ${meal.unit?.label ?: "Einheit unbekannt"}" } ?: "Unbekannt")
                 val localTime = meal.event.occurredAt?.let { Instant.ofEpochMilli(it).atZone(mealZone) }
                 KV("Verzehrzeit (Berlin)", localTime?.let { "${it.toLocalTime()} (UTC${it.offset.id})" } ?: "Unbekannt")
                 KV("Erfassungsquelle", meal.event.source.label)
@@ -128,6 +129,8 @@ private fun DayConfirmation(report: DayNutrition, blocked: Boolean, key: String,
 private fun LocalMealEditor(state: LocalDataState, date: String, blocked: Boolean, key: String, model: LocalDataViewModel) {
     var mode by rememberSaveable { mutableStateOf("Ohne Lagerbezug") }
     var versionId by rememberSaveable { mutableStateOf("") }
+    var unidentified by rememberSaveable { mutableStateOf(false) }
+    var reportedUnit by rememberSaveable { mutableStateOf<BaseUnit?>(null) }
     var batchId by rememberSaveable { mutableStateOf("") }
     var name by rememberSaveable { mutableStateOf("") }
     var amount by rememberSaveable { mutableStateOf("") }
@@ -141,7 +144,22 @@ private fun LocalMealEditor(state: LocalDataState, date: String, blocked: Boolea
     var confirmed by remember(key,date) { mutableStateOf(false) }
     Fold("Tatsächlichen Verzehr erfassen") {
         WrappingChoices(listOf("Ohne Lagerbezug", "Aus Charge", "Bestand nach FEFO"), mode, "meal_source_") {
+            if (unidentified && it != mode) {
+                unidentified = false
+                amount = ""
+                reportedUnit = null
+            }
             mode = it; confirmed = false
+        }
+        if (mode == "Ohne Lagerbezug") {
+            Check("Artikel unbekannt · ohne Zuordnung", unidentified) {
+                if (unidentified != it) {
+                    unidentified = it
+                    amount = ""
+                    reportedUnit = null
+                    confirmed = false
+                }
+            }
         }
         Text("Datum: $date. Einen anderen Tag oben auswählen.")
         val batch = state.batches.find { it.batch.id == batchId }
@@ -151,6 +169,8 @@ private fun LocalMealEditor(state: LocalDataState, date: String, blocked: Boolea
                 it.batch.id to "${it.productName} · ${it.locationName} · ${Amounts.format(it.stockAmount)} ${it.unit.label} · ${it.batch.id.take(8)}"
             }, batchId) { batchId = it; confirmed = false }
             Text("Freigabe, Verbrauchsdatum und ausreichender Bestand werden vor der Entnahme geprüft.")
+        } else if (unidentified) {
+            Text("Beschreibung genügt. Ohne Artikelzuordnung bleiben die Nährwerte unbekannt.")
         } else {
             IdPicker("Verzehr-Artikelversion", state.versions.map { it.id to "${it.name} · v${it.revision} · ${it.baseUnit.label} · ${it.id.take(8)}" }, versionId) { versionId = it; confirmed = false }
             Text(if (mode == "Bestand nach FEFO")
@@ -158,7 +178,20 @@ private fun LocalMealEditor(state: LocalDataState, date: String, blocked: Boolea
                 else "Zum Beispiel unterwegs gegessen: keine fiktive Lagerentnahme. Ohne bekannte Menge das Mengenfeld leer lassen.")
         }
         Field("Mahlzeit / Beschreibung", name, { name = it; confirmed = false })
-        Field("Gegessene Menge in ${version?.baseUnit?.label ?: "Basiseinheit"}", amount, { amount = it; confirmed = false })
+        if (unidentified) {
+            Field("Gegessene Menge · optional", amount, {
+                amount = it
+                if (it.isBlank()) reportedUnit = null
+                confirmed = false
+            })
+            if (amount.isNotBlank()) {
+                Text("Einheit der gegessenen Menge")
+                WrappingChoices(BaseUnit.entries.map { it.label }, reportedUnit?.label.orEmpty(), "meal_reported_unit_") { label ->
+                    reportedUnit = BaseUnit.entries.single { it.label == label }
+                    confirmed = false
+                }
+            }
+        } else Field("Gegessene Menge in ${version?.baseUnit?.label ?: "Basiseinheit"}", amount, { amount = it; confirmed = false })
         Field("Verzehrnotiz · optional", note, { note = it; confirmed = false })
         Fold("Verzehrzeit und Erfassungsqualität") {
             Field("Verzehrzeit (Berlin) HH:MM · optional", time, { time = it; confirmed = false },
@@ -227,17 +260,25 @@ private fun LocalMealEditor(state: LocalDataState, date: String, blocked: Boolea
         if (preview == null || preview.complete) Check("Tatsächlich gegessen · lokal speichern", gestureMatches) {
             if (preview == null) confirmed = it else stockApproved = it
         }
-        SaveButton("Verzehr lokal buchen", blocked || version == null || preview != null && !preview.complete) {
+        val missingSelection = if (unidentified) amount.isNotBlank() && reportedUnit == null else version == null
+        SaveButton("Verzehr lokal buchen", blocked || missingSelection || preview != null && !preview.complete) {
             val selected = version; val selectedBatch = batch; val modeValue = mode; val quantity = amount
             val title = name; val notes = note.takeIf { it.isNotBlank() }; val accept = gestureMatches
             val selectedPreview = preview
             val eventTime = time
             val eventOffset = offset
             val eventQuality = quality
+            val withoutArticle = unidentified
+            val unit = reportedUnit
             if (timedFefo) stockApproved = false
             model.save(key) {
-                requireNotNull(selected) { "Artikelversion wählen." }
                 val parsed = quantity.takeIf { it.isNotBlank() }?.let(Amounts::parse)
+                val occurredAt = mealOccurrence(date, eventTime, eventOffset, Instant.now())
+                if (withoutArticle) {
+                    require(modeValue == "Ohne Lagerbezug") { "Ohne Artikelzuordnung ist keine Lagerentnahme möglich." }
+                    return@save recordUnidentifiedMeal(key, ReportedMealInput(date, title, parsed, unit, occurredAt, eventQuality, notes), accept)
+                }
+                requireNotNull(selected) { "Artikelversion wählen." }
                 val allocations = when (modeValue) {
                     "Aus Charge" -> listOf(Allocation(requireNotNull(selectedBatch) { "Charge wählen." }.batch.id,
                         requireNotNull(parsed) { "Für Lagerentnahmen ist eine genaue Menge erforderlich." }))
@@ -247,7 +288,6 @@ private fun LocalMealEditor(state: LocalDataState, date: String, blocked: Boolea
                     }
                     else -> emptyList()
                 }
-                val occurredAt = mealOccurrence(date, eventTime, eventOffset, Instant.now())
                 val input = ConsumptionInput(selected.id, date, title, parsed, allocations,
                     occurredAt = occurredAt, quality = eventQuality, note = notes)
                 if (timedFefo) consumeReviewedTimedMeal(key, input, requireNotNull(selectedPreview?.digest), accept)
@@ -302,6 +342,7 @@ private fun dayStatusLabel(status: DayStatus) = when (status) {
     DayStatus.OPEN -> "Erfassung offen"; DayStatus.PARTIAL -> "Erfassung teilweise"; DayStatus.COMPLETE -> "Erfassung vollständig bestätigt"
 }
 private fun gapLabel(gap: NutritionGap) = when (gap) {
+    NutritionGap.UNIDENTIFIED_FOOD -> "Für mindestens eine Mahlzeit ist kein Artikel zugeordnet."
     NutritionGap.UNKNOWN_AMOUNT -> "Mindestens eine Menge ist ungeklärt."
     NutritionGap.MISSING_VALUE -> "Mindestens ein Nährwert fehlt."
     NutritionGap.MISSING_VERSION -> "Eine benötigte Artikelversion fehlt."

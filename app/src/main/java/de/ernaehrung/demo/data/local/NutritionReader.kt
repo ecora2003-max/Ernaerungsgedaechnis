@@ -25,9 +25,17 @@ internal class NutritionReader(private val db: FoodDatabase) {
     private suspend fun readDay(date: String, resolver: Resolver): DayNutrition {
         WriteRules.date(date)
         val meals = dao.activeMeals(date).map { event ->
-            val version = dao.version(event.productVersionId)
-            MealNutrition(event, version?.name ?: "Artikelversion fehlt", version?.baseUnit ?: BaseUnit.GRAM, version?.revision,
-                resolver.version(event.productVersionId, event.amount, version?.baseUnit ?: BaseUnit.GRAM))
+            val versionId = event.productVersionId
+            if (versionId == null) {
+                val gaps = if (event.amount == null) setOf(NutritionGap.UNIDENTIFIED_FOOD, NutritionGap.UNKNOWN_AMOUNT)
+                    else setOf(NutritionGap.UNIDENTIFIED_FOOD)
+                MealNutrition(event, "Kein Artikel zugeordnet", event.reportedUnit, null, NutritionResult.unknown(gaps))
+            } else {
+                val version = dao.version(versionId)
+                val nutrition = version?.let { resolver.version(versionId, event.amount, it.baseUnit) }
+                    ?: NutritionResult.unknown(NutritionGap.MISSING_VERSION)
+                MealNutrition(event, version?.name ?: "Artikelversion fehlt", version?.baseUnit, version?.revision, nutrition)
+            }
         }
         val storedDay = dao.day(date)
         val status = storedDay?.status ?: if (meals.isEmpty()) DayStatus.OPEN else DayStatus.PARTIAL

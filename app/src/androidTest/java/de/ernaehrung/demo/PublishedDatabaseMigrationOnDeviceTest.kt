@@ -25,12 +25,12 @@ class PublishedDatabaseMigrationOnDeviceTest {
         // V14 is the previous separate test-app milestone; V16 also carries
         // personal goal/exclusion history before favorites were added in V17.
         // V18 includes a filled location review and the current user test APK.
-        for (version in listOf(14, 16, 17, 18, 19)) {
+        for (version in listOf(14, 16, 17, 18, 19, 20)) {
             val schema = instrumentation.context.assets
                 .open("de.ernaehrung.demo.data.local.FoodDatabase/$version.json")
                 .bufferedReader().use { it.readText() }
             PublishedDatabaseMigrationFixture.verify(target, version, schema)
-            Log.i("EG_DEVICE_TEST", "Published Room $version -> 20: all old rows, retry keys, reopen and new actions PASS on API ${Build.VERSION.SDK_INT}")
+            Log.i("EG_DEVICE_TEST", "Published Room $version -> 21: all old rows, retry keys, reopen and new actions PASS on API ${Build.VERSION.SDK_INT}")
         }
         assertNull(connectivity.activeNetwork)
     }

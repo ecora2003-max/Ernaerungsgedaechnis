@@ -150,12 +150,16 @@ internal class DataQualityReader(private val db: FoodDatabase, private val now: 
                     })
                     val missing = Nutrient.entries.filter { n -> day.meals.any { !it.nutrition[n].complete } }
                     if (missing.isNotEmpty()) add("Ungeklärte Beiträge: ${missing.joinToString { it.label }}")
-                    add("${day.meals.size} tatsächlich erfasste Verzehre; Pläne zählen nicht als Zufuhr.")
+                    if (day.meals.any { it.event.productVersionId == null }) add("Mindestens einer Mahlzeit ist kein Artikel zugeordnet.")
+                    val count = if (day.meals.size == 1) "1 tatsächlich erfasster Verzehr" else "${day.meals.size} tatsächlich erfasste Verzehre"
+                    add("$count; Pläne zählen nicht als Zufuhr.")
                 }, date, DataQualityTarget.NUTRITION, date)
             day.meals.filter { it.event.amount == null || it.event.amount <= 0 }.forEach { meal ->
+                val title = if (meal.event.productVersionId == null) meal.event.meal else meal.productName
                 issues += DataQualityIssue("meal-amount:${meal.event.id}", DataQualityCategory.QUANTITY,
-                    "${meal.productName} · $date", listOf(if (meal.event.amount == null) "Verzehrmenge unbekannt" else "Verzehrmenge ohne positive Berechnungsbasis",
-                        "${meal.event.source.label} · ${meal.event.quality.label}; ursprüngliche Version ${meal.event.productVersionId}"),
+                    "$title · $date", listOf(if (meal.event.amount == null) "Verzehrmenge unbekannt" else "Verzehrmenge ohne positive Berechnungsbasis",
+                        listOf(meal.event.source.label, meal.event.quality.label,
+                            meal.event.productVersionId?.let { "Ursprüngliche Version $it" } ?: "Kein Artikel zugeordnet").joinToString(" · ")),
                     meal.event.id, DataQualityTarget.NUTRITION, date)
             }
         }
