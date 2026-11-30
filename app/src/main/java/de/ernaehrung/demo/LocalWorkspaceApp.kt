@@ -219,6 +219,11 @@ fun LocalWorkspaceApp() {
                         state.error?.let { Hint(it) }
                         daily.error?.let { Hint(it) }
                         WorkspaceHomeSummary(state, daily)
+                        WorkspaceHomeTasks(model, onPlanning = { go(WorkspacePage.PLAN) }, onReceipts = { scanId ->
+                            model.showReceiptReview(scanId.orEmpty())
+                            recognitionMode.value = "Bon & OCR"
+                            go(WorkspacePage.SCAN)
+                        })
                         listOf(WorkspacePage.NUTRITION, WorkspacePage.FITNESS, WorkspacePage.STOCK, WorkspacePage.SCAN,
                             WorkspacePage.KITCHEN, WorkspacePage.PLAN, WorkspacePage.SHOPPING,
                             WorkspacePage.PURCHASES, WorkspacePage.CATALOG, WorkspacePage.QUALITY).forEach { target ->
