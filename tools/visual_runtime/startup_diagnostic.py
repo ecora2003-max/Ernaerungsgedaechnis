@@ -564,6 +564,7 @@ def cold_start_trace(adb, shell, out, home):
         (out / "cold-trace-launcher.xml").write_text(baseline)
         system_server = shell("pidof", "system_server")
         require(re.fullmatch(r"[1-9]\d*", system_server), "Missing system_server identity")
+        result["systemServerPid"] = system_server
         (out / "cold-trace-config.pbtxt").write_text(COLD_CONFIG)
         start = subprocess.run([*adb, "shell", "perfetto", "--background-wait", "--txt", "-c", "-", "-o", remote],
                                input=COLD_CONFIG, capture_output=True, text=True, timeout=15)

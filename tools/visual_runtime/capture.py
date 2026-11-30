@@ -103,6 +103,52 @@ def check_catalog_profile(shell, proof, phase, expected):
     raise ValueError("Catalog SIM, connectivity or complete configuration differs at " + phase)
 
 
+def scroll_summary(raw, capture_id, ticks):
+    """Attribute host-visible marker intervals to the original synchronous test calls."""
+    lines = raw.decode("ascii").splitlines()
+    if (len(raw) > 16_384 or not lines or lines[0] != capture_id
+            or not re.fullmatch("[0-9a-f]{32}", capture_id)):
+        raise ValueError("Invalid catalog scroll evidence size or capture identity")
+    rows = iter(line.split("\t") for line in lines[1:])
+    events = dict(zip(SCENARIOS["catalog"].events, ticks, strict=True))
+    operations = ("scrollable", "swipe", "idle", "target")
+    summary = {}
+    for direction in ("down", "up"):
+        begin = events[f"scroll_{direction}_begin"]
+        end = events[f"scroll_{direction}_ready"]
+        previous = begin
+        totals = dict.fromkeys(operations, 0)
+
+        def consume(attempt, operation, allowed):
+            nonlocal previous
+            row = next(rows, [])
+            if (len(row) != 6 or row[:3] != [direction, str(attempt), operation]
+                    or row[5] not in allowed or not all(x.isdecimal() for x in row[3:5])):
+                raise ValueError("Missing or invalid catalog scroll operation: " + operation)
+            start, finish = map(int, row[3:5])
+            if not previous <= start < finish <= end:
+                raise ValueError("Catalog scroll call is outside its ordered marker interval")
+            totals[operation] += finish - start
+            previous = finish
+            return row[5]
+
+        consume(0, "target", ("false",))
+        for attempt in range(1, 13):
+            consume(attempt, "scrollable", ("-",))
+            consume(attempt, "swipe", ("true",))
+            consume(attempt, "idle", ("-",))
+            if consume(attempt, "target", ("true", "false")) == "true":
+                break
+        else:
+            raise ValueError("Catalog scroll never reached the requested target")
+        summary[direction] = {"gestures": attempt, "markerIntervalNs": end - begin,
+                              "callTimeNs": totals, "outsideCallsNs": end - begin - sum(totals.values())}
+    if next(rows, None) is not None:
+        raise ValueError("Unexpected trailing catalog scroll operations")
+    return {"file": "catalog-scroll.tsv", "sha256": hashlib.sha256(raw).hexdigest(),
+            "directions": summary}
+
+
 def verify_pair(recorded, control):
     if recorded.get("format") != "eg-animated-ui-capture-v1" or recorded.get("status") != "CAPTURED":
         raise ValueError("Missing successful recorded catalog run")
@@ -235,7 +281,9 @@ def main():
                 shell("input", "keyevent", "KEYCODE_HOME")
                 with (out / "instrumentation.txt").open("w") as stream:
                     subprocess.run([*adb, "shell", "am", "instrument", "-w", "-r",
-                                    "-e", "eg_visual_runtime", "true", "-e", "class", scenario.test_class,
+                                    "-e", "eg_visual_runtime", "true",
+                                    *(["-e", "eg_catalog_scroll_capture", ident] if paired else []),
+                                    "-e", "class", scenario.test_class,
                                     PACKAGE + ".test/de.ernaehrung.demo.SyntheticPersistenceInstrumentation"],
                                    stdout=stream, stderr=subprocess.STDOUT, check=True, timeout=125)
                 shell("input", "keyevent", "KEYCODE_HOME")
@@ -248,16 +296,34 @@ def main():
                 "run-as", PACKAGE, "cat", "files/eg-visual-framestats.txt"])
             (out / "events-logcat.txt").write_text(run(*adb, "logcat", "-d", "-v", "raw", "-s", "EG_VISUAL:I", "*:S") + "\n")
             (out / "crash-logcat.txt").write_text(run(*adb, "logcat", "-d", "-b", "crash", "-t", "300") + "\n")
+            if paired:
+                # Preserve partial data on failure. The size bound is enforced on the emulator too.
+                try:
+                    scroll = subprocess.run([*adb, "exec-out", "run-as", PACKAGE, "head", "-c", "16385",
+                                             "files/eg-catalog-scroll.tsv"], capture_output=True, timeout=10)
+                    if scroll.returncode == 0:
+                        (out / "catalog-scroll.tsv").write_bytes(scroll.stdout)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass  # Preserve any original instrumentation failure. Successful runs require this file below.
         raw = (out / "instrumentation.txt").read_text()
         required = ["INSTRUMENTATION_CODE: -1", "OK (1 test)", "INSTRUMENTATION_STATUS_CODE: 0",
                     "INSTRUMENTATION_STATUS: class=" + scenario.test_class, "INSTRUMENTATION_STATUS: test=" + scenario.method]
         if not all(line in raw.splitlines() for line in required):
             raise ValueError("Missing passed instrumentation result for this exact class and method")
+        if paired:
+            ticks = read_events((out / "events-logcat.txt").read_text(), scenario)
+            scroll_file = out / "catalog-scroll.tsv"
+            if not scroll_file.is_file():
+                raise ValueError("Missing catalog scroll observations")
+            proof["catalogScroll"] = scroll_summary(scroll_file.read_bytes(), ident, ticks)
         if args.render_control:
             recorded = json.loads((RECORDED / "capture.json").read_text())
             verify_pair(recorded, proof)
-            read_events((RECORDED / "events-logcat.txt").read_text(), scenario)
-            ticks = read_events((out / "events-logcat.txt").read_text(), scenario)
+            recorded_ticks = read_events((RECORDED / "events-logcat.txt").read_text(), scenario)
+            recorded_scroll = scroll_summary((RECORDED / "catalog-scroll.tsv").read_bytes(),
+                                             recorded["captureId"], recorded_ticks)
+            if recorded.get("catalogScroll") != recorded_scroll or recorded["captureId"] == ident:
+                raise ValueError("Recorded catalog scroll evidence disagrees with capture")
             csv_file(out / "events.csv", ["event", "deviceElapsedNs"], zip(scenario.events, ticks))
             proof["pairedCaptureId"] = recorded["captureId"]
             proof["status"] = "RENDER_CONTROL_MEASURED"

@@ -136,6 +136,19 @@ class VisualApkTest(unittest.TestCase):
                 env={**os.environ, "EG_VISUAL_SCENARIO": scene, "EG_VISUAL_PAIRED": paired}).stdout
             self.assertEqual(expected, output.splitlines())
 
+    def test_exact_startup_shell_delivers_requested_trace_in_emulator_runner(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/android-visual-runtime.yml").read_text()
+        diagnostic = workflow.split("  startup-diagnostic:\n", 1)[1]
+        folded = diagnostic.split("          script: >-\n", 1)[1].split("      - name:", 1)[0]
+        command = " ".join(line.strip() for line in folded.splitlines() if line.strip())
+        prefix = "/usr/bin/python3 tools/visual_runtime/startup_diagnostic.py"
+        self.assertIn(prefix, command)
+        command = command.replace(prefix, "printf '%s\\n'")
+        for requested, expected in (("true", ["--trace-cold-start"]), ("false", [""])):
+            result = subprocess.run(["sh", "-c", command], text=True, check=True, capture_output=True,
+                                    env={**os.environ, "EG_TRACE_COLD_START": requested})
+            self.assertEqual(expected, result.stdout.splitlines())
+
     def test_workflow_builds_once_and_scenarios_use_producer_outputs(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/android-visual-runtime.yml").read_text()
         build, consumer_jobs = workflow.split("  visual-api35:\n")
@@ -164,6 +177,7 @@ class VisualApkTest(unittest.TestCase):
         self.assertIn("'[startup-trace]'", diagnostic)
         self.assertIn('if [ "$EG_TRACE_COLD_START" = true ]; then set -- --trace-cold-start; fi', diagnostic)
         self.assertIn("'[startup-diagnostic]'", diagnostic)
+        self.assertIn('verify_startup_evidence.py "$out" "$EG_TRACE_COLD_START"', diagnostic)
         self.assertIn("needs: build-apks", diagnostic)
         self.assertIn("artifact-ids: ${{ needs.build-apks.outputs.artifact-id }}", diagnostic)
         self.assertIn("digest-mismatch: error", diagnostic)

@@ -12,9 +12,28 @@ import capture
 from scenarios import CATALOG
 
 
+def scroll_fixture(capture_id, ticks, attempts=2):
+    by_event = dict(zip(CATALOG.events, ticks))
+    rows = [capture_id]
+    for direction in ("down", "up"):
+        stamp = by_event[f"scroll_{direction}_begin"] + 3
+        for attempt in range(attempts + 1):
+            ops = [("target", "false")] if attempt == 0 else [
+                ("scrollable", "-"), ("swipe", "true"), ("idle", "-"),
+                ("target", "true" if attempt == attempts else "false")]
+            for operation, result in ops:
+                rows.append(f"{direction}\t{attempt}\t{operation}\t{stamp}\t{stamp+1}\t{result}")
+                stamp += 2
+    return ("\n".join(rows) + "\n").encode()
+
+
 class RenderControlTest(unittest.TestCase):
     def test_paired_run_and_missing_evidence(self):
         cases = {"matched": None, "paired recording": None, "ordinary recording": None,
+                 "missing scroll control": "Missing catalog scroll observations",
+                 "different scroll recording": "disagrees with capture",
+                 "different scroll control": "capture identity",
+                 "different scroll raw recording": "capture identity",
                  "different APK": "disagree on apkSha256",
                  "differing profile after measurement": "differs at afterMeasurement",
                  "online after measurement": "differs at afterMeasurement",
@@ -28,10 +47,14 @@ class RenderControlTest(unittest.TestCase):
                 root = Path(tmp)
                 recorded, control = root / "recorded", root / "control"
                 recorded.mkdir()
-                events = "\n".join(f"{name} {i}" for i, name in enumerate(CATALOG.events, start=1))
+                ticks = [i * 1000 for i in range(1, len(CATALOG.events) + 1)]
+                events = "\n".join(f"{name} {tick}" for name, tick in zip(CATALOG.events, ticks))
+                recorded_id = "a" * 32
+                recorded_bytes = scroll_fixture(recorded_id, ticks)
                 hashes = {capture.PACKAGE: "aaa", capture.PACKAGE + ".test": "aaa"}
                 config = capture.catalog_configuration()
-                reference = dict(format="eg-animated-ui-capture-v1", status="CAPTURED", captureId="first",
+                reference = dict(format="eg-animated-ui-capture-v1", status="CAPTURED", captureId=recorded_id,
+                                 catalogScroll=capture.scroll_summary(recorded_bytes, recorded_id, ticks),
                                  commit="head", runId="123", runAttempt="1", scenario="catalog",
                                  testClass=CATALOG.test_class, testMethod=CATALOG.method, apkSha256=hashes,
                                  api=35, fingerprint="fp", displaySize="1080x2400", density="420",
@@ -50,11 +73,17 @@ class RenderControlTest(unittest.TestCase):
                     reference["catalogProfileChecks"]["beforeMeasurement"]["samples"] = 1
                 if case == "invalid recorded SIM":
                     reference["catalogProfileChecks"]["beforeMeasurement"]["lastObservations"][0]["simOperator"] = ""
+                if case == "different scroll recording":
+                    reference["catalogScroll"]["directions"]["down"]["gestures"] = 1
+                if case == "different scroll raw recording":
+                    recorded_bytes = scroll_fixture("b" * 32, ticks)
+                (recorded / "catalog-scroll.tsv").write_bytes(recorded_bytes)
                 (recorded / "capture.json").write_text(json.dumps(reference))
                 (recorded / "events-logcat.txt").write_text(events)
 
                 airplane = "0"
                 instrumented = False
+                scroll_id = None
 
                 def command(*args, **kwargs):
                     nonlocal airplane
@@ -87,9 +116,17 @@ class RenderControlTest(unittest.TestCase):
                             }.get(cmd, "")
 
                 def device(args, **kwargs):
-                    nonlocal instrumented
+                    nonlocal instrumented, scroll_id
+                    if "exec-out" in args:
+                        self.assertIsNotNone(scroll_id)
+                        if case == "missing scroll control":
+                            raise subprocess.TimeoutExpired(args, 10)
+                        source_id = "b" * 32 if case == "different scroll control" else scroll_id
+                        return subprocess.CompletedProcess(args, 0, scroll_fixture(source_id, ticks), b"")
                     if "instrument" in args:
                         instrumented = True
+                        if "eg_catalog_scroll_capture" in args:
+                            scroll_id = args[args.index("eg_catalog_scroll_capture") + 1]
                         kwargs["stdout"].write("\n".join(("INSTRUMENTATION_CODE: -1", "OK (1 test)",
                             "INSTRUMENTATION_STATUS_CODE: 0", "INSTRUMENTATION_STATUS: class=" + CATALOG.test_class,
                             "INSTRUMENTATION_STATUS: test=" + CATALOG.method)))
@@ -120,11 +157,15 @@ class RenderControlTest(unittest.TestCase):
                     proof = json.loads((destination / "capture.json").read_text())
                     self.assertEqual("CAPTURED", proof["status"])
                     self.assertEqual(case == "paired recording", "catalogProfileChecks" in proof)
+                    self.assertEqual(case == "paired recording", scroll_id is not None)
+                    self.assertEqual(case == "paired recording", "catalogScroll" in proof)
+                    self.assertEqual(case == "paired recording", (destination / "catalog-scroll.tsv").exists())
                     continue
                 proof = json.loads((control / "render-control.json").read_text())
                 if case == "matched":
                     self.assertEqual("RENDER_CONTROL_MEASURED", proof["status"])
-                    self.assertEqual("first", proof["pairedCaptureId"])
+                    self.assertEqual(recorded_id, proof["pairedCaptureId"])
+                    self.assertEqual(2, proof["catalogScroll"]["directions"]["down"]["gestures"])
                     self.assertEqual(list(capture.PROFILE_PHASES), list(proof["catalogProfileChecks"]))
                     self.assertEqual(len(CATALOG.events) + 1, len((control / "events.csv").read_text().splitlines()))
                     self.assertTrue((control / "gfxinfo-in-activity.txt").is_file())
@@ -133,6 +174,33 @@ class RenderControlTest(unittest.TestCase):
                     self.assertTrue(proof["problem"])
                 self.assertEqual([], list(control.glob("*.mp4")))
                 self.assertFalse((control / "capture.json").exists())
+
+    def test_scroll_raw_rejects_invalid_bounds_calls_and_results(self):
+        ident = "a" * 32
+        ticks = [i * 1000 for i in range(len(CATALOG.events))]
+        raw = scroll_fixture(ident, ticks)
+        lines = raw.splitlines(keepends=True)
+        rows = [line.decode().strip().split("\t") for line in lines[1:]]
+        def mutated(index, column, value):
+            data = [row.copy() for row in rows]
+            data[index][column] = value
+            return lines[0] + b"".join(("\t".join(row) + "\n").encode() for row in data)
+        first = rows[0]
+        self.assertEqual(12, capture.scroll_summary(scroll_fixture(ident, ticks, 12), ident, ticks)
+                         ["directions"]["down"]["gestures"])
+        cases = [scroll_fixture(ident, ticks, 13), b"", b"z" * 16_385, raw[len(lines[0]):], raw + lines[-1],
+                 b"".join(lines[:-1]), mutated(0, 0, "up"), mutated(0, 2, "scrollable"),
+                 mutated(0, 3, "0"), mutated(0, 4, first[3]), mutated(0, 4, "90000"),
+                 mutated(0, 4, str(int(rows[1][3]) + 1)), mutated(0, 5, "true"),
+                 mutated(1, 1, "2"), mutated(2, 5, "false"), mutated(3, 5, "true"),
+                 mutated(4, 5, "true"), mutated(8, 5, "false")]
+        for index, bad in enumerate(cases):
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                capture.scroll_summary(bad, ident, ticks)
+        direction = capture.scroll_summary(raw, ident, ticks)["directions"]["up"]
+        self.assertEqual({"gestures": 2, "markerIntervalNs": 1000,
+                          "callTimeNs": {"scrollable": 2, "swipe": 2, "idle": 2, "target": 3},
+                          "outsideCallsNs": 991}, direction)
 
     def test_waits_for_consecutive_complete_profiles_and_keeps_actual_last_mismatch(self):
         config = capture.catalog_configuration()

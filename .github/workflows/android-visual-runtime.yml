@@ -307,9 +307,11 @@ jobs:
           avd-name: launcher_startup_diagnostic
           disable-animations: false
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -wipe-data -noaudio -no-boot-anim -camera-back none -camera-front none
-          script: |
-            set --
-            if [ "$EG_TRACE_COLD_START" = true ]; then set -- --trace-cold-start; fi
+          # Each emulator-runner script line has its own POSIX shell. Keep the
+          # option and the invocation together, then independently check evidence.
+          script: >-
+            set --;
+            if [ "$EG_TRACE_COLD_START" = true ]; then set -- --trace-cold-start; fi;
             /usr/bin/python3 tools/visual_runtime/startup_diagnostic.py "$@"
       - name: Bind installed APKs and preserve the original diagnostic evidence
         if: ${{ !cancelled() && (steps.measurement.outcome == 'success' || steps.measurement.outcome == 'failure') }}
@@ -317,6 +319,7 @@ jobs:
           out=app/build/outputs/launcher-startup
           status=0
           python3 tools/visual_apk_provenance.py bind "$RUNNER_TEMP/visual-apk-input.json" "$out/startup.json" || status=$?
+          python3 tools/visual_runtime/verify_startup_evidence.py "$out" "$EG_TRACE_COLD_START" || status=$?
           (cd "$out" && find . -type f ! -name sha256sums.txt -printf '%P\0' | sort -z | xargs -0 -r sha256sum -- >sha256sums.txt)
           exit "$status"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

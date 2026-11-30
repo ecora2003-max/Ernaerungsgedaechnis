@@ -15,6 +15,7 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -45,20 +46,40 @@ class VisualRuntimeOnDeviceTest {
         }
     }
 
+    private val scrollDiagnostics = InstrumentationRegistry.getArguments()
+        .getString("eg_catalog_scroll_capture")?.let(::VisualCatalogScrollDiagnostics)
+
+    @After
+    fun saveCatalogScrollTiming() {
+        scrollDiagnostics?.save(target)
+    }
+
     private fun scrollUntil(label: String, forwards: Boolean) {
+        val direction = if (forwards) "down" else "up"
         val selector = text(label)
-        check(device.findObject(selector)?.visibleBounds?.isEmpty != false) {
+        val initiallyVisible = scrollDiagnostics.observe(direction, 0, "target") {
+            device.findObject(selector)?.visibleBounds?.isEmpty == false
+        }
+        check(!initiallyVisible) {
             "The fixture already shows '$label'; this viewport cannot prove the scroll"
         }
-        repeat(12) {
-            val bounds = visible(By.pkg(target.packageName).scrollable(true)).visibleBounds
+        repeat(12) { index ->
+            val attempt = index + 1
+            val bounds = scrollDiagnostics.observe(direction, attempt, "scrollable") {
+                visible(By.pkg(target.packageName).scrollable(true)).visibleBounds
+            }
             val upper = bounds.top + bounds.height() / 4
             val lower = bounds.bottom - bounds.height() / 4
             val start = if (forwards) lower else upper
             val end = if (forwards) upper else lower
-            assertTrue(device.swipe(bounds.centerX(), start, bounds.centerX(), end, 32))
-            device.waitForIdle(350)
-            if (device.findObject(selector)?.visibleBounds?.isEmpty == false) return
+            assertTrue(scrollDiagnostics.observe(direction, attempt, "swipe") {
+                device.swipe(bounds.centerX(), start, bounds.centerX(), end, 32)
+            })
+            scrollDiagnostics.observe(direction, attempt, "idle") { device.waitForIdle(350) }
+            val found = scrollDiagnostics.observe(direction, attempt, "target") {
+                device.findObject(selector)?.visibleBounds?.isEmpty == false
+            }
+            if (found) return
         }
         throw AssertionError("Unable to scroll to '$label'")
     }

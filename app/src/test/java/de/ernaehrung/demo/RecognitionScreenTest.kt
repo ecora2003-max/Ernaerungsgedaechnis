@@ -79,7 +79,90 @@ class RecognitionScreenTest {
         rule.waitUntil(15_000) { rule.waitForIdle(); model.aliasLookup.value.match != null }
         rule.onNodeWithTag("barcode_match_status").assertTextEquals("Eindeutig bestätigter Alias · aktuelle Artikelversion")
         assertEquals(version, model.aliasLookup.value.match!!.reusableVersionId); assertEquals(0, calls.get())
+        tap("Katalogprodukt prüfen ${version.take(8)}")
+        rule.onNodeWithText("Aktuelle Katalogfassung v1 · $version").assertExists()
+        rule.onNodeWithText("Geprüfter Barcode · optional").assertTextContains(code)
+        rule.onNodeWithText("Diesen Barcode ausdrücklich dieser Artikelversion zuordnen").assertIsOff()
         runBlocking { assertEquals(1, db.foodDao().allVersions().size); assertTrue(db.foodDao().purchases().isEmpty()); assertTrue(db.foodDao().planningBatches().isEmpty()) }
+    }
+
+    @Test fun historicalBarcodeOpensItsExactVersionAndChangingToCurrentNeverCopiesTheOldScan() {
+        val store = FoodStore(db) { clock }
+        val dao = db.foodDao()
+        val (historic, current) = runBlocking {
+            val original = ProductInput("Tofu frühere Sorte", brand = "Frühere Marke", packageAmount = 200_000L,
+                proteinGrams = 12.0, source = Source.LABEL, quality = Quality.CONFIRMED, sourceDetail = "Altes Etikett")
+            val v1 = store.rememberProduct("history-first", original)
+            store.saveAlias("history-alias", AliasInput(v1, code, null, AliasKind.BARCODE, reason = "Alte Packung"), confirmed = true)
+            val first = requireNotNull(dao.version(v1))
+            val v2 = store.rememberProduct("history-next", original.copy(name = "Tofu aktuelle Sorte", packageAmount = 350_000L,
+                proteinGrams = null, source = Source.USER, quality = Quality.UNKNOWN, sourceDetail = "Neue Packung"),
+                first.productId, "Andere Rezeptur", first.id)
+            first to requireNotNull(dao.version(v2))
+        }
+        val count = runBlocking { dao.operationCount() }
+        val model = mount(ProductLookupGateway { error("Catalog lookup must stay local") })
+        field("EAN / GTIN · führende Nullen erhalten", code)
+        tap("Barcode im lokalen Katalog prüfen")
+        rule.waitUntil(15_000) { rule.waitForIdle(); model.aliasLookup.value.match != null }
+        rule.onNodeWithTag("barcode_match_status").assertTextEquals("Bekannt, aber Version oder Bestätigung prüfen")
+        assertNull(model.aliasLookup.value.match!!.reusableVersionId)
+        tap("Katalogprodukt prüfen ${historic.id.take(8)}")
+        assertTrue("Selecting the historical match unexpectedly opened the editable current product",
+            rule.onAllNodes(hasText("Geprüfter Produktname") and hasText(current.name)).fetchSemanticsNodes().isEmpty())
+        rule.onNodeWithTag("Geprüftes Produkt speichern").assertDoesNotExist()
+        rule.onNodeWithText("Historische Produktfassung v1 · ${historic.id}").assertExists()
+        rule.onNodeWithText("Packungsmenge · 200 g").assertExists()
+        rule.onNodeWithText("Altes Etikett").assertExists()
+        tap("Nährwerte und weitere Angaben dieser Fassung")
+        rule.onNodeWithText("12 g").assertExists()
+        tap("Aktuelle Fassung v2 prüfen · ${current.name}")
+        rule.onNodeWithText("Aktuelle Katalogfassung v2 · ${current.id}").assertExists()
+        rule.onNodeWithText("Geprüfter Produktname").assertTextContains(current.name)
+        rule.onNodeWithText("Katalog-Packungsmenge · optional").assertTextContains("350")
+        rule.onNodeWithText("Geprüfter Barcode · optional").assert(SemanticsMatcher.expectValue(
+            androidx.compose.ui.semantics.SemanticsProperties.EditableText, androidx.compose.ui.text.AnnotatedString("")))
+        rule.onNodeWithText("Diesen Barcode ausdrücklich dieser Artikelversion zuordnen").assertDoesNotExist()
+        rule.onNodeWithText("Produktvariante und Bezugsmenge/Einheit ausdrücklich geprüft").assertIsOff()
+        runBlocking {
+            assertEquals(count, dao.operationCount())
+            assertEquals(historic, dao.version(historic.id))
+            assertEquals(current, dao.version(current.id))
+            assertEquals(historic.id, dao.aliases().single().versionId)
+            assertNull(store.matchAlias(code, null, AliasKind.BARCODE).reusableVersionId)
+            assertTrue(dao.purchases().isEmpty())
+            assertTrue(dao.stockMovementSnapshotRows().isEmpty())
+        }
+    }
+
+    @Test fun historicalNutrientDetailsKeepInvalidValuesUnknownAndPreserveKnownZero() {
+        val store = FoodStore(db) { clock }
+        val historic = runBlocking {
+            val input = ProductInput("Alte Packung", energyKcal = 0.0, proteinGrams = 3.25,
+                metadata = ProductMetadataInput(null, "Kategorie", "Zutaten geprüft", "Allergene geprüft"))
+            val id = store.rememberProduct("legacy-values", input)
+            store.saveAlias("legacy-code", AliasInput(id, code, null, AliasKind.BARCODE, reason = "Alte Packung"), confirmed = true)
+            val productId = requireNotNull(db.foodDao().version(id)).productId
+            store.rememberProduct("current-values", input.copy(name = "Neue Packung"), productId, "Neue Fassung", id)
+            // Historical SQLite REAL values can predate the validation of current catalog writes.
+            db.openHelper.writableDatabase.execSQL(
+                "UPDATE product_versions SET fatGrams = ?, carbsGrams = ?, sugarGrams = ? WHERE id = ?",
+                arrayOf(Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY, -1.0, id))
+            requireNotNull(db.foodDao().version(id))
+        }
+        assertEquals(Double.POSITIVE_INFINITY, historic.fatGrams)
+        assertEquals(Double.NEGATIVE_INFINITY, historic.carbsGrams)
+        val model = mount()
+        field("EAN / GTIN · führende Nullen erhalten", code)
+        tap("Barcode im lokalen Katalog prüfen")
+        rule.waitUntil(15_000) { rule.waitForIdle(); model.aliasLookup.value.match != null }
+        tap("Katalogprodukt prüfen ${historic.id.take(8)}")
+        val otherUnknowns = rule.onAllNodesWithText("unbekannt").fetchSemanticsNodes().size
+        tap("Nährwerte und weitere Angaben dieser Fassung")
+        rule.onNodeWithText("0 kcal").assertExists()
+        rule.onNodeWithText("3,25 g").assertExists()
+        rule.onAllNodesWithText("unbekannt").assertCountEquals(otherUnknowns + Nutrient.entries.size - 2)
+        runBlocking { assertEquals(historic, db.foodDao().version(historic.id)) }
     }
 
     @Test @Config(qualifiers = "w320dp-h640dp-mdpi")

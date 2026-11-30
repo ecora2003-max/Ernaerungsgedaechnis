@@ -14,6 +14,7 @@ import de.ernaehrung.demo.ui.*
 internal fun BarcodeProductEditor(data: LocalDataState, blocked: State<Boolean>, operation: State<String>, model: LocalDataViewModel) {
     var code by rememberSaveable { mutableStateOf("") }
     var review by rememberSaveable { mutableStateOf("") }
+    var matchedBarcode by rememberSaveable { mutableStateOf("") }
     val photo by model.photo.collectAsStateWithLifecycle()
     val alias by model.aliasLookup.collectAsStateWithLifecycle()
     val external by model.externalLookup.collectAsStateWithLifecycle()
@@ -31,7 +32,8 @@ internal fun BarcodeProductEditor(data: LocalDataState, blocked: State<Boolean>,
             Text("${candidate.version.id} · ${if (candidate.currentVersion) "aktuelle" else "historische"} Version")
             Text("Nährwertbasis: ${Amounts.format(candidate.version.nutritionBasis)} ${candidate.version.baseUnit.label}")
             Action("Katalogprodukt prüfen ${candidate.version.id.take(8)}", true) {
-                review = data.catalog.find { it.version.productId == candidate.version.productId }?.version?.id.orEmpty()
+                matchedBarcode = code
+                review = candidate.version.id
             }
         } }
     }
@@ -57,8 +59,36 @@ internal fun BarcodeProductEditor(data: LocalDataState, blocked: State<Boolean>,
     Action("Produkt manuell erfassen", true) { review = "MANUAL" }
     val draft = (displayedLookup as? ProductLookup.Found)?.draft.takeIf { review == "EXTERNAL" }
     val existing = data.versions.find { it.id == review }
-    if (review == "MANUAL" || draft != null || existing != null) key(operation.value, review, draft?.fetchedAt) {
-        RecognitionProductReview(data, draft, existing, code, blocked, operation, model)
+    val current = existing?.let { selected -> data.catalog.find { it.version.productId == selected.productId }?.version }
+    if (existing != null && existing.id != current?.id) {
+        Panel {
+            val status = if (current != null) "Historische Produktfassung" else "Gespeicherte Produktfassung"
+            Section(existing.name, "$status v${existing.revision} · ${existing.id}")
+            Text("Marke · ${existing.brand ?: "unbekannt"}")
+            Text("Packungsmenge · ${existing.packageAmount?.let { "${Amounts.format(it)} ${existing.baseUnit.label}" } ?: "unbekannt"}")
+            Text("Barcode im Produktdatensatz · ${existing.barcode ?: "unbekannt"}")
+            Text("Quelle ${existing.source.label} · ${existing.quality.label}")
+            existing.sourceDetail?.let { Text(it) }
+            Fold("Nährwerte und weitere Angaben dieser Fassung") {
+                Text("Bezugsmenge · ${Amounts.format(existing.nutritionBasis)} ${existing.baseUnit.label}")
+                Nutrient.entries.forEach { nutrient ->
+                    KV(nutrient.label, existing.nutrient(nutrient)?.takeIf { it.isFinite() && it >= 0 }?.let {
+                        "${java.math.BigDecimal.valueOf(it).stripTrailingZeros().toPlainString().replace('.', ',')} ${nutrient.unit}"
+                    } ?: "unbekannt")
+                }
+                KV("Kategorie", existing.category ?: "unbekannt")
+                KV("Zutaten", existing.ingredients ?: "unbekannt")
+                KV("Allergene", existing.allergens ?: "unbekannt")
+                Text("Erfasst · ${java.time.Instant.ofEpochMilli(existing.recordedAt)}")
+                Text("Änderungsgrund · ${existing.changeReason}")
+            }
+            if (current != null) Action("Aktuelle Fassung v${current.revision} prüfen · ${current.name}", true) {
+                matchedBarcode = ""
+                review = current.id
+            }
+        }
+    } else if (review == "MANUAL" || draft != null || existing != null) key(operation.value, review, draft?.fetchedAt, matchedBarcode) {
+        RecognitionProductReview(data, draft, existing, if (existing == null) code else matchedBarcode, blocked, operation, model)
     }
     Text("Produktdaten: Open Food Facts und Mitwirkende, Open Database License (ODbL). Die Quelle liefert Vorschläge; Lebensmittel-/Allergenfreigaben werden daraus nicht abgeleitet.", style = MaterialTheme.typography.bodySmall)
 }
@@ -101,7 +131,11 @@ private fun RecognitionProductReview(data: LocalDataState, draft: ExternalProduc
         confirmed = false
     }
     Panel {
-        Section("Produktangaben prüfen", if (draft != null) "Externe Vorschläge · noch nicht gespeichert" else "Manuelle Angaben")
+        Section("Produktangaben prüfen", when {
+            draft != null -> "Externe Vorschläge · noch nicht gespeichert"
+            existing != null -> "Aktuelle Katalogfassung v${existing.revision} · ${existing.id}"
+            else -> "Manuelle Angaben"
+        })
         IdPicker("Produktidentität für geprüfte Angaben", listOf("" to "Neues Produkt") + current.value.catalog.map { it.version.productId to "${it.version.name} · v${it.version.revision}" }, target) {
             target = it; expected = current.value.catalog.find { row -> row.version.productId == it }?.version?.id.orEmpty()
             revokeVariantReview()
