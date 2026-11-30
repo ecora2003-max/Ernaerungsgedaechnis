@@ -3,6 +3,16 @@ package de.ernaehrung.demo.data.integration
 import java.math.BigInteger
 import java.time.OffsetDateTime
 
+/** Organic status independently reviewed for each side of a price comparison. */
+internal data class OrganicComparison(val target: Boolean?, val alternative: Boolean?) {
+    enum class Difference { SAME, DIFFERENT, UNKNOWN }
+    val difference = when {
+        target == null || alternative == null -> Difference.UNKNOWN
+        target == alternative -> Difference.SAME
+        else -> Difference.DIFFERENT
+    }
+}
+
 /**
  * Conservative, read-only host composition of the already isolated shopping kernels.
  * Unlike a raw Python compare_prices call, every external offer must first pass
@@ -293,11 +303,7 @@ internal object ShoppingPriceComparisonGate {
                 continue
             }
             if (comparison <= 0) continue // equal or more expensive is not cheaper
-            val organicDifference = when {
-                target.organic == null || candidate.organic == null -> "UNKNOWN"
-                target.organic == candidate.organic -> "SAME"
-                else -> "DIFFERENT"
-            }
+            val organicDifference = OrganicComparison(target.organic, candidate.organic).difference.name
             accepted.add(Cheaper(
                 id, comparability.level, organicDifference, checked.rate,
                 ShoppingUnitRateKernel.targetEquivalentDifferenceCents(

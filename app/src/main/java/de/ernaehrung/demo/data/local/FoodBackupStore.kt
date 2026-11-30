@@ -260,6 +260,17 @@ internal class FoodBackupStore(private val db: FoodDatabase, private val now: ()
                     }) { "Sicherungsfeld passt nicht verlustfrei zum Datenbankschema." }
                 }
             }
+            when (table.name) {
+                "batches", "batch_reviews" -> requireEnumNames(table, "release", ReleaseStatus.entries)
+                "product_versions" -> requireEnumNames(table, "baseUnit", BaseUnit.entries)
+            }
+        }
+    }
+    private fun requireEnumNames(table: BackupTable, column: String, values: List<Enum<*>>) {
+        val index = table.columns.indexOf(column)
+        val names = values.mapTo(mutableSetOf()) { it.name }
+        require(table.rows.all { (it[index] as? BackupCell.Text)?.value in names }) {
+            "Sicherungsfeld ${table.name}.$column enthält einen nicht unterstützten Wert."
         }
     }
     private fun alreadyPresent(sql: SupportSQLiteDatabase, table: BackupTable, columns: List<Column>): Boolean {
@@ -284,8 +295,16 @@ internal class FoodBackupStore(private val db: FoodDatabase, private val now: ()
     }
     private suspend fun requireConsistent(sql: SupportSQLiteDatabase) {
         sql.query("PRAGMA foreign_key_check").use { require(!it.moveToFirst()) { "Fremdschlüssel der Sicherung sind nicht vollständig erhalten." } }
-        sql.query("SELECT batchId FROM stock_movements GROUP BY batchId HAVING SUM(delta)<0").use {
-            require(!it.moveToFirst()) { "Sicherung würde negative Bestände erhalten." } }
+        // The archive has at most one million rows. Once each signed delta is bounded by
+        // Amounts.MAX, even their worst-case sum fits in a signed SQLite integer.
+        sql.query("SELECT 1 FROM stock_movements WHERE typeof(delta) != 'integer' OR delta NOT BETWEEN ? AND ? LIMIT 1",
+            arrayOf(-Amounts.MAX, Amounts.MAX)).use {
+            require(!it.moveToFirst()) { "Bestandsbewegung der Sicherung liegt außerhalb des zulässigen Mengenbereichs." }
+        }
+        sql.query("SELECT 1 FROM stock_movements GROUP BY batchId HAVING SUM(delta) NOT BETWEEN 0 AND ? LIMIT 1",
+            arrayOf(Amounts.MAX)).use {
+            require(!it.moveToFirst()) { "Chargenbestand der Sicherung liegt außerhalb des zulässigen Mengenbereichs." }
+        }
         NutritionGoalSnapshot(db.nutritionGoalDao().versions(), db.nutritionGoalDao().values())
         PersonalRestrictionSnapshot(db.personalRestrictionDao().history())
         RecipeFavoriteOperations(db,now).snapshot()

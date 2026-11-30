@@ -112,14 +112,25 @@ class RecipeDeviceCredentialUiTest {
         }
     }
 
-    private fun launchRealCredentialPrompt(callbacks: AtomicInteger) {
+    private fun launchRealCredentialPrompt(callbacks: AtomicInteger) = launchRealCredentialPrompt(
+        assertUnsigned = { assertEquals("An early OS cancellation must never produce signed consent", 0, callbacks.get()) }
+    )
+
+    private fun launchRealCredentialPrompt(
+        assertUnsigned: () -> Unit,
+        prepareGesture: () -> Unit = {},
+        positionControl: (String) -> Unit = {}
+    ) {
         val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
         fun freshGesture() {
             // Finish the preceding Activity/prompt transition before starting
             // another independent user action. Never reuse a checked gesture.
+            prepareGesture()
             device.waitForIdle(1_500L)
+            positionControl("recipe_draft_consent_checkbox")
             compose.onNodeWithTag("recipe_draft_consent_checkbox").assertIsOff().performClick()
             compose.onNodeWithTag("recipe_draft_consent_checkbox").assertIsOn()
+            positionControl("recipe_draft_consent_confirm")
             compose.onNodeWithTag("recipe_draft_consent_confirm").assertIsEnabled().performClick()
         }
         try {
@@ -134,7 +145,7 @@ class RecipeDeviceCredentialUiTest {
                 }.getOrDefault(false)
             }
             if (!credentialEditorVisible(device)) {
-                assertEquals("An early OS cancellation must never produce signed consent", 0, callbacks.get())
+                assertUnsigned()
                 compose.onNodeWithTag("recipe_draft_consent_checkbox").assertIsOff()
                 compose.onNodeWithTag("recipe_draft_consent_confirm").assertIsNotEnabled()
                 freshGesture()
@@ -441,14 +452,31 @@ class RecipeDeviceCredentialUiTest {
                 .assertTextContains("416,5", substring = true)
             compose.onNodeWithTag("recipe_draft_preview_PROTEIN").performScrollTo()
                 .assertTextContains("Unbekannt", substring = true)
-            tag("recipe_draft_consent_checkbox")
-            tag("recipe_draft_consent_confirm")
+            fun launchReviewedPrompt() = launchRealCredentialPrompt(
+                assertUnsigned = {
+                    assertNull(model.recipeDraftConsentState.value.recordedDigest)
+                    assertEquals(baseline, runBlocking { database.foodDao().operationCount() })
+                },
+                prepareGesture = { finishEditing() },
+                positionControl = { control -> compose.onNodeWithTag(control).performScrollTo() }
+            )
+            launchReviewedPrompt()
             cancelRealSystemCredential(UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()))
             awaitComposeReview()
+            // Wait for the actual cancellation callback to rearm the form. A
+            // second prompt can itself be cancelled by Android while the first
+            // window is being torn down; use the same observed-only retry
+            // path as the other credential tests, never a blind PIN or retry.
+            compose.waitUntil(20_000) {
+                runCatching {
+                    compose.onNodeWithText("Gerätebestätigung abgebrochen", substring = true).assertExists()
+                    compose.onNodeWithTag("recipe_draft_consent_checkbox").assertIsOff()
+                    compose.onNodeWithTag("recipe_draft_consent_confirm").assertIsNotEnabled()
+                }.isSuccess
+            }
             assertNull(model.recipeDraftConsentState.value.recordedDigest)
             assertEquals(baseline, database.foodDao().operationCount())
-            tag("recipe_draft_consent_checkbox")
-            tag("recipe_draft_consent_confirm")
+            launchReviewedPrompt()
             enterRealSystemPin()
             compose.waitUntil(25_000) {
                 model.recipeDraftConsentState.value.recordedDigest != null

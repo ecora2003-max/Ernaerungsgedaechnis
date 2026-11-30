@@ -177,6 +177,70 @@ class StockOperationsTest {
         }.transfer("after-receipt", input, true))
     }
 
+    @Test fun wasteAndCountsRespectBatchCreationTimeAndReplayCommittedHistoricalDates() = runBlocking {
+        val recordedAt = dao.operation("buy")!!.recordedAt
+        val tooEarly = FoodStore(db) { recordedAt - 1 }
+        val waste = WasteInput(batch, 30_000, "2026-10-30", "Verdorben")
+        val count = StockCountInput(batch, 170_000, 150_000, "2026-10-30", "Gewogen")
+        val operations = dao.operationCount()
+        rejects { tooEarly.waste("early-waste", waste, true) }
+        rejects { tooEarly.correctStock("early-count", count.copy(expectedBefore = 200_000), true) }
+        assertEquals(operations, dao.operationCount())
+        assertTrue(dao.movements("early-waste").isEmpty())
+        assertTrue(dao.movements("early-count").isEmpty())
+        assertEquals(200_000L, dao.balance(batch))
+
+        val sameTime = FoodStore(db) { recordedAt }
+        sameTime.waste("waste", waste, true)
+        sameTime.correctStock("count", count, true)
+        val retry = FoodStore(db) { error("Committed writes must replay before reading the clock") }
+        assertEquals(batch, retry.waste("waste", waste, true))
+        assertEquals(batch, retry.correctStock("count", count, true))
+        assertEquals(150_000L, dao.balance(batch))
+        assertEquals(operations + 2, dao.operationCount())
+    }
+
+    @Test fun reversalCannotPrecedeItsOriginalOperationEvenWithoutStockMovements() = runBlocking {
+        val recordedAt = dao.operation("buy")!!.recordedAt + 1_000
+        val later = FoodStore(db) { recordedAt }
+        val earlier = FoodStore(db) { recordedAt - 1 }
+        val eventDay = "2026-10-30"
+        later.consume("meal", ConsumptionInput(version, eventDay, "Ohne Lagerbezug", 50_000), true)
+        assertTrue(dao.movements("meal").isEmpty())
+        val reversal = ReversalInput("meal", eventDay, "Irrtum")
+        val operations = dao.operationCount()
+        rejects { earlier.reverse("undo", reversal, true) }
+        assertNull(dao.reversal("meal"))
+        assertNull(dao.operation("undo"))
+        assertEquals(operations, dao.operationCount())
+        assertEquals(1, dao.activeConsumptionCount())
+
+        assertEquals("meal", later.reverse("undo", reversal, true))
+        assertEquals("meal", FoodStore(db) { error("Committed reversal replay read the clock") }
+            .reverse("undo", reversal, true))
+        assertEquals(0, dao.activeConsumptionCount())
+        assertEquals(operations + 1, dao.operationCount())
+    }
+
+    @Test fun reversalChecksEverySourceMovementBeforeApplyingEitherSideOfATransfer() = runBlocking {
+        val recordedAt = dao.operation("buy")!!.recordedAt
+        val moved = store.transfer("move", TransferInput(batch, target, 25_000, "2026-10-30", "Umräumen"), true)
+        // Older writers could sample the clock separately for a movement and its parent operation.
+        db.openHelper.writableDatabase.execSQL("UPDATE stock_movements SET recordedAt = ? WHERE operationId = ? AND batchId = ?",
+            arrayOf(recordedAt + 1, "move", moved))
+        val operations = dao.operationCount()
+        val reversal = ReversalInput("move", "2026-10-30", "Korrektur")
+        rejects { store.reverse("undo", reversal, true) }
+        assertEquals(operations, dao.operationCount())
+        assertNull(dao.reversal("move"))
+        assertTrue(dao.movements("undo").isEmpty())
+        assertEquals(175_000L, dao.balance(batch))
+        assertEquals(25_000L, dao.balance(moved))
+        assertEquals("move", FoodStore(db) { recordedAt + 1 }.reverse("undo", reversal, true))
+        assertEquals(200_000L, dao.balance(batch))
+        assertEquals(0L, dao.balance(moved))
+    }
+
     @Test fun transferRejectsUnrelatedOriginEvenWhenTimestampIsValid() = runBlocking {
         val other = store.receive("other-receipt",
             BatchInput(version, source, 20_000, "2026-10-30", release = ReleaseStatus.RELEASED), true)

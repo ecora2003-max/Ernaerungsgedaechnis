@@ -105,15 +105,18 @@ class LiveOffersOnDeviceTest {
             } }
         }
         fun check(text: String) { finishDeviceTextEditing(compose); compose.onNodeWithText(text).performScrollTo().performClick() }
-        fun authenticate(sku: String, source: String = id, tag: String = "live_review_$sku") {
+        fun authenticate(sku: String, source: String = id, tag: String = "live_review_$sku",
+            confirmDeposit: Boolean = false, confirmOrganic: Boolean = false) {
             tap(tag)
             compose.waitUntil(25_000) { model.state.value.articleCatalog.any { it.id == versionId } }
             tap("Eigene Produktfassung"); tap("choose_$versionId")
             compose.onNodeWithTag("article_review_type").performScrollTo().performTextReplacement("Selbst geprüfter synthetischer Artikel")
             tap("Bestätigte Mengenbasis"); tap("choose_NET"); tap("article_review_today")
+            if (confirmOrganic) { tap("Bio unabhängig geprüft"); tap("choose_yes") }
             check("Genau diese Produktfassung und Variante im Originalangebot geprüft")
             check("Einzelmenge, Packungszahl und Mengenbasis geprüft")
             check("Preisbedingungen, Filiale und Gültigkeit für diesen Einkauf geprüft")
+            if (confirmDeposit) check("Pfand von 0,25 € für genau ein vollständiges Angebotsgebinde geprüft")
             tap("article_review_confirm")
             val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
             var editor: androidx.test.uiautomator.UiObject2? = null
@@ -133,7 +136,7 @@ class LiveOffersOnDeviceTest {
             assertEquals(2, calls.get()); assertTrue(model.state.value.reviewedOffers.isEmpty())
             compose.onNodeWithTag("live_need_synthetic-a").assertIsNotEnabled()
             compose.onNodeWithTag("live_recipe_synthetic-a").assertDoesNotExist()
-            authenticate("synthetic-a")
+            authenticate("synthetic-a", confirmOrganic = true)
             tap("live_recipe_synthetic-a")
             compose.waitUntil(25_000) { compose.onAllNodesWithText(localRecipe).fetchSemanticsNodes().size == 1 }
             assertEquals(2, calls.get())
@@ -142,12 +145,15 @@ class LiveOffersOnDeviceTest {
             tap("live_need_synthetic-a"); ready()
             compose.onNodeWithTag("live_need_quantity").assertTextEquals("600 g bekannt fehlend · 3 Angebotsgebinde")
             compose.onNodeWithTag("live_need_cost").assertTextEquals("Warenkosten für diesen Bedarf: 4,77 €")
-            assertEquals(150_000L, model.state.value.needPreviews.single().packs.surplus)
+            compose.onNodeWithTag("live_need_deposit").assertTextEquals("Pfand für 3 Angebotsgebinde: unbekannt")
+            compose.onNodeWithTag("live_need_with_deposit").assertTextEquals("Warenwert mit Pfand: unbekannt")
+            assertEquals(150_000L, model.state.value.needPreviews.single().quote.packs.surplus)
             authenticate("synthetic-zero")
             tap("Referenzangebot dieser Liste"); tap("choose_$id:synthetic-a")
             tap("Alternativangebot dieser Liste"); tap("choose_$id:synthetic-zero")
             check("Waren-Grundpreise geprüft vergleichen"); ready()
             compose.onNodeWithTag("live_comparison_result").assertTextEquals("Alternative hat einen geringeren Waren-Grundpreis.")
+            compose.onNodeWithTag("live_comparison_organic").assertTextEquals("Bio-Status ungeklärt · Referenz: Bio · Alternative: unbekannt")
             tap("Zweiter Händler und Markt"); tap("choose_$secondSource")
             compose.onNodeWithTag("live_load_comparison").assertIsNotEnabled()
             assertNull(requestedComparison.get())
@@ -162,12 +168,15 @@ class LiveOffersOnDeviceTest {
             tap("Referenz aus PENNY"); tap("choose_$id:synthetic-a")
             tap("Alternative aus REWE"); tap("choose_$secondSource:101")
             compose.onNodeWithTag("live_compare_markets").assertIsNotEnabled()
-            authenticate("101", secondSource, "live_comparison_review_alternative")
+            authenticate("101", secondSource, "live_comparison_review_alternative", confirmDeposit = true, confirmOrganic = true)
             tap("live_compare_markets"); ready()
             compose.onNodeWithTag("live_comparison_result").assertTextEquals("REWE hat einen geringeren Waren-Grundpreis.")
+            compose.onNodeWithTag("live_comparison_organic").assertTextEquals("Bio-Status übereinstimmend · PENNY: Bio · REWE: Bio")
             tap("live_comparison_need_alternative"); ready()
             compose.onNodeWithTag("live_need_cost").assertTextEquals("Warenkosten für diesen Bedarf: 3,87 €")
-            assertEquals(150_000L, model.state.value.needPreviews.single().packs.surplus)
+            compose.onNodeWithTag("live_need_deposit").assertTextEquals("Pfand für 3 Angebotsgebinde: 0,75 €")
+            compose.onNodeWithTag("live_need_with_deposit").assertTextEquals("Warenwert mit Pfand: 4,62 €")
+            assertEquals(150_000L, model.state.value.needPreviews.single().quote.packs.surplus)
             tap("live_close_comparison"); ready()
             assertNull(model.state.value.comparisonSource); assertNull(model.state.value.comparison)
             assertTrue(model.state.value.needPreviews.isEmpty())

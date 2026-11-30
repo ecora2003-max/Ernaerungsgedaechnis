@@ -17,7 +17,8 @@ internal fun interface LiveArticleReviewRegistry {
     fun review(offer: LiveOffer, scope: LiveOfferScope, asOf: Instant): LiveArticleReview?
 }
 internal data class LivePriceComparison(val rateOrder: Int?, val reason: String?,
-    val targetRate: ShoppingUnitRateKernel.Rate? = null, val alternativeRate: ShoppingUnitRateKernel.Rate? = null) {
+    val targetRate: ShoppingUnitRateKernel.Rate? = null, val alternativeRate: ShoppingUnitRateKernel.Rate? = null,
+    val organic: OrganicComparison? = null) {
     val marketWideBestPriceProven: Boolean get() = false
 }
 
@@ -68,6 +69,7 @@ internal class LiveOfferComparison(
         if (match.level !in setOf("EXACT_SKU", "SAME_FOOD_VARIANT")) return denied("Artikel nicht unabhängig vergleichbar; keine automatische Ersatzproduktfreigabe")
         val order = ShoppingUnitRateKernel.compare(checked[0].second, checked[1].second)
             ?: return denied("Einheit oder NET-/DRAINED-/GROSS-Basis verschieden")
-        return LivePriceComparison(order, null, checked[0].second, checked[1].second)
+        return LivePriceComparison(order, null, checked[0].second, checked[1].second,
+            OrganicComparison(checked[0].first.organic, checked[1].first.organic))
     }
 }

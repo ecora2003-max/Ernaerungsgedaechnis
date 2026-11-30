@@ -44,7 +44,7 @@ class LiveArticleReviewSessionTest {
         approve(s, a, draft(), vs); approve(s, b, draft(count = 2), vs)
         assertTrue(s.compare(a, scope, b, scope, vs).rateOrder!! > 0)
         val need = ShoppingNeed("v1", "Eigener Reis", BaseUnit.GRAM, 1_250_000, 1)
-        assertEquals(PackCalculation(2, 2_000_000, 750_000, 598), s.previewNeed(b, scope, need, vs))
+        assertEquals(PackCalculation(2, 2_000_000, 750_000, 598), s.previewNeed(b, scope, need, vs)?.packs)
         assertNull(a.quantityMilli); assertNull(a.validUntil); assertNull(b.checkoutCents)
         assertNull(s.previewNeed(b, scope, need.copy(versionId = "different"), vs))
         assertNull(s.previewNeed(b, scope, need.copy(unit = BaseUnit.MILLILITRE), vs))
@@ -62,6 +62,79 @@ class LiveArticleReviewSessionTest {
         permitted = false
         assertNull(s.reviewed(a, scope, vs)); assertNull(s.compare(a, scope, b, scope, vs).rateOrder)
         assertNull(s.previewNeed(a, scope, ShoppingNeed("v1", "Reis", BaseUnit.GRAM, 100_000, 0), vs))
+    }
+
+    @Test fun grossPackageRatesRemainComparableButOnlyConfirmedFoodContentsCoverTheNeed() {
+        val session = session()
+        val versions = listOf(version().copy(packageAmount = null))
+        val need = ShoppingNeed("v1", "Eigener Reis", BaseUnit.GRAM, 650_000, 0)
+        val gross = offer("gross", 199).copy(quantityMilli = 500_000, unit = OfferMassUnit.GRAM,
+            quantityBasis = OfferQuantityBasis.GROSS)
+        val otherGross = gross.copy(id = "synthetic:other", sourceProductId = "other", merchandiseCents = 250)
+        val grossDraft = draft().copy(basis = "GROSS")
+        approve(session, gross, grossDraft, versions)
+        approve(session, otherGross, grossDraft, versions)
+        val comparison = session.compare(gross, scope, otherGross, scope, versions)
+        assertTrue(requireNotNull(comparison.rateOrder) < 0)
+        assertEquals("GROSS", comparison.targetRate?.quantityBasis)
+        assertNull(session.previewNeed(gross, scope, need, versions))
+
+        val drained = offer("drained", 199).copy(quantityMilli = 300_000, unit = OfferMassUnit.GRAM,
+            quantityBasis = OfferQuantityBasis.DRAINED)
+        approve(session, drained, draft().copy(amountPerPack = 300, basis = "DRAINED"), versions)
+        assertNull(session.compare(gross, scope, drained, scope, versions).rateOrder)
+        assertEquals(PackCalculation(3, 900_000, 250_000, 597), session.previewNeed(drained, scope, need, versions)?.packs)
+        assertNull(session.previewNeed(gross, scope, need, versions))
+    }
+
+    @Test fun depositNeedsItsOwnSignedWholeOfferBasisAndAppliesOncePerPurchasedBundle() {
+        val s = session(); val vs = listOf(version())
+        val row = offer(price = 159).copy(depositCents = 25)
+        val need = ShoppingNeed("v1", "Reis", BaseUnit.GRAM, 2_250_000, 1)
+        // Each offer contains two 500 g packs. Three offers cover the known need.
+        val bundle = draft(count = 2)
+        val packs = PackCalculation(3, 3_000_000, 750_000, 477)
+        approve(s, row, bundle, vs)
+        assertEquals(LiveNeedQuote(packs, null, null), s.previewNeed(row, scope, need, vs))
+        val unchecked = s.prepare(row, scope, grant, bundle, vs)
+        val confirmed = bundle.copy(depositForWholeOfferConfirmed = true)
+        val checked = s.prepare(row, scope, grant, confirmed, vs)
+        assertNotEquals(unchecked.digest, checked.digest)
+        s.accept(checked.id, proof(checked), vs)
+        assertEquals(LiveNeedQuote(packs, 75, 552), s.previewNeed(row, scope, need, vs))
+        assertNull(s.previewNeed(row.copy(depositCents = 30), scope, need, vs))
+        assertNull(s.previewNeed(row.copy(merchandiseCents = 160), scope, need, vs))
+        assertNull(s.previewNeed(row, scope, need, vs + version("new", revision = 2)))
+        approve(s, row, bundle, vs)
+        assertEquals(LiveNeedQuote(packs, null, null), s.previewNeed(row, scope, need, vs))
+        approve(s, row, confirmed, vs)
+        permitted = false
+        assertNull(s.previewNeed(row, scope, need, vs))
+        permitted = true; clock = clock.plusSeconds(86_400)
+        assertNull(s.previewNeed(row, scope, need, vs))
+    }
+
+    @Test fun exactZeroUnknownAndOutOfRangeAmountsPreserveIndependentMerchandiseAndDeposit() {
+        val s = session(); val vs = listOf(version())
+        val need = ShoppingNeed("v1", "Reis", BaseUnit.GRAM, 1_000_000, 0)
+        val checked = draft().copy(depositForWholeOfferConfirmed = true)
+        fun quote(price: Long?, deposit: Long): LiveNeedQuote {
+            val row = offer(price = price).copy(depositCents = deposit)
+            approve(s, row, checked, vs)
+            return requireNotNull(s.previewNeed(row, scope, need, vs))
+        }
+        refused { s.prepare(offer(), scope, grant, checked, vs) }
+        val free = quote(0, 0)
+        assertEquals(0L, free.packs.costCents); assertEquals(0L, free.depositCents); assertEquals(0L, free.goodsWithDepositCents)
+        val noPrice = quote(null, 25)
+        assertNull(noPrice.packs.costCents); assertEquals(50L, noPrice.depositCents); assertNull(noPrice.goodsWithDepositCents)
+        val highDeposit = quote(100, Money.MAX_CENTS)
+        assertEquals(200L, highDeposit.packs.costCents); assertNull(highDeposit.depositCents); assertNull(highDeposit.goodsWithDepositCents)
+        val highGoods = quote(Money.MAX_CENTS, 25)
+        assertNull(highGoods.packs.costCents); assertEquals(50L, highGoods.depositCents); assertNull(highGoods.goodsWithDepositCents)
+        val highTotal = quote(Money.MAX_CENTS / 2, 1)
+        assertEquals(Money.MAX_CENTS, highTotal.packs.costCents); assertEquals(2L, highTotal.depositCents); assertNull(highTotal.goodsWithDepositCents)
+        assertEquals(Money.MAX_CENTS, quote(Money.MAX_CENTS / 2 - 1, 1).goodsWithDepositCents)
     }
 
     @Test fun actualProofNonceAndOneShotChallengeCannotBeReplayedAndOldCallbackDoesNotConsumeNewChallenge() {

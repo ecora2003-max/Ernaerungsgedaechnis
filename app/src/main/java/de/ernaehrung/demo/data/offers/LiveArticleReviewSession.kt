@@ -18,7 +18,10 @@ import java.util.UUID
 internal data class LiveArticleReviewDraft(val productVersionId: String, val foodTypeLabel: String,
     val amountPerPack: Long, val packageCount: Long, val basis: String, val organic: Boolean?,
     val validFrom: LocalDate, val validUntil: LocalDate, val attributes: Map<String, String>,
-    val identityConfirmed: Boolean, val packageConfirmed: Boolean, val conditionsConfirmed: Boolean)
+    val identityConfirmed: Boolean, val packageConfirmed: Boolean, val conditionsConfirmed: Boolean,
+    val depositForWholeOfferConfirmed: Boolean = false)
+
+internal data class LiveNeedQuote(val packs: PackCalculation, val depositCents: Long?, val goodsWithDepositCents: Long?)
 
 /** Ephemeral read-only review registry. No supplier response archive, database
  * migration or actual booking. Restart clears challenges/approvals and requires
@@ -53,6 +56,7 @@ internal class LiveArticleReviewSession(
             "Neue Preiskenntnis darf keinen vergangenen Einkauf bewerten."
         }
         require(input.identityConfirmed && input.packageConfirmed && input.conditionsConfirmed) { "Artikel, Gebinde und Preisbedingungen ausdrücklich prüfen." }
+        require(!input.depositForWholeOfferConfirmed || offer.depositCents != null) { "Keine Pfandangabe für dieses Angebot vorhanden." }
         val label = input.foodTypeLabel.trim(); require(label.isNotBlank() && label.length <= 120) { "Produkttyp selbst benennen; keine Zuordnung aus dem Angebotsnamen." }
         require(input.attributes.keys.all { it in criticalAttributes })
         val attributes = input.attributes.mapValues { (_, value) -> value.trim().also { require(it.isNotEmpty() && it.length <= 500) } }.toSortedMap()
@@ -80,7 +84,7 @@ internal class LiveArticleReviewSession(
             digest(listOf(offer.toString(), scope.toString(), authorization.toString(), version.id, version.productId,
                 version.revision, version.recordedAt, version.baseUnit.name, version.packageAmount, version.barcode, version.brand,
                 label, draft.amountPerPack, draft.packageCount, draft.basis, draft.organic, draft.validFrom.toString(),
-                draft.validUntil.toString(), draft.attributes)))
+                draft.validUntil.toString(), draft.attributes, draft.depositForWholeOfferConfirmed)))
         require(HostCatalogArticleRegistry(versions, mapOf(version.id to confirmation(candidate, atMillis)))
             .isConfirmed(version.id, article, draft.organic, at.atZone(ZoneId.of("Europe/Berlin")).toOffsetDateTime())) {
             "Aktuelle Produktfassung, Einheit oder Packungsmenge nicht unabhängig bestätigt."
@@ -150,12 +154,21 @@ internal class LiveArticleReviewSession(
         return comparison.compare(left.basis.effective, targetScope, right.basis.effective, alternativeScope, at)
     }
     @Synchronized fun previewNeed(offer: LiveOffer, scope: LiveOfferScope, need: ShoppingNeed,
-        versions: List<ProductVersionEntity>): PackCalculation? {
+        versions: List<ProductVersionEntity>): LiveNeedQuote? {
         val record = ready(offer, scope, versions, now()) ?: return null
         if (need.versionId != record.basis.version.id || need.unit != record.basis.version.baseUnit || need.knownMissing <= 0) return null
-        return runCatching {
-            val amount = Math.multiplyExact(Math.multiplyExact(record.basis.draft.amountPerPack, record.basis.draft.packageCount), 1000)
+        val pack = record.basis.draft
+        // The shopping need is for food contents. Gross weight includes the packaging.
+        if (pack.basis != "NET" && pack.basis != "DRAINED") return null
+        val packs = runCatching {
+            val amount = Math.multiplyExact(Math.multiplyExact(pack.amountPerPack, pack.packageCount), 1000)
             ShoppingMath.packs(need.knownMissing, amount, offer.merchandiseCents)
-        }.getOrNull()
+        }.getOrNull() ?: return null
+        // The reviewed deposit is per complete offer, including any inner packs.
+        val deposit = offer.depositCents?.takeIf { pack.depositForWholeOfferConfirmed && it <= Money.MAX_CENTS / packs.count }
+            ?.let { it * packs.count }
+        val goods = packs.costCents
+        val goodsWithDeposit = if (goods != null && deposit != null && goods <= Money.MAX_CENTS - deposit) goods + deposit else null
+        return LiveNeedQuote(packs, deposit, goodsWithDeposit)
     }
 }

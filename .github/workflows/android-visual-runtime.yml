@@ -3,10 +3,10 @@ on:
   workflow_dispatch:
     inputs:
       scenario:
-        description: 'Aufzuzeichnender Bedienablauf'
+        description: 'Standard: Katalog, Sicherung und Fitness. All umfasst zusätzlich das Scrollen mit Tastatur.'
         type: choice
-        options: [all, catalog, backup]
-        default: all
+        options: [standard, all, catalog, backup, fitness, catalog-ime-scroll]
+        default: standard
       render_control:
         description: 'Katalog auf frischem Emulator ohne Video zum Rendervergleich wiederholen'
         type: boolean
@@ -22,6 +22,8 @@ on:
       - 'gradle/wrapper/gradle-wrapper.properties'
       - 'app/src/androidTest/AndroidManifest.xml'
       - 'app/src/androidTest/java/de/ernaehrung/demo/Visual*.kt'
+      - 'app/src/androidTest/java/de/ernaehrung/demo/FitnessNutritionOnDeviceTest.kt'
+      - 'app/src/sharedTest/java/de/ernaehrung/demo/HealthExtraTestFixtures.kt'
       - 'app/src/androidTest/java/de/ernaehrung/demo/SyntheticPersistenceInstrumentation.kt'
 permissions:
   contents: read
@@ -34,7 +36,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: ${{ fromJSON(inputs.scenario == 'catalog' && '["catalog"]' || inputs.scenario == 'backup' && '["backup"]' || '["catalog","backup"]') }}
+        scenario: >-
+          ${{ fromJSON((inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[ime-scroll]')))
+              && '["catalog","backup","fitness","catalog-ime-scroll"]'
+              || (inputs.scenario && inputs.scenario != 'standard' && format('["{0}"]', inputs.scenario))
+              || '["catalog","backup","fitness"]') }}
     env:
       EG_VISUAL_SCENARIO: ${{ matrix.scenario }}
     runs-on: ubuntu-24.04

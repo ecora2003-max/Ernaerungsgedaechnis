@@ -15,12 +15,42 @@ class LiveOfferComparisonTest {
         "Synthetisch", id, "same-untrusted-feed-barcode", price, null, amount, OfferMassUnit.GRAM,
         OfferQuantityBasis.NET, LiveOfferKind.PROMOTION, day, day, at, at, "DE123", null, null,
         LiveOfferApplicability.STORE_CONFIRMED, null, true, "https://feed.example.test/offers")
-    private fun comparison(allowSource: Boolean = true, allowArticle: Boolean = true) = LiveOfferComparison(
+    private fun comparison(allowSource: Boolean = true, allowArticle: Boolean = true,
+        targetOrganic: Boolean? = null, alternativeOrganic: Boolean? = null) = LiveOfferComparison(
         reviews = LiveArticleReviewRegistry { row, _, _ -> LiveArticleReview("version-${row.id}",
             ShoppingComparabilityKernel.Article("independently-reviewed-food", quantity = ShoppingUnitRateKernel.Quantity(
-                if (row.id == "a") 500 else 1000, "g", "NET", 1, true)), null, true, true, true) },
+                if (row.id == "a") 500 else 1000, "g", "NET", 1, true)),
+            if (row.id == "a") targetOrganic else alternativeOrganic, true, true, true) },
         articles = ShoppingPriceComparisonGate.ConfirmedArticleRegistry { _, _, _, _ -> allowArticle },
         sourceStillPermitted = { _, _ -> allowSource })
+    @Test fun confirmedOrganicDifferenceStaysDistinctFromAnEqualOrUnknownStatusAtTheSamePrices() {
+        val a = offer("a", 199, 500_000)
+        val b = offer("b", 299, 1_000_000)
+        fun result(left: Boolean?, right: Boolean?) = comparison(targetOrganic = left, alternativeOrganic = right)
+            .compare(a, scope, b, scope, at)
+        assertNotEquals(result(true, true), result(true, false))
+        assertNotEquals(result(true, false), result(true, null))
+        val statuses = listOf(true, false, null)
+        for (left in statuses) for (right in statuses) {
+            val actual = result(left, right)
+            val expected = when {
+                left == null || right == null -> OrganicComparison.Difference.UNKNOWN
+                left == right -> OrganicComparison.Difference.SAME
+                else -> OrganicComparison.Difference.DIFFERENT
+            }
+            val organic = requireNotNull(actual.organic)
+            assertEquals(expected, organic.difference)
+            assertEquals(left, organic.target)
+            assertEquals(right, organic.alternative)
+            assertTrue(requireNotNull(actual.rateOrder) > 0)
+        }
+        val equalRate = comparison(targetOrganic = false, alternativeOrganic = true)
+            .compare(a, scope, b.copy(merchandiseCents = 398), scope, at)
+        assertEquals(0, equalRate.rateOrder); assertEquals(OrganicComparison.Difference.DIFFERENT, equalRate.organic?.difference)
+        val denied = comparison(allowArticle = false, targetOrganic = true, alternativeOrganic = true)
+            .compare(a, scope, b, scope, at)
+        assertNull(denied.rateOrder); assertNull(denied.organic)
+    }
     @Test fun exactExistingRateKernelComparesPackAmountsRatherThanNominalPriceAndDoesNotInventCheckoutOrCoverage() {
         val a = offer("a", 199, 500_000); val b = offer("b", 299, 1_000_000)
         val result = comparison().compare(a, scope, b, scope, at)

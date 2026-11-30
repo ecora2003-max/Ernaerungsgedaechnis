@@ -60,9 +60,10 @@ class BackupRoomTest {
     private suspend fun rejected(block: suspend () -> Unit) {
         assertTrue(runCatching { block() }.isFailure); emptyTarget()
     }
-    private fun change(archive: BackupArchive, table: String, column: String, value: BackupCell) = archive.copy(tables = archive.tables.map { t ->
+    private fun change(archive: BackupArchive, table: String, column: String, value: BackupCell, rowId: String? = null) = archive.copy(tables = archive.tables.map { t ->
         if (t.name != table) t else t.copy(rows = t.rows.mapIndexed { index, row ->
-            if (index != 0) row else row.toMutableList().apply { this[t.columns.indexOf(column)] = value }
+            val selected = if (rowId == null) index == 0 else row[t.columns.indexOf("id")] == BackupCell.Text(rowId)
+            if (!selected) row else row.toMutableList().apply { this[t.columns.indexOf(column)] = value }
         })
     })
 
@@ -184,6 +185,82 @@ class BackupRoomTest {
         target.openHelper.writableDatabase.query("PRAGMA foreign_keys").use { assertTrue(it.moveToFirst()); assertEquals(1, it.getInt(0)) }
         target.openHelper.writableDatabase.query("PRAGMA defer_foreign_keys").use { assertTrue(it.moveToFirst()); assertEquals(0, it.getInt(0)) }
         assertEquals(BackupRestoreStatus.RESTORED, restore(archive).status)
+    }
+
+    @Test fun stockEnumsMustBeReadableInOriginalAndHistoricalRowsBeforeApprovingOrRestoring() = runBlocking {
+        val firstReview = source.foodDao().batchReviews(batch).single().id
+        val blocked = BatchReviewInput(batch, firstReview, day, null, null, null, null,
+            ReleaseStatus.BLOCKED, null, "Historische Sperre", false)
+        val secondReview = store.reviewBatch("block-batch", blocked, true)
+        val lastReview = store.reviewBatch("uncheck-batch", blocked.copy(expectedPreviousId = secondReview,
+            release = ReleaseStatus.UNCHECKED, reason = "Freigabe offen"), true)
+        store.rememberProduct("liquid", ProductInput("Testflüssigkeit", unit = BaseUnit.MILLILITRE))
+        store.rememberProduct("portions", ProductInput("Testportion", unit = BaseUnit.PORTION))
+        val archive = capture(false)
+        val brokenHistory = change(archive, "batch_reviews", "release", BackupCell.Text("released"), firstReview)
+        val invalidArchives = listOf(
+            change(archive, "batches", "release", BackupCell.Text("NEW_STATUS"), batch),
+            brokenHistory,
+            change(archive, "batch_reviews", "release", BackupCell.Text("NEW_STATUS"), lastReview),
+            change(archive, "product_versions", "baseUnit", BackupCell.Text("g"), version),
+            publishedBackupFixture(brokenHistory, 13)
+        )
+        for (invalid in invalidArchives) {
+            val preview = runCatching { destination.validateBackupForPreview(invalid, appId, digest(invalid)) }
+            assertTrue("An unreadable archive cannot be approved", preview.exceptionOrNull() is IllegalArgumentException)
+            val imported = runCatching { restore(invalid) }
+            assertTrue("An unreadable archive cannot be restored", imported.exceptionOrNull() is IllegalArgumentException)
+            emptyTarget()
+        }
+
+        val older = publishedBackupFixture(archive, 13)
+        assertTrue(destination.validateBackupForPreview(older, appId, digest(older)).olderSchema)
+        assertEquals(BackupRestoreStatus.RESTORED, restore(older).status)
+        assertEquals(ReleaseStatus.RELEASED, target.foodDao().originalBatch(batch)!!.release)
+        assertEquals(listOf(ReleaseStatus.RELEASED, ReleaseStatus.BLOCKED, ReleaseStatus.UNCHECKED),
+            target.foodDao().batchReviews(batch).map { it.release })
+        assertEquals(ReleaseStatus.UNCHECKED, destination.batches().first().single().batch.release)
+        assertEquals(BaseUnit.entries.toSet(), target.foodDao().allVersions().map { it.baseUnit }.toSet())
+    }
+
+    @Test fun batchBalanceBoundariesRejectDamagedArchivesAndKeepTheTargetReusable() = runBlocking {
+        val maximumCorrection = Amounts.MAX - source.foodDao().balance(batch)
+        store.correctStock("count-to-max", StockCountInput(batch, 90_000, Amounts.MAX, day, "Gezählt"), true)
+        val location = source.foodDao().originalBatch(batch)!!.locationId
+        val empty = store.receive("full-batch", BatchInput(version, location, Amounts.MAX, day), true)
+        store.waste("empty", WasteInput(empty, Amounts.MAX, day, "Entsorgt"), true)
+        val valid = capture(false)
+
+        fun withDeltas(vararg changes: Pair<String, Long>): BackupArchive {
+            val replacements = changes.toMap()
+            return valid.copy(tables = valid.tables.map { table ->
+                if (table.name != "stock_movements") return@map table
+                val operation = table.columns.indexOf("operationId")
+                val delta = table.columns.indexOf("delta")
+                table.copy(rows = table.rows.map mapMovement@{ row ->
+                    val key = (row[operation] as BackupCell.Text).value
+                    val replacement = replacements[key] ?: return@mapMovement row
+                    row.toMutableList().apply { this[delta] = BackupCell.Integer(replacement) }
+                })
+            })
+        }
+
+        suspend fun rejectQuantities(archive: BackupArchive) {
+            val error = runCatching { restore(archive) }.exceptionOrNull()
+            assertTrue("Expected a quantity validation failure, got $error", error is IllegalArgumentException)
+            emptyTarget()
+        }
+        // Each delta is individually legal, but their batch sum is MAX + 1.
+        rejectQuantities(withDeltas("count-to-max" to maximumCorrection + 1))
+        // Extreme signed integers must neither overflow SQLite SUM nor cancel into a valid-looking balance.
+        rejectQuantities(withDeltas("receive" to Long.MAX_VALUE))
+        rejectQuantities(withDeltas("count-to-max" to Long.MIN_VALUE))
+        rejectQuantities(withDeltas("receive" to Long.MAX_VALUE, "count-to-max" to -(Long.MAX_VALUE - 10_000)))
+
+        assertEquals(BackupRestoreStatus.RESTORED, restore(valid).status)
+        assertEquals(Amounts.MAX, target.foodDao().balance(batch))
+        assertEquals(0L, target.foodDao().balance(empty))
+        assertEquals(BackupRestoreStatus.ALREADY_PRESENT, restore(valid).status)
     }
 
     @Test fun anExistingOriginalNeedsNoCopyAndDivergentTargetDataIsNeverOverwrittenOrMerged() = runBlocking {

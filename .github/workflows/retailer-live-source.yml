@@ -12,6 +12,9 @@ on:
       - 'app/src/androidTest/java/de/ernaehrung/demo/DeviceTestPreparation.kt'
       - 'app/src/androidTest/java/de/ernaehrung/demo/SyntheticPersistenceInstrumentation.kt'
       - 'tools/prepare_android_test_runtime.gradle'
+      - 'tools/android_device_suite_evidence.py'
+      - 'tools/verify_live_installed_apks.py'
+      - 'tools/test_verify_live_installed_apks.py'
       - '.github/workflows/retailer-live-source.yml'
   workflow_dispatch:
 permissions:
@@ -42,6 +45,8 @@ jobs:
             gradle.properties
             gradle/wrapper/gradle-wrapper.properties
             tools/prepare_android_test_runtime.gradle
+      - name: Test installed APK verification
+        run: python3 -m unittest discover -s tools -p test_verify_live_installed_apks.py
       - name: Set up Android SDK
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
         with:
@@ -92,13 +97,16 @@ jobs:
             adb shell svc wifi enable
             adb shell svc data disable
             mkdir -p app/build/outputs/live-source-evidence
-            ./gradlew --no-daemon --max-workers=2 :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=de.ernaehrung.demo.PublicRetailerLiveOnDeviceTest -Pandroid.testInstrumentationRunnerArguments.eg_live_source=true -Pandroid.testInstrumentationRunnerArguments.source_sha=$EG_SOURCE_COMMIT || touch app/build/outputs/retailer-live-test-failed
+            rm -f app/build/outputs/live-source-evidence/installed-apks.json
+            touch "$RUNNER_TEMP/retailer-live-started"
+            ./gradlew --no-daemon --max-workers=2 -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=de.ernaehrung.demo.PublicRetailerLiveOnDeviceTest -Pandroid.testInstrumentationRunnerArguments.eg_live_source=true -Pandroid.testInstrumentationRunnerArguments.source_sha=$EG_SOURCE_COMMIT || touch app/build/outputs/retailer-live-test-failed
             adb pull /sdcard/Download/eg-public-retailer-live app/build/outputs/live-source-evidence/device
             test ! -e app/build/outputs/retailer-live-test-failed
+            python3 tools/verify_live_installed_apks.py "$RUNNER_TEMP/retailer-live-started"
       - name: Verify live metadata, exact source and original executed test
         run: |
           python3 - <<'PY'
-          import hashlib,json,os
+          import json,os
           from pathlib import Path
           import xml.etree.ElementTree as E
           root=Path('app/build/outputs/live-source-evidence')
@@ -145,8 +153,13 @@ jobs:
           suites=[E.parse(p).getroot() for p in reports]
           assert sum(int(s.get('tests',0)) for s in suites)==1+len(expected)
           assert all(int(s.get(k,0))==0 for s in suites for k in ('failures','errors','skipped'))
-          for label,path in [('subject','app/build/outputs/apk/debug/app-debug.apk'),('test','app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk')]:
-              proof[label+'ApkSha256']=hashlib.sha256(Path(path).read_bytes()).hexdigest()
+          installed=json.loads((root/'installed-apks.json').read_text())
+          assert installed['sourceCommit']==proof['sourceCommit'] and installed['runId']==os.environ['GITHUB_RUN_ID']
+          assert installed['runAttempt']==os.environ['GITHUB_RUN_ATTEMPT']
+          for role in ('subject','test'):
+              package=installed['packages'][role]
+              assert package['installedSha256']==package['buildSha256']
+              proof[role+'ApkSha256']=package['installedSha256']
           (root/'bound-proof.json').write_text(json.dumps(proof,indent=2)+'\n')
           for source in sources:
               source.update({key:proof[key] for key in ('subjectApkSha256','testApkSha256')})

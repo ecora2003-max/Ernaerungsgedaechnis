@@ -149,6 +149,8 @@ class HealthExtraRoomTest {
                 active.copy(startAt = shortStart - 60_000, endAt = shortStart + 60_000),
                 active.copy(externalId = "same-source-second-record", clientRecordId = null,
                     startAt = shortEnd - 60_000, endAt = shortEnd),
+                active.copy(externalId = "same-source-overlap", clientRecordId = null,
+                    startAt = shortStart, endAt = shortStart + 120_000),
                 total.copy(startAt = shortEnd, endAt = shortEnd + 60_000)))
         }
         enable(extra, s = selected)
@@ -166,11 +168,18 @@ class HealthExtraRoomTest {
         assertEquals(0, byDay.getValue(previousDay).weightMeasurements)
         val activeDays = mapOf(previousDay to setOf("test.synthetic.phone"), shortDay to setOf("test.synthetic.phone"))
         assertEquals(activeDays, reports.filter { it.activitySources.isNotEmpty() }.associate { it.date to it.activitySources })
+        assertEquals(23 * 3_600_000L, byDay.getValue(shortDay).activityCoverage.dayMillis)
+        assertEquals(180_000L, byDay.getValue(shortDay).activityCoverage.coveredMillis)
+        assertEquals(60_000L, byDay.getValue(shortDay).activityCoverage.overlapMillis)
+        assertEquals(0L, byDay.getValue(shortDay).activityCoverage.crossSourceOverlapMillis)
+        assertEquals(60_000L, byDay.getValue(previousDay).activityCoverage.coveredMillis)
+        assertFalse(byDay.getValue(previousDay).activityCoverage.hasOverlap)
 
         clock += 1_000
         extra.response = { q -> syntheticExtraSnapshot(q).copy(records = listOf(syntheticExtraRecord(q, HealthExtraKind.TOTAL_ENERGY))) }
         store.syncHealthExtra("coverage-source-removed", extra)
-        assertTrue(coverage.first().all { it.activitySources.isEmpty() })
+        assertTrue(coverage.first().all { it.activitySources.isEmpty() && it.activityCoverage.coveredMillis == 0L &&
+            !it.activityCoverage.hasOverlap })
         assertEquals(operationsBefore, store.operations().first())
         assertEquals(2, extra.reads)
     }

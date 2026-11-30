@@ -1,6 +1,7 @@
 package de.ernaehrung.demo.data.integration
 
 import de.eg.recipe.JsonOutput
+import de.ernaehrung.demo.data.local.AppCalendar
 import de.ernaehrung.demo.data.local.RecipeRoomShoppingSnapshotReader
 import de.ernaehrung.demo.data.local.WriteRules
 import java.time.Instant
@@ -88,7 +89,7 @@ internal object RecipeAiExchange {
         val binding = inputBinding(input)
         val snapshotAt = contextBinding(input)?.snapshotAt
         try {
-            RecipeDraftV1Import.requireDraftTimes(issuedAt.toInstant(), snapshotAt, issuedAt.toInstant())
+            requireExchangeTimes(issuedAt.toInstant(), snapshotAt, issuedAt.toInstant())
         } catch (_: IllegalArgumentException) {
             throw IllegalArgumentException("Aktuellen lokalen Kontext erneut prüfen.")
         }
@@ -110,11 +111,14 @@ internal object RecipeAiExchange {
         RecipeDraftContractV1.requireValid(template)
         val ids = input.products.map { it.versionId }.toSet()
         fun snapshot(value: Context.Snapshot?): Any? = value?.let {
+            // Even the order of disclosed quantities must be independent of private lot IDs.
             val selected = it.lines.filter { line -> line.versionId in ids }
+                .sortedWith(compareBy({ line -> line.versionId }, { line -> line.unit }, { line -> line.amountMilli }))
             mapOf("capturedAt" to it.capturedAt.toString(),
-                "coverage" to "Nur ausdrücklich ausgewählte Produktversionen. Nicht übermittelte Zeilen sind unbekannt, nicht leer.",
-                "withheldLineCount" to (it.lines.size - selected.size),
-                "selectedProductLines" to selected.sortedBy { line -> line.identity }.map { line ->
+                "coverage" to ("Stand ${AppCalendar.today(it.capturedAt)} (Europe/Berlin). " +
+                    "Nach Tageswechsel lokalen Kontext erneut prüfen. Nur ausdrücklich ausgewählte Produktversionen. " +
+                    "Nicht übermittelte Zeilen sind unbekannt, nicht leer."),
+                "selectedProductLines" to selected.map { line ->
                     // No receipt IDs, batch IDs, retailer/store IDs or historical prices.
                     mapOf("productVersionId" to line.versionId, "amountMilli" to line.amountMilli,
                         "unit" to line.unit, "quantityMeaning" to "amountMilli / 1000 in unit; null = unbekannt; 0 = bekannte Null")
@@ -150,14 +154,22 @@ internal object RecipeAiExchange {
         return Prepared(binding, requestId, issuedAt, snapshotAt, input.portions, input.flags, prompt, template)
     }
 
+    private fun requireExchangeTimes(issuedAt: Instant, snapshotAt: Instant?, now: Instant) {
+        RecipeDraftV1Import.requireDraftTimes(issuedAt, snapshotAt, now)
+        // Room evaluates batch expiry and open shopping needs for the Berlin calendar day.
+        require(snapshotAt == null || AppCalendar.today(snapshotAt) == AppCalendar.today(now)) {
+            "Der Kalendertag hat gewechselt. Aktuellen lokalen Kontext erneut prüfen."
+        }
+    }
+
     fun requireSendable(prepared: Prepared, currentInputBinding: String?, now: OffsetDateTime) {
         require(currentInputBinding == prepared.inputBinding) { "Anfrage wurde geändert. Antwort erneut anfordern." }
-        RecipeDraftV1Import.requireDraftTimes(prepared.issuedAt.toInstant(), prepared.snapshotAt, now.toInstant())
+        requireExchangeTimes(prepared.issuedAt.toInstant(), prepared.snapshotAt, now.toInstant())
     }
 
     fun inspectResponse(prepared: Prepared, currentInputBinding: String, json: String,
                         now: OffsetDateTime): RecipeDraftV1Import.Imported {
-        require(currentInputBinding == prepared.inputBinding) { "Anfrage wurde geändert. Antwort erneut anfordern." }
+        requireSendable(prepared, currentInputBinding, now)
         val root = RecipeDraftBoundedJson.decode(json)
         val checked = RecipeDraftV1Import.read(json, emptyMap(), now)
         val meta = root["meta"] as? Map<*, *>

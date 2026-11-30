@@ -2,6 +2,7 @@ package de.ernaehrung.demo.data.offers
 
 import android.util.JsonReader
 import android.util.JsonToken
+import de.ernaehrung.demo.data.local.Money
 import java.io.StringReader
 import java.net.URI
 import java.net.URLEncoder
@@ -113,13 +114,21 @@ internal class PennyStoreOfferSource(override val endpoint: URI, private val mar
                 val page = (row["linkHref"] as? String)?.takeIf { it.startsWith("/angebote/") && !it.startsWith("//") }
                     ?.let { runCatching { URI("https://www.penny.de").resolve(it) }.getOrNull() }
                     ?.takeIf { it.host == "www.penny.de" && it.scheme == "https" && it.rawUserInfo == null && it.fragment == null }?.toString()
+                val publishedCents = OfferJson.euroCents(row["price"])
+                val priceFrom = row["priceFrom"] == true
+                val multiBuy = row["multiBuy"] == true
+                val unclear = ("priceFrom" in row && row["priceFrom"] !is Boolean) ||
+                    ("multiBuy" in row && row["multiBuy"] !is Boolean)
+                val conditional = priceFrom || multiBuy || unclear
                 val conditions = buildList {
-                    if (row["multiBuy"] == true) add("Mehrkaufbedingung der Quelle; Details im Originalangebot prüfen.")
-                    if (row["priceFrom"] == true) add("Ab-Preis der Quelle; konkrete Variante ungeprüft.")
+                    if (priceFrom) add("Ab-Preis für die angebotenen Varianten.")
+                    if (multiBuy) add("Mehrkaufbedingung im Originalangebot prüfen.")
+                    if (unclear) add("Preisbedingung der Quelle ungeklärt.")
+                    if (conditional && publishedCents != null) add("Ausgewiesener Betrag ${Money.format(publishedCents)}.")
                     OfferJson.text(row["benefitPrice"])?.let(::add)
                 }.takeIf { it.isNotEmpty() }?.joinToString(" ")
                 LiveOffer("$sourceId:$id", sourceId, LiveRetailer.PENNY, title, id, null,
-                    OfferJson.euroCents(row["price"]), null, null, null, null, LiveOfferKind.PROMOTION,
+                    publishedCents.takeUnless { conditional }, null, null, null, null, LiveOfferKind.PROMOTION,
                     null, null, null, at, evidence.marketId, null, null, LiveOfferApplicability.STORE_CONFIRMED,
                     conditions, false, url, OfferJson.text(row["quantity"]),
                     LivePriceDetails(previousDisplay = OfferJson.text(row["originalPrice"])?.let {

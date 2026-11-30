@@ -71,16 +71,28 @@ internal fun BodyMeasurementSummary(onOpen: () -> Unit, onOpenHistory: (() -> Un
 internal fun BodyMeasurementScreen(model: BodyMeasurementViewModel = rememberBodyMeasurementModel()) {
     val state by model.state.collectAsStateWithLifecycle()
     // No health value, draft or consent is retained in saved instance state.
-    // This random key recovers an already committed result after recreation.
+    // Restore only the random operation key and whether it was a correction.
     var operation by rememberSaveable { mutableStateOf("body-${UUID.randomUUID()}") }
+    var correctionOperation by rememberSaveable { mutableStateOf(false) }
     var correcting by remember { mutableStateOf<BodyMeasurementVersionEntity?>(null) }
     var legacyCorrection by remember { mutableStateOf<Pair<BodyMeasurementEntity, LegacyBodyField>?>(null) }
     var choosingLegacy by remember { mutableStateOf<String?>(null) }
     var showHistory by remember { mutableStateOf<String?>(null) }
     var shown by remember { mutableIntStateOf(20) }
+    val initialPurgeRevision = remember(model) { state.purgeRevision }
+    fun begin(previous: BodyMeasurementVersionEntity? = null, legacy: Pair<BodyMeasurementEntity, LegacyBodyField>? = null) {
+        correcting = previous
+        legacyCorrection = legacy
+        correctionOperation = previous != null || legacy != null
+        operation = "body-${UUID.randomUUID()}"
+    }
     LaunchedEffect(operation) { model.openOperation(operation) }
     LaunchedEffect(state.purgeRevision) {
-        if (state.purgeRevision > 0) { correcting = null; legacyCorrection = null; choosingLegacy = null; showHistory = null; operation = "body-${UUID.randomUUID()}" }
+        if (state.purgeRevision > initialPurgeRevision) {
+            choosingLegacy = null
+            showHistory = null
+            begin()
+        }
     }
     Column(Modifier.fillMaxWidth().testTag("body_screen"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Körpermessungen", style = MaterialTheme.typography.headlineSmall)
@@ -94,6 +106,11 @@ internal fun BodyMeasurementScreen(model: BodyMeasurementViewModel = rememberBod
         if (keyReady && run != null && run.kind != "OPEN") {
             Text(if (run.kind == "SAVE") "Vorgang gespeichert. Ein erneuter Aufruf erzeugt keine zweite Messung."
                 else "Abgeschlossener Vorgang ohne gespeicherte Messwerte.", Modifier.testTag("body_saved"))
+        } else if (correctionOperation && correcting == null && legacyCorrection == null) {
+            if (keyReady && run?.kind == "OPEN") {
+                Text("Korrektur unterbrochen. Wähle den zu korrigierenden Wert erneut in der Messhistorie aus.",
+                    Modifier.testTag("body_correction_interrupted"))
+            }
         } else key(operation) {
             val predecessorCurrent = (correcting == null || state.history?.latest?.any { it.id == correcting?.id } == true) &&
                 (legacyCorrection == null || state.history?.let { h ->
@@ -107,7 +124,7 @@ internal fun BodyMeasurementScreen(model: BodyMeasurementViewModel = rememberBod
             }
         }
         if (!state.keyChecked && !state.busy) OutlinedButton({ model.openOperation(operation) }) { Text("Vorgangsstatus erneut prüfen") }
-        OutlinedButton({ correcting = null; legacyCorrection = null; operation = "body-${UUID.randomUUID()}" }, enabled = !state.busy && keyReady && !state.readError && state.history != null,
+        OutlinedButton({ begin() }, enabled = !state.busy && keyReady && !state.readError && state.history != null,
             modifier = Modifier.testTag("body_new")) { Text("Neue Messung beginnen") }
         val history = state.history
         Text("Messhistorie", style = MaterialTheme.typography.titleMedium)
@@ -128,7 +145,7 @@ internal fun BodyMeasurementScreen(model: BodyMeasurementViewModel = rememberBod
                         }
                         versions.forEach { old -> BodyMeasurementDetails(old, "body_version_${old.id}") }
                     }
-                    OutlinedButton({ correcting = row; legacyCorrection = null; operation = "body-${UUID.randomUUID()}" }, enabled = !state.busy && keyReady && !state.readError,
+                    OutlinedButton({ begin(previous = row) }, enabled = !state.busy && keyReady && !state.readError,
                         modifier = Modifier.testTag("body_correct_${row.id}")) { Text("Diese Messung korrigieren") }
                 }
             }
@@ -143,7 +160,7 @@ internal fun BodyMeasurementScreen(model: BodyMeasurementViewModel = rememberBod
                     enabled = !state.busy && keyReady && !state.readError && history.legacy.none { it.correctsId == row.id },
                     modifier = Modifier.testTag("body_legacy_choose_${row.id}")) { Text("Bestimmten früheren Wert korrigieren") }
                 if (choosingLegacy == row.id) LegacyBodyField.entries.forEach { field ->
-                    TextButton({ correcting = null; legacyCorrection = row to field; choosingLegacy = null; operation = "body-${UUID.randomUUID()}" },
+                    TextButton({ choosingLegacy = null; begin(legacy = row to field) },
                         enabled = field.name !in fields && !state.busy && keyReady,
                         modifier = Modifier.testTag("body_legacy_field_${row.id}_${field.name}")) {
                         Text(field.customName ?: field.metric.label)

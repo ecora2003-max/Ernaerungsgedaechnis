@@ -14,8 +14,9 @@ internal data class FitnessEnergyDay(
     val diaryStatus: DayStatus,
     val foodEnergy: NutrientResult,
     val weightMeasurements: Int,
-    val activitySources: Set<String>
+    val activityCoverage: FitnessActivityCoverage
 ) {
+    val activitySources get() = activityCoverage.sources
     val completeIntake get() =
         diaryStatus == DayStatus.COMPLETE && foodEnergy.complete && foodEnergy.knownAmount != null
 }
@@ -37,10 +38,8 @@ internal class FitnessEnergyCoverageReader(private val db: FoodDatabase, private
         nutrition.days(dates.map(LocalDate::toString)).zip(dates).map { (record, date) ->
             val startsAt = AppCalendar.startOfDayMillis(date)
             val endsAt = AppCalendar.startOfDayMillis(date.plusDays(1))
-            val sources = intervals.asSequence().filter { it.startAt < endsAt && it.endAt > startsAt }
-                .map { it.sourcePackage }.toSortedSet()
             FitnessEnergyDay(date, record.status, record.totals[Nutrient.ENERGY],
-                weightCounts[record.date] ?: 0, sources)
+                weightCounts[record.date] ?: 0, activityCoverage(startsAt, endsAt, intervals))
         }
     }
 }

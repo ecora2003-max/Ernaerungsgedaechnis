@@ -25,4 +25,20 @@ backup_scroll_begin backup_entry_ready backup_open backup_open_ready backup_pick
 backup_file_tap backup_file_ready backup_preview_tap backup_preview_ready backup_back backup_return_ready""".split()),
     ("backup_scroll_begin",),
 )
-SCENARIOS = {scenario.name: scenario for scenario in (CATALOG, BACKUP)}
+FITNESS = Scenario(
+    "fitness", "de.ernaehrung.demo.VisualFitnessCoverageOnDeviceTest", "inspectSyntheticActivityCoverageAndOverlap",
+    tuple("""fitness_launch_begin fitness_home_ready fitness_menu_tap fitness_menu_ready
+fitness_entry_tap fitness_entry_ready fitness_coverage_tap fitness_coverage_ready fitness_details_tap fitness_details_ready
+fitness_scroll_begin fitness_overlap_ready fitness_back fitness_return_ready""".split()),
+    ("fitness_scroll_begin",),
+)
+CATALOG_IME_SCROLL = Scenario(
+    "catalog-ime-scroll", "de.ernaehrung.demo.VisualCatalogImeScrollOnDeviceTest",
+    "revealCatalogResultWithTheKeyboardOpenAndReturnToTheQuery",
+    tuple("""catalog_ime_launch_begin catalog_ime_home_ready catalog_ime_menu_tap catalog_ime_menu_ready
+catalog_ime_open catalog_ime_catalog_ready catalog_ime_focus catalog_ime_query_ready
+catalog_ime_scroll_down_begin catalog_ime_result_ready catalog_ime_scroll_up_begin catalog_ime_field_restored
+catalog_ime_back catalog_ime_closed""".split()),
+    ("catalog_ime_scroll_down_begin", "catalog_ime_scroll_up_begin"),
+)
+SCENARIOS = {scenario.name: scenario for scenario in (CATALOG, BACKUP, FITNESS, CATALOG_IME_SCROLL)}

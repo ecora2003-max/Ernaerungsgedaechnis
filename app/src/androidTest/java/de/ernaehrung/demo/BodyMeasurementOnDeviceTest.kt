@@ -43,6 +43,17 @@ class BodyMeasurementOnDeviceTest {
         finishEditing()
     }
 
+    private fun interruptCorrection() {
+        tap("body_confirm")
+        compose.onNodeWithTag("body_confirm").assertIsOn()
+        compose.activityRule.scenario.recreate()
+        waitTag("body_correction_interrupted")
+        compose.onNodeWithTag("body_correction_interrupted").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("body_save").assertDoesNotExist()
+        compose.onNodeWithTag("body_input_value").assertDoesNotExist()
+        compose.onNodeWithTag("body_confirm").assertDoesNotExist()
+    }
+
     @Test fun offlineDefaultBodyFormCorrectionRestartRetryAndExplicitDeletionPreserveFoodAndOriginals() = runBlocking {
         assertTrue("Synthetic cleanup requires a disposable emulator", Build.FINGERPRINT.contains("generic") || Build.MODEL.contains("sdk_gphone"))
         val target = InstrumentationRegistry.getInstrumentation().targetContext
@@ -91,6 +102,14 @@ class BodyMeasurementOnDeviceTest {
             compose.onNodeWithTag("body_confirm").performScrollTo().assertIsOff()
             compose.onNodeWithTag("body_save").assertIsNotEnabled()
             tap("body_correct_${first.id}")
+            field("body_input_value", "71,999")
+            field("body_input_reason", "Privater Korrekturentwurf")
+            interruptCorrection()
+            assertEquals(listOf(first), db.bodyDao().versions())
+            tap("body_correct_${first.id}")
+            compose.onNodeWithTag("body_input_value").performScrollTo()
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("73,14")))
+            compose.onNodeWithTag("body_confirm").performScrollTo().assertIsOff()
             field("body_input_value", "73,24")
             field("body_input_reason", "Synthetischen Übertragungsfehler korrigiert")
             tap("body_confirm"); tap("body_save"); waitTag("body_saved")
@@ -112,6 +131,18 @@ class BodyMeasurementOnDeviceTest {
             compose.activityRule.scenario.recreate(); waitTag("body_saved")
             tap("body_legacy_choose_$token-legacy"); tap("body_legacy_field_${token}-legacy_WEIGHT")
             compose.onNodeWithTag("body_input_date").performScrollTo().assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
+            field("body_input_date", "2026-10-24")
+            field("body_input_reason", "Privater Entwurf zum Alteintrag")
+            interruptCorrection()
+            assertEquals(2, db.bodyDao().versions().size)
+            assertEquals(legacyOriginal, db.bodyDao().legacy().single())
+            tap("body_new")
+            compose.onNodeWithTag("body_editor_title").performScrollTo().assertTextEquals("Neue manuelle Messung")
+            compose.onNodeWithTag("body_save").assertIsNotEnabled()
+            tap("body_legacy_choose_$token-legacy"); tap("body_legacy_field_${token}-legacy_WEIGHT")
+            compose.onNodeWithTag("body_input_date").performScrollTo()
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
+            compose.onNodeWithTag("body_confirm").performScrollTo().assertIsOff()
             field("body_input_date", "2026-10-25"); field("body_input_value", "75,5000")
             field("body_input_reason", "Eigenes Messdatum und Gewicht geprüft")
             tap("body_confirm"); tap("body_save"); waitTag("body_saved")

@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import de.ernaehrung.demo.data.local.Money
+import de.ernaehrung.demo.data.integration.OrganicComparison
 import de.ernaehrung.demo.data.local.ShoppingReport
 import de.ernaehrung.demo.data.offers.LiveOffer
 import de.ernaehrung.demo.data.offers.LiveOfferBatch
@@ -150,6 +151,16 @@ internal fun LiveOfferPriceComparison(comparison: LivePriceComparison, left: Str
         }, Modifier.testTag("live_comparison_result"))
         comparison.targetRate?.let { Text("$left · ${formatReviewedOfferRate(it)}") }
         comparison.alternativeRate?.let { Text("$right · ${formatReviewedOfferRate(it)}") }
+        comparison.organic?.let { review ->
+            fun label(value: Boolean?) = when (value) { true -> "Bio"; false -> "nicht Bio"; null -> "unbekannt" }
+            val difference = when (review.difference) {
+                OrganicComparison.Difference.SAME -> "übereinstimmend"
+                OrganicComparison.Difference.DIFFERENT -> "unterschiedlich"
+                OrganicComparison.Difference.UNKNOWN -> "ungeklärt"
+            }
+            Text("Bio-Status $difference · $left: ${label(review.target)} · $right: ${label(review.alternative)}",
+                Modifier.testTag("live_comparison_organic"))
+        }
         Text("Die Grundpreise verwenden die bestätigten Gebinde. Pfand, Lieferkosten und Einkaufsbudget bleiben separat.")
     }
 }

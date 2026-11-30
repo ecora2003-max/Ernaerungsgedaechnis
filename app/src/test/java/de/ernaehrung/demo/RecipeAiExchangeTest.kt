@@ -63,14 +63,58 @@ class RecipeAiExchangeTest {
             context = context(flags, stock)))
         val data = requestData(prepared)
         val disclosed = data["stock"] as Map<*, *>
+        assertTrue((disclosed["coverage"] as String).contains("2026-11-06 (Europe/Berlin)"))
         val lines = disclosed["selectedProductLines"] as List<*>
         assertEquals(2, lines.size)
         assertNull((lines[0] as Map<*, *>)["amountMilli"])
         assertEquals(0, (lines[1] as Map<*, *>)["amountMilli"])
-        assertEquals(1, disclosed["withheldLineCount"])
+        assertFalse(disclosed.containsKey("withheldLineCount"))
         listOf("private-lot", "private-store", "private-other", "unselected-private-version").forEach {
             assertFalse("Private identity must not leave the selected scope", prepared.prompt.contains(it))
         }
+    }
+
+    @Test fun hiddenStockAndShoppingRowsCannotBeCountedFromAnyProductSelection() {
+        val flags = Gate.Flags(true, true, false)
+        val selected = RecipeAiExchange.Product("selected-v1", "Reis", "g")
+        val stock = snapshot(Context.Source.STOCK, listOf(Context.Line("lot-a", selected.versionId, 0, "g")))
+        val shopping = snapshot(Context.Source.SHOPPING, listOf(
+            Context.Line("shopping:selected-v1", selected.versionId, 500, "g")))
+        val otherStock = stock.copy(lines = stock.lines + Context.Line("lot-b", "private-v2", 200, "g"))
+        val otherShopping = shopping.copy(lines = shopping.lines +
+            Context.Line("shopping:private-v3", "private-v3", 1_000, "ml"))
+
+        for (products in listOf(emptyList(), listOf(selected))) {
+            fun request(stockSnapshot: Context.Snapshot, shoppingSnapshot: Context.Snapshot) =
+                prepare(input(flags).copy(products = products, context = context(flags, stockSnapshot, shoppingSnapshot)))
+            val original = request(stock, shopping)
+            for (changed in listOf(request(otherStock, shopping), request(stock, otherShopping))) {
+                assertEquals(original.prompt, changed.prompt)
+                assertNotEquals(original.inputBinding, changed.inputBinding)
+                reject { RecipeAiExchange.requireSendable(original, changed.inputBinding, now) }
+            }
+        }
+    }
+
+    @Test fun privateLotIdsCannotChangeTheOrderOfValuesInTheSharedStock() {
+        val flags = Gate.Flags(true, false, false)
+        val product = RecipeAiExchange.Product("selected-v1", "Reis", "g")
+        val lines = listOf(
+            Context.Line("lot-a", product.versionId, 1_000, "g"),
+            Context.Line("lot-b", product.versionId, null, "g"),
+            Context.Line("lot-c", product.versionId, 0, "g"),
+            Context.Line("lot-d", product.versionId, 1_000, "g"))
+        fun request(rows: List<Context.Line>) = prepare(input(flags).copy(products = listOf(product),
+            context = context(flags, snapshot(Context.Source.STOCK, rows))))
+        val original = request(lines)
+        val other = request(lines.zip(lines.reversed()) { row, replacement ->
+            row.copy(identity = replacement.identity, storeId = "other-location")
+        }.reversed())
+        assertEquals(original.prompt, other.prompt)
+        assertNotEquals(original.inputBinding, other.inputBinding)
+        val stock = requestData(other)["stock"] as Map<*, *>
+        val shared = stock["selectedProductLines"] as List<*>
+        assertEquals(listOf(null, 0, 1_000, 1_000), shared.map { (it as Map<*, *>)["amountMilli"] })
     }
 
     @Test fun allEightContextCombinationsRespectIndependentOfferExportGate() {
@@ -126,17 +170,41 @@ class RecipeAiExchangeTest {
         reject { RecipeDraftManualReview.prepare(checked, emptyList(), emptyMap(), emptySet(), true, now.toInstant().toEpochMilli()) }
     }
 
-    @Test fun outgoingRecipeRequestAndContextUseTheSameTimeBoundaryAsAnImportedDraft() {
+    @Test fun stockAndShoppingContextExpireAtBerlinMidnightForPreparationSendAndReply() {
+        // Berlin reaches 7 November while the sender's UTC calendar still shows 6 November.
+        val midnight = OffsetDateTime.parse("2026-11-06T23:00:00Z")
+        val justBefore = midnight.minusNanos(1)
+        for (flags in listOf(Gate.Flags(true, false, false), Gate.Flags(false, true, false),
+                Gate.Flags(true, true, false))) {
+            val value = input(flags).copy(context = context(flags))
+            val prepared = RecipeAiExchange.prepare(value, "ai-synthetic-midnight", justBefore)
+            val reply = response(prepared)
+            RecipeAiExchange.requireSendable(prepared, prepared.inputBinding, justBefore)
+            RecipeAiExchange.inspectResponse(prepared, prepared.inputBinding, reply, justBefore)
+            reject { RecipeAiExchange.prepare(value, "ai-synthetic-midnight", midnight) }
+            reject { RecipeAiExchange.requireSendable(prepared, prepared.inputBinding, midnight) }
+            reject { RecipeAiExchange.inspectResponse(prepared, prepared.inputBinding, reply, midnight) }
+        }
+        val withoutContext = RecipeAiExchange.prepare(input(), "ai-without-context", justBefore)
+        RecipeAiExchange.requireSendable(withoutContext, withoutContext.inputBinding, midnight)
+        RecipeAiExchange.inspectResponse(withoutContext, withoutContext.inputBinding, response(withoutContext), midnight)
+    }
+
+    @Test fun a25HourBerlinDayRetainsTheIndependent24HourSnapshotLimit() {
         val flags = Gate.Flags(true, false, false)
-        val value = input(flags).copy(context = context(flags))
-        val issued = now.plusHours(1)
+        val captured = OffsetDateTime.parse("2026-10-24T22:00:00Z")
+        val stock = snapshot(Context.Source.STOCK).copy(capturedAt = captured.toInstant())
+        val local = Gate.typedContext(flags, stock.capturedAt, Gate.Evidence(stock, true), null, null)
+        val value = input(flags).copy(context = local)
+        val issued = captured.plusHours(1)
         val prepared = RecipeAiExchange.prepare(value, "ai-synthetic-timing", issued)
-        val lastValidContext = now.plusDays(1)
+        val lastValidContext = captured.plusHours(24)
         RecipeAiExchange.requireSendable(prepared, prepared.inputBinding, lastValidContext)
         RecipeAiExchange.inspectResponse(prepared, prepared.inputBinding, response(prepared), lastValidContext)
         reject { RecipeAiExchange.requireSendable(prepared, prepared.inputBinding, lastValidContext.plusNanos(1)) }
         reject { RecipeAiExchange.requireSendable(prepared, "different-request", issued) }
-        reject { RecipeAiExchange.prepare(value, "ai-synthetic-stale-context", now.plusDays(2)) }
+        reject { RecipeAiExchange.inspectResponse(prepared, prepared.inputBinding, response(prepared), lastValidContext.plusNanos(1)) }
+        reject { RecipeAiExchange.prepare(value, "ai-synthetic-stale-context", captured.plusDays(2)) }
     }
 
     @Test fun preferenceBindingPreservesNullVersusZeroAndInvalidatesChangedWishPortionsAndSelection() {
