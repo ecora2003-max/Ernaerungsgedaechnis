@@ -94,6 +94,9 @@ internal fun RecipeAiExchangePanel(
     }
     val busy = pending != null
     var pendingDocumentId by rememberSaveable { mutableStateOf<String?>(null) }
+    var documentDestination by remember {
+        mutableStateOf<((String, RecipeDraftV1Import.Imported) -> Unit)?>(null)
+    }
     val latestPrepared by rememberUpdatedState(prepared)
     val latestKey by rememberUpdatedState(inputKey)
     val latestEnabled by rememberUpdatedState(editingEnabled)
@@ -126,6 +129,7 @@ internal fun RecipeAiExchangePanel(
                         } catch (cancelled: CancellationException) {
                             // A superseded destination declines the reply without cancelling this lifecycle collection.
                             currentCoroutineContext().ensureActive()
+                            error = "Antwort nicht übernommen. Der Rezeptentwurf wurde inzwischen geändert."
                             emit(Unit)
                             return@flow
                         }
@@ -169,12 +173,14 @@ internal fun RecipeAiExchangePanel(
     }
     val documentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val requested = pendingDocumentId
+        val destination = documentDestination
         pendingDocumentId = null
+        documentDestination = null
         val current = latestPrepared
         val key = latestKey
-        if (uri != null && requested != null && current?.requestId == requested &&
+        if (uri != null && destination != null && requested != null && current?.requestId == requested &&
             key == current.inputBinding && latestEnabled) {
-            pending = PendingRecipeReply(latestResponse,
+            pending = PendingRecipeReply(destination,
                 "Antwortdatei nicht übernommen. UTF-8, Größe, aktuellen Anfragebezug und v1-JSON prüfen.") {
                 withContext(Dispatchers.IO) { RecipeAiDocuments.read(androidContext.contentResolver, uri) }
             }
@@ -266,8 +272,13 @@ internal fun RecipeAiExchangePanel(
                 modifier = Modifier.testTag("recipe_ai_open_document"), onClick = {
                     try {
                         pendingDocumentId = request.requestId
+                        documentDestination = latestResponse
                         documentPicker.launch(arrayOf("application/json", "text/plain"))
-                    } catch (_: Exception) { pendingDocumentId = null; error = "Android-Dateiauswahl nicht verfügbar." }
+                    } catch (_: Exception) {
+                        pendingDocumentId = null
+                        documentDestination = null
+                        error = "Android-Dateiauswahl nicht verfügbar."
+                    }
                 }) { Text("KI-Antwortdatei auswählen") }
         }
         if (busy) Text("KI-Antwort wird lokal geprüft.")

@@ -1,7 +1,14 @@
 package de.ernaehrung.demo
 
+import android.app.Activity
+import android.content.ContentProvider
+import android.content.ContentValues
 import android.content.Intent
+import android.content.pm.ProviderInfo
+import android.database.Cursor
+import android.net.Uri
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
@@ -41,8 +48,10 @@ import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.annotation.RealObject
 import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowContentResolver
 import org.robolectric.util.ReflectionHelpers.ClassParameter
 import kotlinx.coroutines.runBlocking
+import java.io.File
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
@@ -266,6 +275,58 @@ class RecipeAiExchangePanelTest {
         rule.onNodeWithTag("recipe_draft_manual_review_checkbox").assertIsOff()
     }
 
+    @Test fun delayedDocumentResultPreservesLaterManualDraftUntilFileIsSelectedAgain() {
+        mount(); prepare()
+        val raw = prompt().substringAfter("ANTWORTVORLAGE:\n")
+        val context = rule.activity.applicationContext
+        val file = File.createTempFile("recipe-reply-", ".json", context.cacheDir).apply { writeText(raw) }
+        val authority = "synthetic.eg.recipe.reply"
+        val uri = Uri.parse("content://$authority/reply.json")
+        val provider = object : ContentProvider() {
+            override fun onCreate() = true
+            override fun getType(uri: Uri) = "application/json"
+            override fun query(uri: Uri, projection: Array<out String>?, selection: String?,
+                selectionArgs: Array<out String>?, sortOrder: String?): Cursor? = null
+            override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+            override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
+            override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
+            override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+                require(uri.path == "/reply.json" && mode == "r")
+                return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+            }
+        }
+        provider.attachInfo(context, ProviderInfo().apply { this.authority = authority })
+        ShadowContentResolver.registerProviderInternal(authority, provider)
+        val shadow = Shadows.shadowOf(rule.activity)
+        fun openPicker(): Intent {
+            tap("recipe_ai_open_document")
+            return requireNotNull(shadow.nextStartedActivityForResult).intent.also {
+                assertEquals(Intent.ACTION_OPEN_DOCUMENT, it.action)
+            }
+        }
+        fun returnFile(intent: Intent) = rule.runOnUiThread {
+            shadow.receiveResult(intent, Activity.RESULT_OK, Intent().setData(uri))
+        }
+        try {
+            val firstPicker = openPicker()
+            val manual = """{"note":"Während der Dateiauswahl bearbeitet"}"""
+            type("recipe_draft_json", manual)
+            returnFile(firstPicker)
+            waitFor(hasTestTag("recipe_ai_result"))
+            rule.onNodeWithTag("recipe_ai_result")
+                .assertTextContains("Antwort nicht übernommen. Der Rezeptentwurf wurde inzwischen geändert.")
+            rule.onNodeWithTag("recipe_draft_json").assertTextContains(manual)
+            rule.onNodeWithTag("recipe_draft_manual_review").assertDoesNotExist()
+
+            returnFile(openPicker())
+            waitFor(hasTestTag("recipe_draft_manual_review"))
+            rule.onNodeWithTag("recipe_draft_json").assertTextContains(raw)
+            rule.onNodeWithTag("recipe_draft_manual_review_checkbox").assertIsOff()
+        } finally {
+            file.delete()
+        }
+    }
+
     @Test
     @Config(shadows = [DelayedPanelNanoRuntime::class, PausedRecipeDecoder::class])
     fun lateNanoReplyPreservesManualDraftAndEncryptedCheckpointUntilAnotherGenerationTap() {
@@ -296,6 +357,8 @@ class RecipeAiExchangePanelTest {
                 PausedRecipeDecoder.release.countDown()
             }
             waitFor(hasTestTag("direct_ai_generate") and isEnabled())
+            rule.onNodeWithTag("recipe_ai_result")
+                .assertTextContains("Antwort nicht übernommen. Der Rezeptentwurf wurde inzwischen geändert.")
             rule.onNodeWithTag("recipe_draft_json").assertTextContains(manual)
             rule.onNodeWithTag("recipe_draft_manual_review").assertDoesNotExist()
             assertEquals(manual, checkpoint.load())
