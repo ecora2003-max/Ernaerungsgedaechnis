@@ -37,6 +37,64 @@ class BodyRawHistoryOnDeviceTest {
         else compose.onNodeWithTag(tag).performScrollTo().performClick()
     }
 
+    @Test fun overlappingRawPointsFromSevenGroupsCanBeReadSeparatelyAfterCorrection() = runBlocking {
+        assertTrue("Requires disposable emulator", Build.FINGERPRINT.contains("generic") || Build.MODEL.contains("sdk_gphone"))
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = FoodDatabase.localSandbox(target)
+        assertTrue(db.bodyDao().versions().isEmpty() && db.bodyDao().legacy().isEmpty())
+        val store = FoodStore(db)
+        val day = LocalDate.now().minusDays(1).toString()
+        val token = "synthetic-body-groups-${UUID.randomUUID()}"
+        val foodBefore = store.operations().first()
+        val suffix = "WEIGHT__kg"
+        fun select(group: String) {
+            tap("body_plot_sources_$suffix")
+            tap("body_plot_source_${group}_$suffix")
+        }
+        val base = BodyMeasurementInput(BodyMetric.WEIGHT, "70", day, method = BodyMethod.SCALE,
+            quality = BodyQuality.MEASURED, conditions = "morgens")
+        try {
+            for (group in 1..6) {
+                store.saveBodyMeasurement("$token-$group", base.copy(device = "Testwaage $group",
+                    rawValue = if (group == 1) "70" else (60 + group).toString()), null, true)
+            }
+            val seventh = base.copy(device = "Testwaage 7")
+            val original = store.saveBodyMeasurement("$token-7", seventh, null, true)
+            store.saveBodyMeasurement("$token-unknown", seventh.copy(rawValue = null), null, true)
+            tap("workspace_tab_MORE"); tap("workspace_go_BODY_RAW")
+            waitTag("body_plot_sources_$suffix")
+            select("6")
+            compose.onNodeWithTag("body_plot_count_$suffix").assertTextEquals("Rohmesspunkte · 1 darstellbar · 1 unbekannt")
+            compose.onNodeWithTag("body_plot_$suffix").performScrollTo()
+                .assertContentDescriptionContains("Testwaage 7", substring = true)
+            compose.onNodeWithText("Wertebereich 70 bis 70 kg", substring = true).assertExists()
+            val corrected = store.saveBodyMeasurement("$token-correct", seventh.copy(rawValue = "78,00",
+                correctionReason = "Synthetischen Übertragungsfehler korrigiert"), original, true)
+            waitTag("body_raw_value_$corrected")
+            compose.onNodeWithTag("body_raw_value_$original").assertDoesNotExist()
+            compose.onNodeWithText("Wertebereich 78 bis 78 kg", substring = true).assertExists()
+            val versions = db.bodyDao().versions()
+            assertEquals("78,00", versions.single { it.id == corrected }.rawValue)
+            select("0")
+            compose.onNodeWithTag("body_plot_count_$suffix").assertTextEquals("Rohmesspunkte · 1 darstellbar · 0 unbekannt")
+            compose.onNodeWithTag("body_plot_$suffix").assertContentDescriptionContains("Testwaage 1", substring = true)
+            compose.onNodeWithText("Wertebereich 70 bis 70 kg", substring = true).assertExists()
+            select("all")
+            compose.onNodeWithTag("body_plot_count_$suffix").assertTextEquals("Rohmesspunkte · 7 darstellbar · 1 unbekannt")
+            assertEquals(versions, db.bodyDao().versions())
+            select("6")
+            val second = versions.single { it.device == "Testwaage 2" }
+            val moved = store.saveBodyMeasurement("$token-source", second.input().copy(device = "Testwaage 8",
+                correctionReason = "Geräteangabe korrigiert"), second.id, true)
+            waitTag("body_raw_value_$moved")
+            compose.onNodeWithTag("body_plot_$suffix").assertContentDescriptionContains("Testwaage 7", substring = true)
+            compose.onNodeWithTag("body_plot_count_$suffix").assertTextEquals("Rohmesspunkte · 1 darstellbar · 1 unbekannt")
+            assertEquals(foodBefore, store.operations().first())
+        } finally {
+            store.purgeBodyMeasurements("$token-cleanup", true)
+        }
+    }
+
     @Test fun sevenRecordedDaysShowSeparateMedianThroughStandardHistory() = runBlocking {
         assertTrue("Requires disposable emulator", Build.FINGERPRINT.contains("generic") || Build.MODEL.contains("sdk_gphone"))
         val target = InstrumentationRegistry.getInstrumentation().targetContext
@@ -71,6 +129,45 @@ class BodyRawHistoryOnDeviceTest {
         } catch (failure: Throwable) {
             captureDeviceFailureEvidence("body-raw-history")
             throw failure
+        } finally {
+            store.purgeBodyMeasurements("$token-cleanup", true)
+        }
+    }
+
+    @Test fun earlierMediansShowTheirOwnWindowSampleAndRangeWithoutBridgingSourcesOrMissingDays() = runBlocking {
+        assertTrue("Requires disposable emulator", Build.FINGERPRINT.contains("generic") || Build.MODEL.contains("sdk_gphone"))
+        val db = FoodDatabase.localSandbox(InstrumentationRegistry.getInstrumentation().targetContext)
+        assertTrue(db.bodyDao().versions().isEmpty() && db.bodyDao().legacy().isEmpty())
+        val store = FoodStore(db)
+        val first = LocalDate.now().minusDays(18)
+        val token = "synthetic-body-medians-${UUID.randomUUID()}"
+        suspend fun save(day: Int, raw: String?, device: String, key: String) {
+            val input = BodyMeasurementInput(BodyMetric.WEIGHT, raw, first.plusDays(day.toLong()).toString(),
+                device = device, method = BodyMethod.SCALE, conditions = "morgens", quality = BodyQuality.MEASURED)
+            store.saveBodyMeasurement("$token-$key", input, null, true)
+        }
+        try {
+            for (day in 0..15) save(day, if (day == 9) null else (60 + day).toString(), "Waage A", "a-$day")
+            save(3, "64,00", "Waage A", "repeat")
+            save(9, "99", "Waage B", "different-source")
+            val versions = db.bodyDao().versions()
+            val food = store.operations().first()
+            tap("workspace_tab_MORE"); tap("workspace_go_BODY_RAW")
+            waitTag("body_plot_count_WEIGHT__kg")
+            compose.onNodeWithText("7-Tage-Median · Gewicht").performScrollTo().performClick()
+            compose.onNodeWithText("Trendpunkte: 3 · belegte Messtage: 15").assertExists()
+            compose.onNodeWithText("Belegte Messtage: 1. Im Zeitraum fehlen sieben aufeinanderfolgende Tage dieser Gruppe.").assertExists()
+            compose.onNodeWithText("Letzter Median am ${first.plusDays(8)}: 65 kg.", substring = true)
+                .assertTextContains("8 Messungen in sieben Tagen, beobachtete Spanne 62 bis 68 kg.", substring = true)
+            val history = compose.onNode(hasText("Frühere Medianwerte (2)", substring = true) and hasText("Waage A", substring = true))
+            history.performScrollTo().performClick()
+            compose.onNodeWithText("${first.plusDays(1)} bis ${first.plusDays(7)} · Median 64 kg · 8 Messungen · beobachtete Spanne 61 bis 67 kg")
+                .performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("$first bis ${first.plusDays(6)} · Median 63,5 kg · 8 Messungen · beobachtete Spanne 60 bis 66 kg")
+                .performScrollTo().assertIsDisplayed()
+            compose.onNode(hasText("Frühere Medianwerte", substring = true) and hasText("Waage B", substring = true)).assertDoesNotExist()
+            assertEquals(versions, db.bodyDao().versions())
+            assertEquals(food, store.operations().first())
         } finally {
             store.purgeBodyMeasurements("$token-cleanup", true)
         }

@@ -5,15 +5,18 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -24,6 +27,7 @@ import de.ernaehrung.demo.data.integration.RecipeAiExchange
 import de.ernaehrung.demo.data.integration.RecipeDraftV1Import
 import de.ernaehrung.demo.data.integration.RecipeDraftHostGate as Gate
 import de.ernaehrung.demo.data.integration.RecipeRequestPreferences
+import de.ernaehrung.demo.data.local.Money
 import de.ernaehrung.demo.data.local.ProductVersionEntity
 import de.ernaehrung.demo.ui.Fold
 import de.ernaehrung.demo.ui.Picker
@@ -56,10 +60,12 @@ internal fun RecipeAiExchangePanel(
     var wish by remember { mutableStateOf("") }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val selected = catalog.filter { it.id in selectedIds }.sortedBy { it.id }
-    val input = if (portions != null && preferences != null && selected.size == selectedIds.size)
+    val localInput = if (portions != null && preferences != null && selected.size == selectedIds.size)
         RecipeAiExchange.Input(wish, portions, restrictions, preferences,
             selected.map { RecipeAiExchange.Product(it.id, it.name, it.baseUnit.label) }, flags, typedContext)
     else null
+    var includeBudget by remember(localInput, directState.binding, editingEnabled) { mutableStateOf(false) }
+    val input = localInput?.copy(includeBudget = includeBudget)
     val inputResult = runCatching { RecipeAiExchange.inputBinding(requireNotNull(input) {
         "Portionen, Vorgaben und aktuelle Produktversionen prüfen."
     }) }
@@ -125,6 +131,15 @@ internal fun RecipeAiExchangePanel(
         OutlinedTextField(wish, { if (it.length <= 2_000 && !busy) wish = it },
             enabled = editingEnabled && !busy, modifier = Modifier.fillMaxWidth().testTag("recipe_ai_wish"),
             label = { Text("Was möchtest du kochen?") }, minLines = 2, maxLines = 4)
+        preferences?.budgetCents?.let { amount ->
+            Row(Modifier.fillMaxWidth().testTag("recipe_ai_include_budget").toggleable(
+                value = includeBudget, enabled = editingEnabled && !busy, role = Role.Checkbox,
+                onValueChange = { includeBudget = it }), verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(includeBudget, onCheckedChange = null, enabled = editingEnabled && !busy)
+                Text("Rezeptbudget von ${Money.format(amount)} in diese KI-Anfrage aufnehmen")
+            }
+            Text("Für die lokale Rezeptprüfung gilt dein eingetragenes Budget weiterhin.")
+        }
         Text("Optional nur benötigte Produktversionen auswählen. Standardmäßig werden weder Katalog noch Bestandsdaten geteilt. Bei gewähltem Bestand/Einkaufsbedarf werden ausschließlich Zeilen der hier ausgewählten Versionen übermittelt; ausgelassene Zeilen bleiben unbekannt. Bons, Preise, Gesundheitsdaten und Zugangsdaten werden nicht angehängt.")
         if (editingEnabled && !busy) Picker("Produktversion für KI-Anfrage hinzufügen",
             listOf("Keine weitere Auswahl") + catalog.filter { it.id !in selectedIds }.map { "${it.name} · ${it.id}" },

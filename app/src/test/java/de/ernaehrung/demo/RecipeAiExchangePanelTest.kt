@@ -44,6 +44,37 @@ class RecipeAiExchangePanelTest {
     private fun prompt(): String = rule.onNodeWithTag("recipe_ai_prompt").fetchSemanticsNode()
         .config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text
 
+    @Test fun budgetSharingIsOptionalForEachRequestAndChangingItRevokesTheOldApproval() {
+        mount()
+        rule.onNodeWithText("Vorgaben für den Rezeptvorschlag").performScrollTo().performClick()
+        type("recipe_pref_budget", "42,17")
+        prepare()
+        fun publicBudget(): Map<*, *> = RecipeDraftBoundedJson.decode(
+            prompt().substringAfter("ANFRAGE:\n").substringBefore("\n\nANTWORTVORLAGE:"))["preferences"] as Map<*, *>
+        assertNull(publicBudget()["budgetCents"])
+        assertEquals(false, publicBudget()["budgetConfirmed"])
+        rule.onNodeWithTag("recipe_ai_include_budget").assertIsOff()
+        tap("recipe_ai_export_approval")
+        tap("recipe_ai_include_budget")
+        rule.onNodeWithTag("recipe_ai_prompt").assertDoesNotExist()
+        tap("recipe_ai_prepare")
+        assertEquals(4217, publicBudget()["budgetCents"])
+        assertEquals(true, publicBudget()["budgetConfirmed"])
+        rule.onNodeWithTag("recipe_ai_share").assertIsNotEnabled()
+        tap("recipe_ai_export_approval")
+        tap("recipe_ai_include_budget")
+        tap("recipe_ai_prepare")
+        assertNull(publicBudget()["budgetCents"])
+        rule.onNodeWithTag("recipe_ai_share").assertIsNotEnabled()
+        rule.onNodeWithTag("recipe_pref_budget").assertTextContains("42,17")
+        tap("recipe_ai_include_budget")
+        type("recipe_ai_wish", "Anderer Rezeptwunsch")
+        rule.onNodeWithTag("recipe_ai_include_budget").assertIsOff()
+        tap("recipe_ai_prepare")
+        assertNull(publicBudget()["budgetCents"])
+        assertNull(Shadows.shadowOf(rule.activity).nextStartedActivity)
+    }
+
     @Test fun preparationIsLocalAndAndroidChooserRequiresFreshExplicitApprovalAfterEachRequestChange() {
         mount(); prepare()
         rule.onNodeWithTag("recipe_ai_share").assertIsNotEnabled()
@@ -72,11 +103,17 @@ class RecipeAiExchangePanelTest {
         val template = RecipeDraftBoundedJson.decode(prompt().substringAfter("ANTWORTVORLAGE:\n"))
         val payload = template["payload"] as Map<*, *>
         val reply = template + mapOf("payload" to payload + mapOf("title" to "Neue synthetische Zitronenpfanne",
+            "warnings" to listOf("Garzeit prüfen", "Mengenbedarf offen"),
             "ingredients" to listOf(mapOf("foodTypeId" to "novel-food", "label" to "Neue Zutat",
                 "quantity" to mapOf("amount" to 160, "unit" to "g", "basis" to "NET", "confirmed" to false),
                 "sourceStatus" to "UNKNOWN"))))
         type("recipe_ai_reply", JsonOutput.encode(reply)); tap("recipe_ai_inspect")
         rule.onNodeWithText("Entwurf: Neue synthetische Zitronenpfanne · 2 Soll-Portionen").assertExists()
+        rule.onNodeWithTag("recipe_draft_warning").assertTextContains("Garzeit prüfen")
+        rule.onNodeWithText("Vorheriger Hinweis").assertIsNotEnabled()
+        rule.onNodeWithText("Nächster Hinweis").performScrollTo().performClick()
+        rule.onNodeWithTag("recipe_draft_warning").assertTextContains("Mengenbedarf offen")
+        rule.onNodeWithText("Nächster Hinweis").assertIsNotEnabled()
         rule.onNodeWithTag("recipe_draft_manual_review_checkbox").assertIsOff()
         rule.onNodeWithTag("recipe_draft_manual_review").assertIsNotEnabled()
         val wrong = reply + mapOf("payload" to payload + mapOf("draftId" to "old-request", "title" to "Falsche alte Antwort"))
@@ -84,5 +121,10 @@ class RecipeAiExchangePanelTest {
         rule.onNodeWithTag("recipe_ai_result").assertTextContains("Antwort nicht übernommen", substring = true)
         rule.onNodeWithText("Entwurf: Neue synthetische Zitronenpfanne · 2 Soll-Portionen").assertExists()
         rule.onNodeWithText("Entwurf: Falsche alte Antwort · 2 Soll-Portionen").assertDoesNotExist()
+        rule.onNodeWithTag("recipe_draft_warning").assertTextContains("Mengenbedarf offen")
+        val noWarnings = reply + mapOf("payload" to (reply["payload"] as Map<*, *>) +
+            mapOf("warnings" to emptyList<String>()))
+        type("recipe_ai_reply", JsonOutput.encode(noWarnings)); tap("recipe_ai_inspect")
+        rule.onNodeWithTag("recipe_draft_warning").assertDoesNotExist()
     }
 }

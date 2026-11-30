@@ -17,7 +17,8 @@ internal object RecipeDraftV1Import {
         val draftId: String,
         val createdAt: OffsetDateTime,
         val snapshotAt: OffsetDateTime?,
-        val draft: Gate.Draft
+        val draft: Gate.Draft,
+        val unverifiedWarnings: List<String>
     )
 
     private fun obj(value: Any?, name: String): Map<*, *> =
@@ -190,7 +191,7 @@ internal object RecipeDraftV1Import {
         require(steps.isNotEmpty()) { "empty recipe steps" }
         val stepText = steps.joinToString("\n")
         require(stepText.length <= 20_000) { "recipe steps exceed host preview limit" }
-        list(p["warnings"], "warnings").forEach {
+        val unverifiedWarnings = list(p["warnings"], "warnings").map {
             // Warnings are untrusted text too: do not allow hidden bidi or
             // line-break controls to masquerade as a different review item.
             previewText(it, "warning")
@@ -257,7 +258,7 @@ internal object RecipeDraftV1Import {
         return Imported(draftId, created, snapshot, Gate.Draft(
             Gate.CONTRACT, "recipe.draft", title, stepText,
             portions.toInt(), flags, lines
-        ))
+        ), unverifiedWarnings)
     }
 
     /** No caller can get a writable RecipeInput from malformed or stale JSON. */

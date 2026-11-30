@@ -34,7 +34,8 @@ class SyntheticPersistenceInstrumentation : AndroidJUnitRunner() {
         val liveClass = "de.ernaehrung.demo.PublicRetailerLiveOnDeviceTest"
         val visualClasses = listOf("de.ernaehrung.demo.VisualRuntimeOnDeviceTest",
             "de.ernaehrung.demo.VisualBackupPreviewOnDeviceTest", "de.ernaehrung.demo.VisualFitnessCoverageOnDeviceTest",
-            "de.ernaehrung.demo.VisualCatalogImeScrollOnDeviceTest")
+            "de.ernaehrung.demo.VisualCatalogImeScrollOnDeviceTest", "de.ernaehrung.demo.VisualBodyCorrectionOnDeviceTest",
+            "de.ernaehrung.demo.VisualWorkoutHistoryOnDeviceTest")
         if (request.getString("eg_live_source") == "true") {
             require(request.getString("class") == liveClass) { "Explicit live test class required" }
         } else request.putString("notClass", listOfNotNull(request.getString("notClass"), liveClass).filter { it.isNotBlank() }.joinToString(","))

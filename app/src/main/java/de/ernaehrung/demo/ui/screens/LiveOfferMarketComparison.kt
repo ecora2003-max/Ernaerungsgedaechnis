@@ -12,6 +12,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import de.ernaehrung.demo.data.local.Amounts
+import de.ernaehrung.demo.data.offers.LiveNeedQuote
 import de.ernaehrung.demo.data.local.Money
 import de.ernaehrung.demo.data.integration.OrganicComparison
 import de.ernaehrung.demo.data.local.ShoppingReport
@@ -106,7 +108,10 @@ internal fun LiveOfferMarketComparison(model: LiveOffersViewModel, state: LiveOf
                         enabled = !state.busy && leftId in state.reviewedOffers && rightId in state.reviewedOffers,
                         modifier = Modifier.testTag("live_compare_markets")) { Text("Geprüfte Grundpreise vergleichen") }
                     if (state.comparedOfferIds == (leftId to rightId)) state.comparison?.let {
-                        LiveOfferPriceComparison(it, primary.scope.retailer.title, second.scope.retailer.title)
+                        LiveOfferPriceComparison(it, primary.scope.retailer.title, second.scope.retailer.title) {
+                            if (left != null && right != null && shopping != null)
+                                LiveComparedShoppingNeed(model, state, shopping, left, right)
+                        }
                     }
                 }
             }
@@ -141,14 +146,11 @@ private fun ComparisonOffer(model: LiveOffersViewModel, state: LiveOffersUiState
 }
 
 @Composable
-internal fun LiveOfferPriceComparison(comparison: LivePriceComparison, left: String = "Referenz", right: String = "Alternative") {
+internal fun LiveOfferPriceComparison(comparison: LivePriceComparison, left: String = "Referenz", right: String = "Alternative",
+    needComparison: @Composable () -> Unit = {}) {
     Panel {
         Section("Geprüfter Waren-Grundpreisvergleich", "Gewählte Angebote")
-        Text(comparison.reason ?: when {
-            comparison.rateOrder!! > 0 -> "$right hat einen geringeren Waren-Grundpreis."
-            comparison.rateOrder < 0 -> "$left hat einen geringeren Waren-Grundpreis."
-            else -> "Gleicher Waren-Grundpreis."
-        }, Modifier.testTag("live_comparison_result"))
+        Text(comparison.rateDescription(left, right), Modifier.testTag("live_comparison_result"))
         comparison.targetRate?.let { Text("$left · ${formatReviewedOfferRate(it)}") }
         comparison.alternativeRate?.let { Text("$right · ${formatReviewedOfferRate(it)}") }
         comparison.organic?.let { review ->
@@ -162,5 +164,35 @@ internal fun LiveOfferPriceComparison(comparison: LivePriceComparison, left: Str
                 Modifier.testTag("live_comparison_organic"))
         }
         Text("Die Grundpreise verwenden die bestätigten Gebinde. Pfand, Lieferkosten und Einkaufsbudget bleiben separat.")
+        if (comparison.rateOrder != null) needComparison()
     }
+}
+
+@Composable
+internal fun LiveComparedShoppingNeed(model: LiveOffersViewModel, state: LiveOffersUiState, report: ShoppingReport,
+    left: LiveOffer, right: LiveOffer) {
+    if (left.id !in state.reviewedOffers || right.id !in state.reviewedOffers) return
+    OutlinedButton({ model.previewShoppingNeed(left.id, report, right.id) }, enabled = !state.busy,
+        modifier = Modifier.testTag("live_compare_known_need")) { Text("Beide Gebinde für denselben Bedarf berechnen") }
+    state.needPreviews.filter { it.offerId == left.id && it.alternative?.offerId == right.id && it.report == report }
+        .forEach { preview ->
+            val need = preview.line.need
+            Section(need.name, "Bekannter Fehlbedarf · ${Amounts.format(need.knownMissing)} ${need.unit.label}")
+            if (need.unknownRequirements > 0) Text("Weitere Bedarfsmengen unbekannt · beide Rechnungen gelten für die bekannte Teilmenge.",
+                Modifier.testTag("live_compare_need_partial"))
+            ComparedNeedQuote("Referenz", left, preview.quote, need.unit.label, "reference")
+            ComparedNeedQuote("Alternative", right, requireNotNull(preview.alternative).quote, need.unit.label, "alternative")
+            preview.line.firstNeededOn?.takeIf { it < report.scope.purchaseOn }?.let { Text("Erster Bedarf bereits am $it.") }
+        }
+}
+
+@Composable
+private fun ComparedNeedQuote(role: String, offer: LiveOffer, quote: LiveNeedQuote, unit: String, tag: String) {
+    val packs = quote.packs
+    Text("$role · ${offer.retailer.title} · ${offer.title}")
+    Text("${packs.count} Angebotsgebinde · Kaufmenge ${Amounts.format(packs.amount)} $unit · Überschuss ${Amounts.format(packs.surplus)} $unit",
+        Modifier.testTag("live_compare_need_quantity_$tag"))
+    fun money(cents: Long?) = cents?.let(Money::format) ?: "unbekannt"
+    Text("Warenkosten ${money(packs.costCents)} · Pfand ${money(quote.depositCents)} · Warenwert mit Pfand ${money(quote.goodsWithDepositCents)}",
+        Modifier.testTag("live_compare_need_cost_$tag"))
 }

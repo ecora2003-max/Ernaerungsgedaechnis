@@ -72,6 +72,22 @@ class DeviceSuiteEvidenceTest(unittest.TestCase):
         proof = self.run_proof(sdk="35", selected="de.example.DeviceTest#scenario")
         self.assertEqual(proof["status"], "PASS")
 
+    def test_default_api35_rejects_large_but_incomplete_report(self):
+        required = sorted(evidence.REQUIRED_API35_CASES)
+        synthetic = [f"de.example.DeviceTest#case{i}" for i in range(66 - len(required))]
+        def report_names(names):
+            cases = "".join(
+                f'<testcase classname="{name.split("#")[0]}" name="{name.split("#")[1]}"/>'
+                for name in names
+            )
+            self.report.write_text(
+                f'<testsuite tests="{len(names)}" errors="0" failures="0" skipped="0">{cases}</testsuite>'
+            )
+        report_names(synthetic + required)
+        self.assertEqual(self.run_proof(sdk="35")["status"], "PASS")
+        report_names(synthetic + required[:-1] + ["de.example.DeviceTest#replacement"])
+        self.assertEqual(self.run_proof(sdk="35")["status"], "INVALID_EVIDENCE")
+
     def test_bad_original_counts_fail(self):
         self.report_case("failure")
         self.assertEqual(self.run_proof()["status"], "INVALID_EVIDENCE")

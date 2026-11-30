@@ -59,6 +59,25 @@ class LiveOfferComparisonTest {
         assertEquals("2,99 €/kg · NET", formatReviewedOfferRate(result.alternativeRate!!))
         assertNull(a.checkoutCents); assertNull(b.checkoutCents)
     }
+    @Test fun hiddenSubCentDifferenceNamesTheExactWinnerInBothDirectionsAndSeparatesTrueEquality() {
+        fun rate(cents: Long, count: Long) = requireNotNull(ShoppingUnitRateKernel.rate(cents, "EUR",
+            ShoppingUnitRateKernel.Quantity(500, "g", "NET", count, true)))
+        fun result(left: ShoppingUnitRateKernel.Rate, right: ShoppingUnitRateKernel.Rate) =
+            LivePriceComparison(ShoppingUnitRateKernel.compare(left, right), null, left, right)
+        val singleRate = rate(1000, 20)
+        val lowerRate = rate(1049, 21)
+        assertEquals("1,00 €/kg · NET", formatReviewedOfferRate(singleRate))
+        assertEquals(formatReviewedOfferRate(singleRate), formatReviewedOfferRate(lowerRate))
+        val rounded = "Auf zwei Nachkommastellen sind beide Grundpreise gleich."
+        assertEquals("$rounded B hat den niedrigeren ungerundeten Grundpreis.", result(singleRate, lowerRate).rateDescription("A", "B"))
+        assertEquals("$rounded A hat den niedrigeren ungerundeten Grundpreis.", result(lowerRate, singleRate).rateDescription("A", "B"))
+        assertEquals("Gleicher Waren-Grundpreis.", result(singleRate, rate(1050, 21)).rateDescription("A", "B"))
+        val halfCent = rate(201, 4)
+        assertEquals("1,01 €/kg · NET", formatReviewedOfferRate(halfCent))
+        assertEquals("A hat einen geringeren Waren-Grundpreis.", result(singleRate, halfCent).rateDescription("A", "B"))
+        assertEquals("Quelle ungeklärt", LivePriceComparison(null, "Quelle ungeklärt").rateDescription("A", "B"))
+    }
+
     @Test fun sameNameAndFeedBarcodeDoNotGrantIndependentIdentityScopeOrSourcePermission() {
         val a = offer("a", 199, 500_000); val b = offer("b", 100, 500_000)
         for (gate in listOf(LiveOfferComparison(), comparison(allowSource = false), comparison(allowArticle = false))) {

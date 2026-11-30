@@ -41,4 +41,24 @@ catalog_ime_scroll_down_begin catalog_ime_result_ready catalog_ime_scroll_up_beg
 catalog_ime_back catalog_ime_closed""".split()),
     ("catalog_ime_scroll_down_begin", "catalog_ime_scroll_up_begin"),
 )
-SCENARIOS = {scenario.name: scenario for scenario in (CATALOG, BACKUP, FITNESS, CATALOG_IME_SCROLL)}
+BODY_CORRECTION = Scenario(
+    "body-correction", "de.ernaehrung.demo.VisualBodyCorrectionOnDeviceTest",
+    "interruptConfirmedBodyCorrectionAndReselectTheOriginal",
+    tuple("""body_launch_begin body_home_ready body_menu_tap body_menu_ready body_open_begin body_open_ready
+body_history_scroll_begin body_history_ready body_correction_tap body_original_ready body_edit_begin body_confirmed_ready
+body_recreate_begin body_interrupted_ready body_reselect_begin body_original_restored
+body_approval_check_begin body_approval_reset""".split()),
+    ("body_history_scroll_begin",),
+)
+WORKOUT_HISTORY = Scenario(
+    "workout-history", "de.ernaehrung.demo.VisualWorkoutHistoryOnDeviceTest",
+    "inspectCorrectedSetsAcrossExerciseSelections",
+    tuple("""workout_history_launch_begin workout_history_home_ready workout_history_menu_tap workout_history_menu_ready
+workout_history_journal_tap workout_history_journal_ready workout_history_fold_tap workout_history_fold_ready
+workout_history_picker_tap workout_history_picker_ready workout_history_strength_tap workout_history_strength_ready
+workout_history_scroll_begin workout_history_older_ready workout_history_scroll_up_begin workout_history_selector_ready
+workout_history_filter_tap workout_history_filter_ready workout_history_rowing_tap workout_history_rowing_ready
+workout_history_back workout_history_return_ready""".split()),
+    ("workout_history_scroll_begin", "workout_history_scroll_up_begin"),
+)
+SCENARIOS = {scenario.name: scenario for scenario in (CATALOG, BACKUP, FITNESS, CATALOG_IME_SCROLL, BODY_CORRECTION, WORKOUT_HISTORY)}

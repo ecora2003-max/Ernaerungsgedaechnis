@@ -932,7 +932,7 @@ class FoodStore(private val db: FoodDatabase, private val now: () -> Long = Syst
         dao.insertConsumption(ConsumptionEntity(consumptionId, operationId, input.versionId, input.date,
             input.occurredAt, input.meal.trim(), input.amount, Source.USER, input.quality, input.note))
         for (allocation in input.allocations) {
-            val batch = WriteRules.available(dao, allocation.batchId, allocation.amount, input.date, true)
+            val batch = WriteRules.available(dao, allocation.batchId, allocation.amount, input.date, true, provenanceAt)
             // A same-day calendar match cannot authorize consumption of a
             // batch whose creating operation is still in the physical future.
             WriteRules.batchOriginAt(dao, batch, provenanceAt)

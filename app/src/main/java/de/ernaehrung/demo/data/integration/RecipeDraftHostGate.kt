@@ -149,8 +149,8 @@ internal object RecipeDraftHostGate {
         return true
     }
 
-    /** Reject invisible or malformed host identity tokens before they enter a save input. */
-    private fun validProductVersionId(id: String?): Boolean {
+    /** Catalog identities must remain distinguishable in both export and save review. */
+    fun validProductVersionId(id: String?): Boolean {
         if (id.isNullOrBlank()) return false
         var offset = 0
         while (offset < id.length) {

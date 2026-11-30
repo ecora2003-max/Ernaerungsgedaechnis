@@ -265,6 +265,46 @@ internal class FoodBackupStore(private val db: FoodDatabase, private val now: ()
                 "product_versions" -> requireEnumNames(table, "baseUnit", BaseUnit.entries)
             }
         }
+        validateStockHistory(archive)
+    }
+
+    private fun validateStockHistory(archive: BackupArchive) {
+        val movements = archive.tables.single { it.name == "stock_movements" }
+        if (movements.rows.isEmpty()) return
+        val operations = archive.tables.single { it.name == "operations" }
+        val id = operations.columns.indexOf("id")
+        val time = operations.columns.indexOf("recordedAt")
+        val operationTimes = operations.rows.associate { it[id] to (it[time] as BackupCell.Integer).value }
+
+        val meals = archive.tables.single { it.name == "consumption_events" }
+        val mealOperation = meals.columns.indexOf("operationId")
+        val mealInstant = meals.columns.indexOf("occurredAt")
+        val mealTimes = meals.rows.associate { it[mealOperation] to it[mealInstant] }
+
+        val batch = movements.columns.indexOf("batchId")
+        val operation = movements.columns.indexOf("operationId")
+        val delta = movements.columns.indexOf("delta")
+        val kind = movements.columns.indexOf("kind")
+        val occurred = movements.columns.indexOf("occurredAt")
+        val recorded = movements.columns.indexOf("recordedAt")
+        val batches = mutableMapOf<String, MutableList<StockBalanceMovement>>()
+        for (row in movements.rows) {
+            val authorTime = requireNotNull(operationTimes[row[operation]]) {
+                "Ursprungsvorgang einer Bestandsbewegung fehlt."
+            }
+            val mealTime = mealTimes[row[operation]]
+            val movementKind = (row[kind] as BackupCell.Text).value
+            if (movementKind == MovementKind.CONSUMPTION.name || mealTime != null) {
+                // Unknown is a stored value. A missing meal (null here) cannot prove a day-only consumption.
+                require(movementKind == MovementKind.CONSUMPTION.name && mealTime == row[occurred]) {
+                    "Verzehr und zugehörige Lagerbewegung haben keinen übereinstimmenden Verzehrzeitpunkt."
+                }
+            }
+            val entries = batches.getOrPut((row[batch] as BackupCell.Text).value) { mutableListOf() }
+            entries += StockBalanceMovement((row[delta] as BackupCell.Integer).value, movementKind,
+                (row[occurred] as? BackupCell.Integer)?.value, (row[recorded] as BackupCell.Integer).value, authorTime)
+        }
+        batches.values.forEach(WriteRules::requireStockHistory)
     }
     private fun requireEnumNames(table: BackupTable, column: String, values: List<Enum<*>>) {
         val index = table.columns.indexOf(column)
@@ -295,16 +335,6 @@ internal class FoodBackupStore(private val db: FoodDatabase, private val now: ()
     }
     private suspend fun requireConsistent(sql: SupportSQLiteDatabase) {
         sql.query("PRAGMA foreign_key_check").use { require(!it.moveToFirst()) { "Fremdschlüssel der Sicherung sind nicht vollständig erhalten." } }
-        // The archive has at most one million rows. Once each signed delta is bounded by
-        // Amounts.MAX, even their worst-case sum fits in a signed SQLite integer.
-        sql.query("SELECT 1 FROM stock_movements WHERE typeof(delta) != 'integer' OR delta NOT BETWEEN ? AND ? LIMIT 1",
-            arrayOf(-Amounts.MAX, Amounts.MAX)).use {
-            require(!it.moveToFirst()) { "Bestandsbewegung der Sicherung liegt außerhalb des zulässigen Mengenbereichs." }
-        }
-        sql.query("SELECT 1 FROM stock_movements GROUP BY batchId HAVING SUM(delta) NOT BETWEEN 0 AND ? LIMIT 1",
-            arrayOf(Amounts.MAX)).use {
-            require(!it.moveToFirst()) { "Chargenbestand der Sicherung liegt außerhalb des zulässigen Mengenbereichs." }
-        }
         NutritionGoalSnapshot(db.nutritionGoalDao().versions(), db.nutritionGoalDao().values())
         PersonalRestrictionSnapshot(db.personalRestrictionDao().history())
         RecipeFavoriteOperations(db,now).snapshot()

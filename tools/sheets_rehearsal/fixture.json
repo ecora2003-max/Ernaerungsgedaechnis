@@ -1,5 +1,5 @@
 {
-  "format": "EG synthetic rehearsal 1",
+  "format": "EG synthetic rehearsal 2",
   "schema_version": "1.1.0",
   "sheets": {
     "Profil": [], "Tage": [], "Gewicht": [], "Aktivitaet": [], "Verzehr": [],
@@ -17,7 +17,12 @@
       {"recipe_version_key":"rv02","position":0,"product_version_key":"v02","amount_milliunits":200000,"unit":"GRAM","note":"Synthetische Korrektur"},
       {"recipe_version_key":"rv02","position":1,"product_version_key":"v03","amount_milliunits":null,"unit":"MILLILITRE","note":"Menge ungeklärt"}
     ],
-    "Chargen": [], "Bewegungen": [], "Lager": [{"key":"loc01","label":"Synthetischer Lagerort"}], "Plan": [],
+    "Chargen": [], "Bewegungen": [],
+    "Lager": {
+      "headers": ["Lager_ID","Name","Status","Nutzbar_Liter","Temperatur_C","Belegt_Liter","Frei_Liter","Chargen_ohne_Volumen","Konflikt","Quelle_Stand"],
+      "rows": [["loc01","Synthetischer Lagerort",null,3.5,0,1,2.5,0,null,"Synthetische Restangabe"]]
+    },
+    "Plan": [],
     "Bedarf": [], "Einkauf": [],
     "Preise": [
       {"key":"obs01","version_key":"v01","observed_on":"2020-01-01","currency":"EUR","cents":199},

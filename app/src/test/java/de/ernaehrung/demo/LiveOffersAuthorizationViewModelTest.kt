@@ -182,6 +182,95 @@ class LiveOffersAuthorizationViewModelTest {
         assertEquals(checkedArticles, articleReads.get()); assertEquals(2, reads.get())
     }
 
+    @Test fun forgettingRetainedReferenceDropsOnlyItsPrivateReviewAndPairedQuoteAfterProviderSwitch(): Unit = runBlocking {
+        discardHiddenReference(replace = false)
+    }
+
+    @Test fun replacingRetainedReferenceWithVisibleOfferAlsoReleasesTheSupersededReview(): Unit = runBlocking {
+        discardHiddenReference(replace = true)
+    }
+
+    private suspend fun discardHiddenReference(replace: Boolean) {
+        val store = FoodStore(FoodDatabase.localSandbox(context))
+        val firstVersion = store.rememberProduct("forget-first", ProductInput("Eigener Reis A",
+            packageAmount = 500_000, quality = Quality.CONFIRMED))
+        val nextVersion = store.rememberProduct("forget-next", ProductInput("Eigener Reis B",
+            packageAmount = 1_000_000, quality = Quality.CONFIRMED))
+        val vm = LiveOffersViewModel(context, runtime, proofVerifier = OfferArticleProofVerifier { proof, _ ->
+            proof.signature == "fixture"
+        })
+        suspend fun review(id: String, version: String, amount: Long, type: String) {
+            val challenge = CompletableDeferred<LiveArticleReviewSession.Challenge>()
+            vm.prepareArticleReview(id, LiveArticleReviewDraft(version, type, amount, 1, "NET", null,
+                day, day, emptyMap(), true, true, true)) { challenge.complete(it) }
+            val approved = withTimeoutOrNull(2_000) { challenge.await() } ?: error(vm.state.value.message.orEmpty())
+            vm.acceptArticleReview(approved.id, OfferArticleProof(approved.id, approved.digest, approved.nonce,
+                clock.toEpochMilli(), "fixture"))
+            idle(vm)
+            assertTrue(id in vm.state.value.reviewedOffers)
+        }
+        val old = "synthetic-lidl:a"
+        val visible = "synthetic-kaufland:a"
+        idle(vm); load(vm, first)
+        review(old, firstVersion, 500, "Reis")
+        vm.rememberReference(old)
+        vm.forgetReference()
+        assertEquals(setOf(old), vm.state.value.reviewedOffers)
+        vm.rememberReference(old)
+        vm.selectProvider(); idle(vm); load(vm, second)
+        review(visible, firstVersion, 500, "Reis")
+        vm.compareWithReference(visible); idle(vm)
+        assertNotNull(vm.state.value.comparison?.rateOrder)
+        val need = ShoppingNeed(firstVersion, "Reis", BaseUnit.GRAM, 300_000, 0)
+        val line = ShoppingLine(need, null, emptyList(), null, null, null, null, null, null, null,
+            emptySet(), false, false, "test", "test")
+        val report = ShoppingReport(ShoppingScope(day.toString(), day.toString(), day.toString()), clock.toString(),
+            listOf(line), emptyList(), emptyList(), null, null, true, ShoppingBudget(null, null, null, null))
+        vm.previewShoppingNeed(old, report, visible); idle(vm)
+        assertEquals(visible, vm.state.value.needPreviews.single().alternative?.offerId)
+        if (replace) vm.rememberReference(visible) else vm.forgetReference()
+        val discarded = vm.state.value
+        // Only the old review named this type after the visible one is re-reviewed.
+        review(visible, firstVersion, 500, "Getreide")
+        review("synthetic-kaufland:b", nextVersion, 1000, "Reis")
+        assertEquals(visible.takeIf { replace }, discarded.reference?.offer?.id)
+        assertNull(discarded.comparedOfferIds)
+        assertNull(discarded.comparison)
+        assertEquals(setOf(visible), discarded.reviewedOffers)
+        assertTrue(discarded.needPreviews.isEmpty())
+        assertEquals(2, reads.get())
+    }
+
+    @Test fun droppingAReferenceDuringCatalogLookupCancelsOnlyTheComparisonThatUsesIt(): Unit = runBlocking {
+        val readsStarted = Channel<CompletableDeferred<Unit>>(Channel.UNLIMITED)
+        val vm = LiveOffersViewModel(context, runtime, readCatalog = {
+            val release = CompletableDeferred<Unit>()
+            readsStarted.send(release)
+            release.await()
+            emptyList()
+        })
+        val remembered = "synthetic-lidl:a"
+        val left = "synthetic-kaufland:a"
+        val right = "synthetic-kaufland:b"
+        idle(vm); load(vm, first); vm.rememberReference(remembered)
+        vm.selectProvider(); idle(vm); load(vm, second)
+        vm.compareWithReference(right)
+        val dependent = withTimeout(5_000) { readsStarted.receive() }
+        vm.forgetReference()
+        assertFalse(vm.state.value.busy)
+        dependent.complete(Unit)
+        vm.rememberReference(left)
+        vm.compare(left, right)
+        val independent = withTimeout(5_000) { readsStarted.receive() }
+        vm.forgetReference()
+        assertTrue(vm.state.value.busy)
+        independent.complete(Unit); idle(vm)
+        assertEquals(left to right, vm.state.value.comparedOfferIds)
+        assertEquals("Referenzartikel neu unabhängig prüfen und bestätigen.", vm.state.value.comparison?.reason)
+        assertNull(vm.state.value.reference)
+        assertEquals(2, reads.get())
+    }
+
     @Test fun noStorePricesCanBeComparedOnTheSamePageWithIndependentGrants(): Unit = runBlocking {
         firstGrant = firstGrant.copy(cachePermitted = false)
         secondGrant = secondGrant.copy(cachePermitted = false)

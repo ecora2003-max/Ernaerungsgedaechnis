@@ -23,6 +23,7 @@ import de.ernaehrung.demo.data.offers.*
 import de.ernaehrung.demo.data.integration.*
 import de.ernaehrung.demo.ui.DemoTheme
 import de.ernaehrung.demo.ui.LiveOffersViewModel
+import de.ernaehrung.demo.ui.screens.LiveOfferPriceComparison
 import de.ernaehrung.demo.ui.screens.LiveOffersScreen
 import java.io.File
 import java.net.URI
@@ -54,6 +55,26 @@ class LiveOffersOnDeviceTest {
         compose.onAllNodes(hasTestTag("live_offers_screen") and SemanticsMatcher.expectValue(
             androidx.compose.ui.semantics.SemanticsProperties.StateDescription, "Bereit")).fetchSemanticsNodes().size == 1
     }
+    @Test fun priceComparisonExplainsEqualDisplayedCentsOnlyForDifferentExactRates() {
+        fun rate(cents: Long, count: Long) = requireNotNull(ShoppingUnitRateKernel.rate(cents, "EUR",
+            ShoppingUnitRateKernel.Quantity(500, "g", "NET", count, true)))
+        val fixed = rate(1000, 20)
+        val other = androidx.compose.runtime.mutableStateOf(rate(1049, 21))
+        compose.runOnUiThread {
+            compose.activity.setContent { DemoTheme {
+                val alternative = other.value
+                val result = LivePriceComparison(ShoppingUnitRateKernel.compare(fixed, alternative), null, fixed, alternative)
+                LiveOfferPriceComparison(result)
+            } }
+        }
+        compose.onNodeWithText("Referenz · 1,00 €/kg · NET").assertExists()
+        compose.onNodeWithText("Alternative · 1,00 €/kg · NET").assertExists()
+        compose.onNodeWithTag("live_comparison_result").assertTextEquals(
+            "Auf zwei Nachkommastellen sind beide Grundpreise gleich. Alternative hat den niedrigeren ungerundeten Grundpreis.")
+        compose.runOnUiThread { other.value = rate(1050, 21) }
+        compose.onNodeWithTag("live_comparison_result").assertTextEquals("Gleicher Waren-Grundpreis.")
+    }
+
     @Test fun actualCredentialReviewConnectsLivePriceToKnownNeedAndComparisonWithoutAnyPurchaseAndIsLostOnReopen(): Unit = runBlocking {
         val context = compose.activity.applicationContext
         val network = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -70,6 +91,7 @@ class LiveOffersOnDeviceTest {
             setOf(ShoppingIssue.UNKNOWN_REQUIREMENT, ShoppingIssue.NO_OFFER), false, false, id, id)
         val report = ShoppingReport(ShoppingScope(day.toString(), day.toString(), day.toString()), Instant.now().toString(),
             listOf(line), emptyList(), emptyList(), null, null, true, ShoppingBudget(null, null, null, null))
+        val displayedReport = androidx.compose.runtime.mutableStateOf(report)
         val before = dao.operationCount(); val stock = dao.stockMovementSnapshotRows(); val paid = dao.allPaidPrices()
         val health = db.healthDao().history("com.sec.android.app.shealth"); val bodies = db.bodyDao().versions()
         val secondSource = "synthetic-rewe-${UUID.randomUUID()}"
@@ -100,7 +122,7 @@ class LiveOffersOnDeviceTest {
             })[LiveOffersViewModel::class.java]
             compose.activity.setContent { DemoTheme {
                 Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(16.dp)) {
-                    LiveOffersScreen(providedModel = model, shopping = report)
+                    LiveOffersScreen(providedModel = model, shopping = displayedReport.value)
                 }
             } }
         }
@@ -154,6 +176,21 @@ class LiveOffersOnDeviceTest {
             check("Waren-Grundpreise geprüft vergleichen"); ready()
             compose.onNodeWithTag("live_comparison_result").assertTextEquals("Alternative hat einen geringeren Waren-Grundpreis.")
             compose.onNodeWithTag("live_comparison_organic").assertTextEquals("Bio-Status ungeklärt · Referenz: Bio · Alternative: unbekannt")
+            compose.onNodeWithTag("live_compare_need_cost_reference").assertDoesNotExist()
+            tap("live_compare_known_need"); ready()
+            compose.onNodeWithTag("live_compare_need_cost_reference").assertTextEquals(
+                "Warenkosten 4,77 € · Pfand unbekannt · Warenwert mit Pfand unbekannt")
+            compose.onNodeWithTag("live_compare_need_cost_alternative").assertTextEquals(
+                "Warenkosten 0,00 € · Pfand unbekannt · Warenwert mit Pfand unbekannt")
+            tap("Referenzangebot dieser Liste"); tap("choose_$id:synthetic-zero")
+            compose.onNodeWithTag("live_compare_need_cost_reference").assertDoesNotExist()
+            tap("Alternativangebot dieser Liste"); tap("choose_$id:synthetic-a")
+            check("Waren-Grundpreise geprüft vergleichen"); ready()
+            tap("live_compare_known_need"); ready()
+            compose.onNodeWithTag("live_compare_need_cost_reference").assertTextEquals(
+                "Warenkosten 0,00 € · Pfand unbekannt · Warenwert mit Pfand unbekannt")
+            compose.onNodeWithTag("live_compare_need_cost_alternative").assertTextEquals(
+                "Warenkosten 4,77 € · Pfand unbekannt · Warenwert mit Pfand unbekannt")
             tap("Zweiter Händler und Markt"); tap("choose_$secondSource")
             compose.onNodeWithTag("live_load_comparison").assertIsNotEnabled()
             assertNull(requestedComparison.get())
@@ -177,7 +214,23 @@ class LiveOffersOnDeviceTest {
             compose.onNodeWithTag("live_need_deposit").assertTextEquals("Pfand für 3 Angebotsgebinde: 0,75 €")
             compose.onNodeWithTag("live_need_with_deposit").assertTextEquals("Warenwert mit Pfand: 4,62 €")
             assertEquals(150_000L, model.state.value.needPreviews.single().quote.packs.surplus)
+            tap("live_compare_known_need"); ready()
+            compose.onNodeWithTag("live_compare_need_partial").assertExists()
+            compose.onNodeWithTag("live_compare_need_quantity_reference").assertTextEquals("3 Angebotsgebinde · Kaufmenge 750 g · Überschuss 150 g")
+            compose.onNodeWithTag("live_compare_need_quantity_alternative").assertTextEquals("3 Angebotsgebinde · Kaufmenge 750 g · Überschuss 150 g")
+            compose.onNodeWithTag("live_compare_need_cost_reference").assertTextEquals(
+                "Warenkosten 4,77 € · Pfand unbekannt · Warenwert mit Pfand unbekannt")
+            compose.onNodeWithTag("live_compare_need_cost_alternative").assertTextEquals(
+                "Warenkosten 3,87 € · Pfand 0,75 € · Warenwert mit Pfand 4,62 €")
+            compose.runOnUiThread { displayedReport.value = report.copy(scope = report.scope.copy(purchaseOn = day.plusDays(1).toString())) }
+            compose.onNodeWithTag("live_compare_need_cost_reference").assertDoesNotExist()
+            tap("live_compare_known_need"); ready()
+            assertTrue(model.state.value.needPreviews.isEmpty())
+            compose.runOnUiThread { displayedReport.value = report }
+            tap("live_compare_known_need"); ready()
+            compose.onNodeWithTag("live_compare_need_cost_alternative").assertExists()
             tap("live_close_comparison"); ready()
+            compose.onNodeWithTag("live_compare_need_cost_reference").assertDoesNotExist()
             assertNull(model.state.value.comparisonSource); assertNull(model.state.value.comparison)
             assertTrue(model.state.value.needPreviews.isEmpty())
             assertEquals(setOf("$id:synthetic-a", "$id:synthetic-zero"), model.state.value.reviewedOffers)
@@ -249,11 +302,12 @@ class LiveOffersOnDeviceTest {
         val profileRun = "synthetic-profile-${UUID.randomUUID()}"
         val directory = ReviewedOfferSources.decode(ReviewedOfferSourceFixtures.document(
             ReviewedOfferSourceFixtures.row(LiveRetailer.LIDL, day, "DE123", "$profileRun-DE123"),
-            ReviewedOfferSourceFixtures.row(LiveRetailer.LIDL, day, "DE456", "$profileRun-DE456")))
+            ReviewedOfferSourceFixtures.row(LiveRetailer.LIDL, day, "DE456", "$profileRun-DE456"),
+            ReviewedOfferSourceFixtures.row(LiveRetailer.LIDL, day, "DE789", "$profileRun-DE789")))
         val calls = java.util.concurrent.atomic.AtomicInteger()
         val http = OfferHttp { request ->
             val store = request.uri.path.substringAfterLast('/')
-            check(store in setOf("DE123", "DE456")); calls.incrementAndGet()
+            check(store in setOf("DE123", "DE456", "DE789")); calls.incrementAndGet()
             OfferHttpReply(200, mapOf("content-type" to "application/json"),
                 """{"offers":[{"id":"synthetic-$store","title":"Synthetisches Angebot $store","offerType":"StoreSpecialPriceDiscount","category":"Store","priceBox":{"largePartNumeric":1.99},"startValidityDate":"$day","endValidityDate":"$day"}]}""")
         }
@@ -311,6 +365,21 @@ class LiveOffersOnDeviceTest {
                 assertNotNull(OfferJson.instant(attempt["at"]))
                 assertTrue(attempt["automaticPaused"] is Boolean)
             }
+            val oldOffer = model.state.value.result!!.batch!!.offers.single().id
+            tap("live_remember_$oldOffer")
+            compose.onNodeWithTag("live_session_reference").assertExists()
+            tap("Bestätigte Filiale oder Angebotsregion"); tap("choose_$profileRun-DE789"); ready()
+            tap("live_offers_refresh"); ready()
+            val current = requireNotNull(model.state.value.result?.batch).offers.single()
+            assertEquals("DE789", current.storeId)
+            tap("live_reference_compare_${current.id}"); ready()
+            assertEquals(oldOffer to current.id, model.state.value.comparedOfferIds)
+            compose.onNodeWithText("Vergleichsreferenz verwerfen").performScrollTo().performClick()
+            compose.onNodeWithTag("live_session_reference").assertDoesNotExist()
+            compose.onNodeWithTag("live_comparison_result").assertDoesNotExist()
+            compose.onNodeWithText("Synthetisches Angebot DE789").assertExists()
+            assertNull(model.state.value.comparedOfferIds)
+            assertEquals(3, calls.get())
             assertEquals(operations, dao.operationCount()); assertEquals(stock, dao.stockMovementSnapshotRows())
             assertEquals(paid, dao.allPaidPrices()); assertEquals(body, db.bodyDao().versions())
             assertEquals(health, db.healthDao().history("com.sec.android.app.shealth")); assertNull(network.activeNetwork)

@@ -53,6 +53,47 @@ class LiveArticleReviewSessionTest {
         assertNotNull(s.reviewed(a, scope, vs)) // An accepted signature is checked at its original confirmation.
     }
 
+    @Test fun twoReviewedOffersQuoteTheSameKnownNeedInSelectionOrderEvenWhenTheCheaperRateCostsMore() {
+        val session = session()
+        val versions = listOf(version())
+        val small = offer("single", 149)
+        val large = offer("double", 249).copy(depositCents = 25)
+        val need = ShoppingNeed("v1", "Reis", BaseUnit.GRAM, 300_000, 1)
+        approve(session, small, draft(), versions)
+        assertNull(session.previewComparedNeed(small, scope, large, scope, need, versions))
+        approve(session, large, draft(count = 2).copy(depositForWholeOfferConfirmed = true), versions)
+        assertTrue(requireNotNull(session.compare(small, scope, large, scope, versions).rateOrder) > 0)
+        val one = LiveNeedQuote(PackCalculation(1, 500_000, 200_000, 149), null, null)
+        val two = LiveNeedQuote(PackCalculation(1, 1_000_000, 700_000, 249), 25, 274)
+        assertEquals(one to two, session.previewComparedNeed(small, scope, large, scope, need, versions))
+        assertEquals(two to one, session.previewComparedNeed(large, scope, small, scope, need, versions))
+        assertNull(session.previewComparedNeed(small, scope, small, scope, need, versions))
+        assertNull(session.previewComparedNeed(small, scope, large, scope.copy(storeId = "other"), need, versions))
+        assertNull(session.previewComparedNeed(small, scope, large, scope, need.copy(knownMissing = 0), versions))
+        session.forget(small, scope, grant)
+        assertNull(session.previewComparedNeed(large, scope, small, scope, need, versions))
+    }
+
+    @Test fun independentlyComparableVariantsCannotCoverAnotherCatalogVersionsNeed() {
+        val session = session()
+        val versions = listOf(version(), version("other", "p2"))
+        val first = offer()
+        val second = offer("b", 100)
+        val facts = LiveArticleReviewSession.criticalAttributes.associateWith { "individuell geprüft" }
+        approve(session, first, draft().copy(attributes = facts), versions)
+        approve(session, second, draft("other").copy(attributes = facts), versions)
+        assertNotNull(session.compare(first, scope, second, scope, versions).rateOrder)
+        for (version in versions) {
+            val need = ShoppingNeed(version.id, "Reis", BaseUnit.GRAM, 300_000, 0)
+            assertNull(session.previewComparedNeed(first, scope, second, scope, need, versions))
+            assertNull(session.previewComparedNeed(second, scope, first, scope, need, versions))
+        }
+        approve(session, second, draft().copy(basis = "DRAINED", attributes = facts), versions)
+        val need = ShoppingNeed("v1", "Reis", BaseUnit.GRAM, 300_000, 0)
+        assertNotNull(session.previewNeed(second, scope, need, versions))
+        assertNull(session.previewComparedNeed(first, scope, second, scope, need, versions))
+    }
+
     @Test fun refreshSourceRevocationOrCurrentCatalogRevisionInvalidatesPricesBeforeComparisonAndNeedPreview() {
         val s = session(); val v = version(); val a = offer(); val b = offer("b", 0); val vs = listOf(v)
         approve(s, a, draft(), vs); approve(s, b, draft(), vs)
@@ -135,6 +176,27 @@ class LiveArticleReviewSessionTest {
         val highTotal = quote(Money.MAX_CENTS / 2, 1)
         assertEquals(Money.MAX_CENTS, highTotal.packs.costCents); assertEquals(2L, highTotal.depositCents); assertNull(highTotal.goodsWithDepositCents)
         assertEquals(Money.MAX_CENTS, quote(Money.MAX_CENTS / 2 - 1, 1).goodsWithDepositCents)
+    }
+
+    @Test fun forgettingAnObservationKeepsOtherPromptsAndANewerSignedObservationWithTheSameId() {
+        val session = session()
+        val versions = listOf(version())
+        val old = offer("a", 199)
+        val visible = offer("b", 300)
+        approve(session, old, draft(), versions)
+        val open = session.prepare(visible, scope, grant, draft(), versions)
+        assertTrue(session.forget(old, scope, grant))
+        session.accept(open.id, proof(open), versions)
+        assertNotNull(session.reviewed(visible, scope, versions))
+        val replacement = old.copy(merchandiseCents = 150)
+        approve(session, replacement, draft(), versions)
+        assertFalse(session.forget(old, scope, grant))
+        assertFalse(session.forget(replacement, scope.copy(storeId = "other"), grant))
+        assertFalse(session.forget(replacement, scope, grant.copy(evidenceRef = "other")))
+        assertNotNull(session.reviewed(replacement, scope, versions))
+        val revoked = session.prepare(replacement, scope, grant, draft(), versions)
+        assertTrue(session.forget(replacement, scope, grant))
+        refused { session.accept(revoked.id, proof(revoked), versions) }
     }
 
     @Test fun actualProofNonceAndOneShotChallengeCannotBeReplayedAndOldCallbackDoesNotConsumeNewChallenge() {

@@ -61,6 +61,7 @@ internal class PurchaseOperations(private val db: FoodDatabase, private val now:
         val receipt = requireNotNull(dao.receipt(receiptId)) { "Beleg fehlt." }
         val recordedAt = now()
         require(recordedAt >= 0L) { "Ungültiger Zahlungsbestätigungszeitpunkt." }
+        require(receipt.recordedAt in 0L..recordedAt) { "Zahlungsbestätigung liegt vor der Erfassung des Belegs." }
         receipt.purchasedOn?.let { actualDate(it, recordedAt) }; receipt.totalCents?.let(Money::valid)
         require(dao.purchaseForReceipt(receiptId) == null) { "Dieser Beleg besitzt bereits eine Zahlungsbestätigung einschließlich Historie." }
         dao.insertOperation(OperationEntity(key, "PURCHASE", hash, recordedAt, receiptId))
@@ -87,7 +88,9 @@ internal class PurchaseOperations(private val db: FoodDatabase, private val now:
         val recordedAt = now()
         require(recordedAt >= 0L) { "Ungültiger Lagerzugangszeitpunkt." }
         actualDate(receipt.purchasedOn, recordedAt)
-        requireNotNull(dao.version(b.versionId)) { "Konkrete Produktversion wählen." }
+        requirePaymentRecorded(purchase, receipt, recordedAt)
+        val version = requireNotNull(dao.version(b.versionId)) { "Konkrete Produktversion wählen." }
+        require(version.recordedAt in 0L..recordedAt) { "Lagerzugang liegt vor der Erfassung der gewählten Produktversion." }
         require(dao.location(b.locationId)?.confirmed == true) { "Tatsächlich vorhandenen Lagerort wählen." }
         val batchId = id()
         dao.insertOperation(OperationEntity(key, "RECEIPT", hash, recordedAt, batchId))
@@ -110,10 +113,15 @@ internal class PurchaseOperations(private val db: FoodDatabase, private val now:
         val purchase = requireNotNull(dao.purchase(input.originalOperationId)) { "Einkaufsereignis fehlt." }
         require(dao.reversal(purchase.operationId) == null) { "Einkaufsereignis bereits storniert." }
         val receipt = requireNotNull(dao.receipt(purchase.receiptId))
+        requirePaymentRecorded(purchase, receipt, recordedAt)
         require(receipt.purchasedOn == null || input.date >= receipt.purchasedOn) { "Storno liegt vor dem Kauf." }
         for (line in dao.receiptLines(receipt.id)) {
             val stockId = dao.receiptBooking(line.id)?.operationId ?: line.stockOperationId
-            require(stockId == null || dao.reversal(stockId) != null) { "Gebuchte Lagerzugänge zuerst samt abhängigen Vorgängen prüfen und stornieren." }
+            if (stockId != null) {
+                val reversal = requireNotNull(dao.reversal(stockId)) { "Gebuchte Lagerzugänge zuerst samt abhängigen Vorgängen prüfen und stornieren." }
+                val stockUndo = requireNotNull(dao.operation(reversal.reversalOperationId)) { "Beleg für das Lagerstorno fehlt." }
+                require(stockUndo.recordedAt in 0L..recordedAt) { "Einkaufsstorno liegt vor der Rückbuchung des Lagerzugangs." }
+            }
         }
         dao.insertOperation(OperationEntity(key, "REVERSAL", hash, recordedAt, purchase.operationId))
         dao.insertReversal(OperationReversalEntity(purchase.operationId, key, input.date, input.reason))
@@ -134,6 +142,13 @@ internal class PurchaseOperations(private val db: FoodDatabase, private val now:
         dao.insertExpenseStatus(ExpenseStatusEntity(key, input.scope.startsOn, input.scope.endsOn,
             (previous?.revision ?: 0) + 1, previous?.operationId, input.complete, current.dataToken, input.reason))
         key
+    }
+
+    private suspend fun requirePaymentRecorded(purchase: PurchaseEventEntity, receipt: ReceiptEntity, at: Long) {
+        val payment = requireNotNull(dao.operation(purchase.operationId)) { "Zahlungsbestätigung fehlt." }
+        require(receipt.recordedAt in 0L..at && payment.recordedAt in 0L..at) {
+            "Vorgang liegt vor der Erfassung des Belegs oder seiner Zahlungsbestätigung."
+        }
     }
 
     private fun confirmation(confirmed: Boolean, reason: String) {

@@ -25,7 +25,7 @@ internal class StockOperations(private val db: FoodDatabase, private val now: ()
         val recordedAt = now()
         require(recordedAt >= 0L) { "Ungültiger Bestandsbuchungszeitpunkt." }
         actualDate(input.date, recordedAt)
-        val from = available(dao, input.batchId, input.amount, input.date, false)
+        val from = available(dao, input.batchId, input.amount, input.date, false, recordedAt)
         // A calendar date and positive balance do not establish that the source
         // batch already existed at this physical transfer instant.
         WriteRules.batchOriginAt(dao, from, recordedAt)
@@ -50,7 +50,7 @@ internal class StockOperations(private val db: FoodDatabase, private val now: ()
         val recordedAt = now()
         require(recordedAt >= 0L) { "Ungültiger Bestandsbuchungszeitpunkt." }
         actualDate(input.date, recordedAt)
-        val batch = available(dao, input.batchId, input.amount, input.date, false)
+        val batch = available(dao, input.batchId, input.amount, input.date, false, recordedAt)
         WriteRules.batchOriginAt(dao, batch, recordedAt)
         dao.insertOperation(OperationEntity(key, "WASTE", hash, recordedAt, input.batchId))
         movement(key, input.batchId, -input.amount, MovementKind.WASTE, input.date, input.reason, recordedAt)
@@ -68,9 +68,9 @@ internal class StockOperations(private val db: FoodDatabase, private val now: ()
         val batch = requireNotNull(dao.batch(input.batchId)) { "Charge nicht gefunden." }
         batchDate(dao, batch, input.date)
         WriteRules.batchOriginAt(dao, batch, recordedAt)
-        require(dao.balance(batch.id) == input.expectedBefore) { "Bestand hat sich geändert. Aktuellen Bestand erneut prüfen." }
         val delta = input.countedAmount - input.expectedBefore
         require(delta != 0L) { "Gezählter und gespeicherter Bestand sind bereits gleich." }
+        WriteRules.stockChange(dao, batch.id, delta, recordedAt, input.expectedBefore)
         dao.insertOperation(OperationEntity(key, "STOCK_COUNT", hash, recordedAt, batch.id))
         movement(key, batch.id, delta, MovementKind.CORRECTION, input.date, input.reason, recordedAt)
         batch.id
@@ -100,7 +100,7 @@ internal class StockOperations(private val db: FoodDatabase, private val now: ()
                 require(!dao.hasActiveDependentMovement(batchId, original.id)) { "Es gibt abhängige Buchungen. Diese zuerst stornieren." }
             }
             val delta = entries.sumOf { it.delta }
-            require(dao.balance(batchId) - delta in 0..Amounts.MAX) { "Storno würde einen unzulässigen Bestand erzeugen. Abhängige Buchungen zuerst prüfen." }
+            WriteRules.stockChange(dao, batchId, -delta, recordedAt)
         }
         dao.insertOperation(OperationEntity(key, "REVERSAL", hash, recordedAt, original.id))
         dao.insertReversal(OperationReversalEntity(original.id, key, input.date, input.reason))

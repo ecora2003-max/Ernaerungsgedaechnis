@@ -3,9 +3,15 @@ import sqlite3
 import unittest
 
 from rehearse import (
-    TARGETS, check_projection, create_schema, load_fixture, rehearse, reject_duplicate_fields,
+    TARGETS, adapt_storage_source, check_projection, create_schema, load_fixture as load_source_fixture,
+    rehearse, reject_duplicate_fields,
     snapshot, stage, validate_inventory,
 )
+
+
+def load_fixture():
+    # These original lower-level projection tests also pin compatibility for format 1.
+    return adapt_storage_source(load_source_fixture())[0]
 
 
 class SheetsRehearsalTest(unittest.TestCase):

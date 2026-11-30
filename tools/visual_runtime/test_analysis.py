@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 from analyze import MAGIC, analyze, read_events, read_frame_clock
-from scenarios import BACKUP, CATALOG, CATALOG_IME_SCROLL, FITNESS
+from scenarios import BACKUP, BODY_CORRECTION, CATALOG, CATALOG_IME_SCROLL, FITNESS, WORKOUT_HISTORY
 
 
 class ClockTest(unittest.TestCase):
@@ -33,6 +33,27 @@ class ClockTest(unittest.TestCase):
             read_events(log, CATALOG)
         with self.assertRaises(ValueError):
             read_events(log.rsplit("\n", 1)[0], BACKUP)
+
+    def test_body_correction_requires_the_interruption_and_fresh_approval(self):
+        scenario = BODY_CORRECTION
+        sequence = [f"{event} {i + 1}" for i, event in enumerate(scenario.events)]
+        self.assertEqual(len(read_events("\n".join(sequence), scenario)), 18)
+        for missing in ("body_confirmed_ready", "body_interrupted_ready", "body_original_restored", "body_approval_reset"):
+            with self.subTest(marker=missing), self.assertRaises(ValueError):
+                read_events("\n".join(line for line in sequence if line.split()[0] != missing), scenario)
+        with self.assertRaises(ValueError):
+            read_events("\n".join(sequence), FITNESS)
+        self.assertEqual(scenario.scroll_starts, ("body_history_scroll_begin",))
+
+    def test_workout_history_requires_both_named_scroll_phases_and_exercise_selections(self):
+        names = WORKOUT_HISTORY.events
+        self.assertEqual(len(names), 22)
+        self.assertEqual(WORKOUT_HISTORY.scroll_starts, ("workout_history_scroll_begin", "workout_history_scroll_up_begin"))
+        log = [f"{name} {i + 1}" for i, name in enumerate(names)]
+        self.assertEqual(len(read_events("\n".join(log), WORKOUT_HISTORY)), 22)
+        for missing in (*WORKOUT_HISTORY.scroll_starts, "workout_history_strength_ready", "workout_history_rowing_ready"):
+            with self.subTest(marker=missing), self.assertRaises(ValueError):
+                read_events("\n".join(line for line in log if line.split()[0] != missing), WORKOUT_HISTORY)
 
     def test_video_only_then_synchronized_fixture(self):
         with tempfile.TemporaryDirectory() as work:

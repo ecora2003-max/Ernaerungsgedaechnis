@@ -1,0 +1,75 @@
+# Ressourcennutzung und nachweisbare Laufzeitevidenz
+
+Ziel ist der kürzere kritische Pfad zur [vollständigen Abnahme](QUALITY_MATRIX.md), nicht maximale Agentenauslastung. [AGENTS](../AGENTS.md), [Arbeitsgraph](DEVELOPMENT_WORK_GRAPH.md) und [manuelle Wiederaufnahme](INTEGRATION_IDLE_RECOVERY.md) gelten unverändert.
+
+## Beobachteter Ausgangsstand am 30.11.2026
+
+| Messung | Ist-Beobachtung |
+| --- | --- |
+| Lokaler Executor | 9 zugewiesene logische CPUs; 9,73 GiB RAM, bei erster Engpassmessung 2,52 GiB verfügbar, kein Swap; /workspace 1,67 GB und /tmp 1,38 GB frei; gemeinsame Entwicklungsumgebung 4,54 GB. Cgroup nicht gemountet, keine vollständige globale Prozess-/Lockansicht. |
+| Tatsächlicher #325-Visualrun | Drei getrennte APK-Builds dauerten 4:34, 3:29, 4:37 Minuten; Emulatorstart bis Aufnahme ca. 72–84 s; Hostanalyse 1,47–4,79 s. Original-ZIPs 11.348.034 B Katalog, 24.236.223 B Backup, 4.548.191 B Fitness; keine Aussagen über nicht gemessene Runner-CPU-Peaks. |
+| Selektive Sichtung #325 Katalog | Vollständige Prüfung des ZIP und seiner internen Hash-/Zeitbezüge 103,3 ms; Backup 263,1 ms; Fitness 26,0 ms bleibt NOT_EVIDENCED. Danach vier benötigte Dateien zusammen 40.441 B / 53.248 B allokiert / 0,64 ms, gegenüber Vollkopie 12.035.260 B / 12.132.352 B / 49,48 ms (ein gepaarter Versuch auf tmpfs). |
+| Kontrolllauf #322 | Mit/ohne Aufzeichnung, gleiches APK-Paar, Profil und Commit: 179/193 bzw. 175/209 als janky gemeldete HWUI-Frames; P50 65/53 ms, P95 200/150 ms; Ereignisabfolge 22,457/19,280 s. Je 120 Rohzeilen, unterschiedliche Zahl gerenderter Frames. Beobachtung, **kein** kausaler FPS- oder Overhead-Beweis. |
+
+Quellen: [#325 animierter Originallauf](https://github.com/ecora2003-max/Ernaerungsgedaechnis/actions/runs/46324284609), [#322 animierter und Renderkontrolllauf](https://github.com/ecora2003-max/Ernaerungsgedaechnis/actions/runs/46320198694). #326 führt seine vier Szenarien und einmaligen Renderkontrolllauf am eigenen Head durch; kein neuer PASS, bevor Originale ausgewertet sind.
+
+### Zweite gemessene Renderkontrolle
+
+[#326 (6b8c0650)](https://github.com/ecora2003-max/Ernaerungsgedaechnis/actions/runs/46326733996) verglich dasselbe Katalog-APK-Paar und Emulatorprofil mit und ohne Aufnahme. HWUI meldet 181/194 bzw. 238/288 janky Frames (93,30 % / 82,64 %), je 120 Framestats-Rohzeilen; Markerzeit 23,024/22,516 s. Verschiedene absolute Framezahlen, zweite Beobachtung ebenfalls kein kausales Ergebnis und keine nachträglich durchgeführte FPS-Schätzung. Originale: Katalog 255 Frames/20 Marker, Backup 601/16, Fitness 198/14, IME/Scrollen 234/14. Alle vier Szenarien RECORDED_AND_ALIGNED. Die Sichtprüfung ist getrennt von diesem Status zu dokumentieren.
+
+
+## Zentrale Ressourcenzuteilung
+
+- Vor größeren Builds/Videoanalysen lokalen freien RAM, Dateisysteme, bereits zugewiesene Gradle-Homes, Worktrees und gegebenenfalls Prozesse prüfen. Nicht beobachtbare globale Locks oder Cloud-Runner-Spitzen als unbekannt behandeln.
+- Ein schreibbares Gradle-Home hat genau einen Build-Besitzer. Hauptagent reserviert kurzfristig KSP-/Gradle-Fenster mit konkreten Tasks und beendet die Reservierung nach dem Lauf. Vor schwerem Lauf erneut messen; aktuell bei weniger als 2 GiB MemAvailable keinen neuen gezielten JVM/Compose-Lauf starten. Spitzenbedarf plus Reserve berücksichtigen, statt universelle Kapazität anzunehmen. Keine Cachekopie allein für Auslastung.
+- Kompilierte echte Abhängigkeiten für fokussierte Gegenproben verwenden, wobei Host, Compiler, Robotest und echtes Gerät getrennt ausgewiesen werden. Geänderte Room-DAO mit echtem KSP verarbeiten. Vor vollem Build Integrationsstand einfrieren; CI auf frischen getrennten Emulatoren bevorzugen. Gezielt nur fehlgeschlagene oder neue Teststrecken wiederholen, bereits gültige Belege nur bei nachgewiesen gleicher Basis und unverändertem Kriterium übernehmen.
+- Größter identifizierter Workflowgewinn: APK-Paar je exaktem Visual-Workflow-Head einmal bauen, mit Commit, beiden SHA-256, Artifact-ID und Producer-/Consumer-Attempt binden; Szenarien laden das verifizierte Paar herunter, installieren es getrennt und prüfen weiterhin die installierten Bytes. Bei fehlendem, falschem oder abgelaufenem Bundle vor Emulatorstart abbrechen. Kein Verzicht auf native Instrumentierung oder Animationen. Der Build-once-Umbau ist lokal implementiert und mit 7/7 Provenienztests, der lokalen Visual-Suite (7/7) und actionlint geprüft. Ein GitHub-Lauf mit identischem installiertem APK-Paar pro Szenario und gemessenen Build-, Download- und Analysezeiten steht noch aus; keine geschätzte Einsparung als Messwert ausgeben.
+- Aufzeichnung endet im Emulatorjob. Offline Frame-/Zeit-/Referenzanalyse aus demselben Original getrennt ausführen und Originalzeitreihe erhalten. Kein zusätzlicher CI-Job allein zum Auslagern einer wenige Sekunden dauernden Analyse. [Visuelle Abnahme](VISUAL_RUNTIME_ACCEPTANCE.md) und vorhandene Aufzeichnung/Renderkontrolle bleiben verbindlich; bei zeitlicher Änderung kontrolliert mit/ohne Aufzeichnung wiederholen.
+
+## Speicher und Aufbewahrung
+
+| Ort | Zweck | Regel |
+| --- | --- | --- |
+| Git | Quellcode, Tests, kleine unabhängig geprüfte Referenzen, Entscheidungs-/Belegindex | Keine großen mehrfachen APK-/Video-ZIPs in die reguläre Historie. |
+| GitHub Actions | Ursprüngliche commit-/APK-gebundene Testausgabe | Tatsächliche Artifact-ID, SHA-256, Run/Attempt, Ergebnis und Ablaufdatum festhalten. Geräte-/Hostarchive von #323 laufen am 06.12.2026 ab, die beiden Visualarchive am 29.12.2026. |
+| Privater Google-Drive-Projektordner | Ausgewählte dauerhafte byteidentische eigene Testoriginale mit Ablauf- oder Verlustgefahr | Unter Ernährungsgedächtnis / Entwicklung – Testnachweise nach PR und Commit ablegen; keine bestehende Freigabe ändern. Vor Ablage Herkunft, Inventar, Hash und synthetische Daten/keine Zugangsdaten prüfen. Fremdgeschützte oder personenbezogene Inhalte nicht unautorisiert veröffentlichen. |
+| Lokaler Scratch | Flüchtige gezielte Kopien und aktuelle Entwicklungs-/Compilerartefakte | Nur nachvollziehbar entbehrliche eigene temporäre Extrakte freigeben; kein fremder Arbeitsstand, keine benötigte Buildumgebung. Vor Löschung Besitzer/Abhängigkeiten, Quelle, exakte Hashes, erneuten Abruf und verbliebenen Speicher prüfen. |
+
+**Verifizierte erste Auslagerung:** [#323](https://github.com/ecora2003-max/Ernaerungsgedaechnis/pull/323) Head `38e30b98d34cd0445eb09b8544fa1b8b96b82f67` (Baum `b7921d8cdec68077e05af52ae2c9e2dc04e9c188`), Main-Merge `bbf6d2434fd6f3ee59bc4c9e0c6691e51ebebeb4`. Die fünf lokalen ZIPs wurden anhand des jeweiligen GitHub-Digests, CRC, Inventars und einer gezielten Prüfung auf starke Schlüsselindikatoren kontrolliert, unverändert in den privaten Drive-Unterordner `PR-323 – 38e30b98 – geprüfter Main-Baum` kopiert und alle fünf erneut vollständig gelesen. Alle SHA-256 stimmen. Die Zielablage ist nicht freigegeben; persönliche Ernährungsdaten wurden nicht gelesen. Der gleichfalls byteverifiziert zurückgelesene private Index `PR-323-38e30b98-archive-index.json` verbindet beide Ablagen (SHA-256 `8790a841c0b72ad6eec387e906f918b3fc4d0927413fd3829ab25636d53876a5`). Drive-IDs werden nicht in öffentlichen Projektdokumenten verteilt.
+
+| GitHub-Original | Artifact-ID | SHA-256 |
+| --- | --- | --- |
+| Host | 15334094066 | `dc91919f3f35b9da5f6b05aa3e3fbb00b3feb5a0d2acd04e99c45afb54a2761b` |
+| API26 | 15334608778 | `4a7f39354111c635bd3ba0cfeff7ceefa6ce4f9fef9f8ad7321aa396893fcdbe` |
+| API35 | 15335288423 | `1527bacb99613922550727bb792d523d2f128611a40f93aa2eb39bcc3807eddb` |
+| Katalog | 15335335279 | `7fa17c67fa66690b092d9f5b78f8c4baa067e55bd9df6f9a472ad83f4800aaa5` |
+| Backup | 15335186285 | `babcd3e1fe081d141150354c1eab6e5febd109438a9685a4f6a97e3275d8b993` |
+
+Diese Sicherung gilt für die beschriebenen Originale (38.301.521 B zusammen), nicht für zusätzliche ungeprüfte Tests oder allgemeine Händlerfreigaben. Es wurden keine aktiven lokalen Originale oder Caches gelöscht. Nach expliziter Abstimmung aller fünf anderen Spezialisten wurde ausschließlich der saubere, nachweislich ungenutzte Worktree `eg-shopping-midnight` ohne Force entfernt. Sein vollständig lesbarer Branch-/Git-Anker `81d73082a0e733215438ee08dde02e24954f6b30` blieb erhalten. Kein ignorierter Inhalt oder Harnesspfad; `du` 415.600.640 B, `df` frei 1.586.401.280 → 2.001.915.904 B (+415.514.624 B). Vier lokale synthetische Körper-Host-XML wurden separat byteidentisch gesichert (10 Fälle, kein Fehler/Skip, 2.873 XML-Bytes; Zuordnung über Worktree, kein eingebetteter Commit-Nachweis). Andere Worktrees, Originale und Caches blieben unverändert. Bei neuen Ergebnissen nur relevante Originale archivieren, vorhandene Hashes deduplizieren, Kapazität und Schutzbedarf prüfen. Keine Hintergrundautomation einrichten oder reaktivieren.
+
+## Tatsächlich implementiertes lokales Werkzeug
+
+[resource_evidence.py](../tools/resource_evidence.py) liest ein Original-ZIP standardmäßig ohne Extraktion, verifiziert unabhängigen Archivdigest, Eintragsinventar, interne Hashes, Commit/APK/Profil/Szene, tatsächliche Ereignisse und gespeicherte Videozeitbezüge. Der Ergebnisstatus wird **nicht** umgedeutet. Der Prüfer muss weiterhin dynamische sichtbare Kriterien und Originalframes unabhängig beurteilen.
+
+```sh
+python3 tools/resource_evidence.py ORIGINAL.zip --sha256 GITHUB_SHA256 --commit HEAD_SHA --scenario catalog
+# optional nur benötigte Bestandteile materialisieren:
+python3 tools/resource_evidence.py ORIGINAL.zip --sha256 GITHUB_SHA256 --commit HEAD_SHA --scenario catalog --extract capture.json --extract visual-result.json
+# --cache VERZEICHNIS plant, --apply löscht nur unveränderte durch dieses Werkzeug erzeugte Kopien
+# während externer Sichtung: flock -s CACHE_VERZEICHNIS ANALYSEBEFEHL
+python3 -m unittest discover -s tools -p 'test_resource_evidence.py'
+```
+
+Für Belege aus dem Build-once-Workflow zusätzlich `--require-shared-build` verwenden. Das Werkzeug verknüpft beide archivierten Hersteller-/Verbrauchernachweise mit dem ZIP-Inventar, Capture-Hash, tatsächlichen APK-Hashes und Producer-/Consumer-Attempt. Ohne erforderliche oder bei inkonsistenter Provenienz wird keine Wiederverwendung oder Extraktion freigegeben. Fünf Hosttests (inkl. falscher oder fehlender APK-Provenienz), ältere unveränderte #326-Originale weiterhin lesbar. Der Originalpfad bleibt schreibgeschützt. Symlinks, Pfadflucht, unregistrierte/geänderte Dateien und aktive Lesesperren sind Löschhindernisse. Der Hauptagent gibt echte Bereinigung erst nach Bestandsabgleich frei. Diese Regeln gelten auch bei einer technischen Unterbrechung.
+
+### Weitere kontrollierte Freigaben am selben Tag
+
+Bei nur ca. 236 MiB freiem tmpfs keine zusätzlichen großen Testprozesse gestartet. Nach Eigentümer-/Harnessabgleich und tatsächlicher Lesbarkeit der Git-Objekte ausschließlich folgende weitere entbehrliche Kopien freigegeben:
+
+| Kopie | Erhaltener Anker | Gemessener zusätzlicher freier Platz |
+|---|---|---:|
+| Visual-Build-once-Worktree | `5389ba2d1`, integriert; nur zwei reproduzierbare .pyc | 415.387.648 B |
+| Receipt-Metric-Worktree | `122cf0891`, vier referenzierte Quellen zuvor byteidentisch gepinnt (43.659 B), 282 Scratch-Harnessdateien geprüft, keine offenen CWD/FD; fünf Nichtnutzungsbestätigungen | 415.318.016 B |
+| Sechs historische Visual-Extraktordner | 213 Dateien mit ursprünglichen ZIPs bytegenau abgeglichen; Index SHA256 `aeb9a0f48e247c55889894f451ecadc4d004e91529a14cc08980bf3bc7ce352d`; Original-ZIPs danach erneut verifiziert | 106.528.768 B |
+
+Zusammen mit dem ersten Worktree rund 1,35 GB zusätzlicher freier Speicher in getrennt gemessenen Fenstern. Aktive Worktrees werden für Folgepakete wiederverwendet; weder Buildcache noch ursprüngliche Nachweise oder Nutzerdateien gelöscht. /tmp um 01:23 wieder 1.393.831.936 B frei; Werte können durch laufende Prozesse schwanken. Die Zahlen sind tatsächlich gemessene Differenzen, keine Garantie für zukünftige Kapazität.

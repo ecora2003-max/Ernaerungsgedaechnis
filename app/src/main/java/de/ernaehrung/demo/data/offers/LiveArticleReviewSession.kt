@@ -110,7 +110,13 @@ internal class LiveArticleReviewSession(
     @Synchronized fun retainOnly(offerIds: Set<String>) {
         pending = null; approved.keys.retainAll(offerIds)
     }
-    @Synchronized fun forget(offerId: String) { pending = null; approved.remove(offerId) }
+    @Synchronized fun forget(offer: LiveOffer, scope: LiveOfferScope, authorization: LiveSourceGrant): Boolean {
+        fun matches(basis: Basis) = basis.original == offer && basis.scope == scope && basis.authorization == authorization
+        if (pending?.basis?.let(::matches) == true) pending = null
+        if (approved[offer.id]?.basis?.let(::matches) != true) return false
+        approved.remove(offer.id)
+        return true
+    }
     @Synchronized fun accept(challengeId: String, proof: OfferArticleProof, versions: List<ProductVersionEntity>) {
         val current = pending
         // A late callback from an old prompt must not consume a newer prompt.
@@ -139,6 +145,10 @@ internal class LiveArticleReviewSession(
         val at = now()
         val left = ready(target, targetScope, versions, at) ?: return LivePriceComparison(null, "Referenzartikel neu unabhängig prüfen und bestätigen.")
         val right = ready(alternative, alternativeScope, versions, at) ?: return LivePriceComparison(null, "Alternativartikel neu unabhängig prüfen und bestätigen.")
+        return compareReady(left, right, versions, at)
+    }
+
+    private fun compareReady(left: Approved, right: Approved, versions: List<ProductVersionEntity>, at: Instant): LivePriceComparison {
         val records = listOf(left, right)
         val comparison = LiveOfferComparison(
             LiveArticleReviewRegistry { offer, scope, _ -> records.singleOrNull { it.basis.effective == offer && it.basis.scope == scope }?.basis?.review },
@@ -151,11 +161,27 @@ internal class LiveArticleReviewSession(
                 sourcePermitted(scope, offer.sourceId, it.basis.authorization) } })
         // Effective dates are independently signed host facts. The original
         // supplier observations are retained unchanged and never persisted.
-        return comparison.compare(left.basis.effective, targetScope, right.basis.effective, alternativeScope, at)
+        return comparison.compare(left.basis.effective, left.basis.scope, right.basis.effective, right.basis.scope, at)
     }
     @Synchronized fun previewNeed(offer: LiveOffer, scope: LiveOfferScope, need: ShoppingNeed,
         versions: List<ProductVersionEntity>): LiveNeedQuote? {
         val record = ready(offer, scope, versions, now()) ?: return null
+        return quoteNeed(record, need)
+    }
+
+    @Synchronized fun previewComparedNeed(target: LiveOffer, targetScope: LiveOfferScope, alternative: LiveOffer,
+        alternativeScope: LiveOfferScope, need: ShoppingNeed, versions: List<ProductVersionEntity>): Pair<LiveNeedQuote, LiveNeedQuote>? {
+        val at = now()
+        val left = ready(target, targetScope, versions, at) ?: return null
+        val right = ready(alternative, alternativeScope, versions, at) ?: return null
+        val leftQuote = quoteNeed(left, need) ?: return null
+        val rightQuote = quoteNeed(right, need) ?: return null
+        if (compareReady(left, right, versions, at).rateOrder == null) return null
+        return leftQuote to rightQuote
+    }
+
+    private fun quoteNeed(record: Approved, need: ShoppingNeed): LiveNeedQuote? {
+        val offer = record.basis.original
         if (need.versionId != record.basis.version.id || need.unit != record.basis.version.baseUnit || need.knownMissing <= 0) return null
         val pack = record.basis.draft
         // The shopping need is for food contents. Gross weight includes the packaging.

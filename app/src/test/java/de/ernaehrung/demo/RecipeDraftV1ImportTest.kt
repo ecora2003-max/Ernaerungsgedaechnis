@@ -165,9 +165,15 @@ class RecipeDraftV1ImportTest {
                 fail("unsafe warning must fail import")
             } catch (_: IllegalArgumentException) { }
         }
-        val visible = change("\"warnings\":[]", "\"warnings\":[\"Contains soy 🥕\"]")
+        val visible = change("\"warnings\":[]", "\"warnings\":[\"Contains soy 🥕\",\"Menge prüfen\"]")
         assertEquals(Gate.Status.READY_FOR_EXPLICIT_SAVE, reviewed(visible).status)
-        assertEquals("synthetic-1", Import.read(visible, states, now).draftId)
+        val parsed = Import.read(visible, states, now)
+        val withoutWarnings = Import.read(sample, states, now)
+        assertNotEquals(withoutWarnings, parsed)
+        assertEquals(listOf("Contains soy 🥕", "Menge prüfen"), parsed.unverifiedWarnings)
+        assertTrue(withoutWarnings.unverifiedWarnings.isEmpty())
+        assertEquals(parsed.draft, withoutWarnings.draft)
+        assertEquals(reviewed(sample).input, reviewed(visible).input)
     }
 
     @Test fun validV1DraftRequiresIndependentHostFactsAndExplicitSave() {

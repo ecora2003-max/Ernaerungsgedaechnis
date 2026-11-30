@@ -8,6 +8,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -40,6 +41,27 @@ import de.ernaehrung.demo.ui.Picker
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.util.UUID
+
+@Composable
+private fun DraftWarnings(warnings: List<String>) {
+    if (warnings.isEmpty()) return
+    var index by remember(warnings) { mutableStateOf(0) }
+    // Show one scrollable, read-only message at a time, including long v1 warnings.
+    key(warnings, index) {
+        OutlinedTextField(value = warnings[index], onValueChange = {}, readOnly = true,
+            label = { Text("Ungeprüfter Hinweis aus dem Entwurf") },
+            modifier = Modifier.fillMaxWidth().testTag("recipe_draft_warning"), maxLines = 4)
+    }
+    if (warnings.size > 1) {
+        Text("Hinweis ${index + 1} von ${warnings.size}")
+        Row {
+            TextButton(onClick = { index = (index - 1).coerceAtLeast(0) }, enabled = index > 0,
+                modifier = Modifier.weight(1f)) { Text("Vorheriger Hinweis") }
+            TextButton(onClick = { index = (index + 1).coerceAtMost(warnings.lastIndex) },
+                enabled = index < warnings.lastIndex, modifier = Modifier.weight(1f)) { Text("Nächster Hinweis") }
+        }
+    }
+}
 
 /**
  * Manual UI acquisition of independent catalog/mapping/state/basis/allergen facts.
@@ -484,6 +506,7 @@ internal fun RecipeDraftImportPanel(
             val draft = parsed.draft
             Text("Entwurf: ${draft.title} · ${draft.portions} Soll-Portionen")
             Text("Entwurfs-ID: ${parsed.draftId} · ${draft.lines.size} Zutaten")
+            DraftWarnings(parsed.unverifiedWarnings)
             val contextRequested = draft.flags.considerStock || draft.flags.considerShopping ||
                 draft.flags.considerOffers
             val verifiedContext = contextState.context?.takeIf {

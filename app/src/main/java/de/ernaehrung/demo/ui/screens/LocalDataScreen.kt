@@ -229,18 +229,34 @@ private fun LocationEditor(busy: Boolean, operationId: String, model: LocalDataV
 private fun ReceiptEditor(state: LocalDataState, busy: Boolean, operationId: String, model: LocalDataViewModel) {
     var versionId by rememberSaveable { mutableStateOf("") }
     var locationId by rememberSaveable { mutableStateOf("") }
-    var quantity by rememberSaveable { mutableStateOf("") }
+    var quantity by rememberSaveable(versionId) { mutableStateOf("") }
+    var largerUnitSelected by rememberSaveable(versionId) { mutableStateOf(false) }
     var acquired by rememberSaveable { mutableStateOf("") }
     var useBy by rememberSaveable { mutableStateOf("") }
     val selectedVersion = state.versions.firstOrNull { it.id == versionId }
     val selectedLocation = state.locations.firstOrNull { it.id == locationId }
-    var released by remember(operationId,versionId,locationId,quantity,acquired,useBy,selectedVersion,selectedLocation) { mutableStateOf(false) }
-    var confirmed by remember(operationId,versionId,locationId,quantity,acquired,useBy,selectedVersion,selectedLocation,released) { mutableStateOf(false) }
+    val baseUnit = selectedVersion?.baseUnit
+    val largerUnit = when (baseUnit) {
+        BaseUnit.GRAM -> "kg"
+        BaseUnit.MILLILITRE -> "l"
+        else -> null
+    }
+    val inputUnit = if (largerUnitSelected && largerUnit != null) largerUnit else baseUnit?.label
+    var released by remember(operationId,versionId,locationId,quantity,inputUnit,acquired,useBy,selectedVersion,selectedLocation) { mutableStateOf(false) }
+    var confirmed by remember(operationId,versionId,locationId,quantity,inputUnit,acquired,useBy,selectedVersion,selectedLocation,released) { mutableStateOf(false) }
     Fold("Testzugang bestätigen") {
         val product = state.catalog.find { it.version.id == versionId }
         Picker("Produktversion", state.catalog.map { "${it.version.name} · ${it.version.id}" }, product?.version?.name ?: "Bitte wählen") { label -> versionId = state.catalog.first { label.endsWith(it.version.id) }.version.id }
         Picker("Lagerort", state.locations.map { "${it.name} · ${it.id}" }, state.locations.find { it.id == locationId }?.name ?: "Bitte wählen") { label -> locationId = state.locations.first { label.endsWith(it.id) }.id }
-        Field("Zugangsmenge in ${product?.version?.baseUnit?.label ?: "Basiseinheiten"}", quantity, { quantity = it })
+        if (baseUnit != null && largerUnit != null) {
+            Picker("Einheit der Zugangsmenge", listOf(baseUnit.label, largerUnit), inputUnit ?: baseUnit.label) { unit ->
+                if (unit != inputUnit) {
+                    quantity = ""
+                    largerUnitSelected = unit == largerUnit
+                }
+            }
+        }
+        Field("Zugangsmenge in ${inputUnit ?: "Basiseinheiten"}", quantity, { quantity = it })
         Field("Zugangsdatum JJJJ-MM-TT · optional", acquired, { acquired = it })
         Field("Verbrauchsdatum JJJJ-MM-TT · optional", useBy, { useBy = it })
         Check("Charge für diesen Test ausdrücklich freigeben", released) { released = it }
@@ -250,7 +266,11 @@ private fun ReceiptEditor(state: LocalDataState, busy: Boolean, operationId: Str
             val version = versionId; val location = locationId; val amount = quantity
             val day = acquired.takeIf { it.isNotBlank() }; val expiry = useBy.takeIf { it.isNotBlank() }
             val release = if (released) ReleaseStatus.RELEASED else ReleaseStatus.UNCHECKED; val accepted = confirmed
-            model.save(operationId) { receive(operationId, BatchInput(version, location, Amounts.parse(amount), day, useBy = expiry, release = release), accepted) }
+            model.save(operationId) {
+                require(baseUnit != null && inputUnit != null) { "Produktversion für die Zugangsmenge wählen." }
+                val converted = Amounts.convert(amount, inputUnit, baseUnit)
+                receive(operationId, BatchInput(version, location, converted, day, useBy = expiry, release = release), accepted)
+            }
         }
     }
 }
