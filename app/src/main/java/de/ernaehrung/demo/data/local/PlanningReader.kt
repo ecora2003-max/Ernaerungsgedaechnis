@@ -117,11 +117,15 @@ internal class PlanningReader(private val db: FoodDatabase, private val now: () 
             ShoppingNeed(id, lines.first().name, lines.first().unit,
                 lines.fold(0L) { sum, line -> Math.addExact(sum, line.missing ?: 0) }, lines.count { it.required == null })
         }.filter { it.knownMissing > 0 || it.unknownRequirements > 0 }.sortedBy { it.name }
-        // Future requirements beyond this horizon cannot consume stock before it.
-        // Keep uncertainty from earlier competing entries, including those before startsOn.
-        val unknown = results.filter { it.entry.date <= endsOn }.any { result -> result.issues.any { it in setOf(PlanningIssue.UNKNOWN_AMOUNT, PlanningIssue.INVALID_REFERENCE,
-            PlanningIssue.UNKNOWN_EXECUTION, PlanningIssue.EXECUTION_REFERENCE_CHANGED) } ||
-            result.demands.any { it.required == null } }
+        // Earlier future entries compete for today's stock. Past entries only matter if
+        // shown in the requested window; a dependent portion carries its own uncertainty.
+        val relevantDates = minOf(asOf, startsOn)..endsOn
+        val unresolvedIssues = setOf(PlanningIssue.UNKNOWN_AMOUNT, PlanningIssue.INVALID_REFERENCE,
+            PlanningIssue.UNKNOWN_EXECUTION, PlanningIssue.EXECUTION_REFERENCE_CHANGED)
+        val unknown = results.any { result ->
+            result.entry.date in relevantDates &&
+                (result.issues.any { it in unresolvedIssues } || result.demands.any { it.required == null })
+        } || visible.any { it.missingPortions != null && it.missingPortions > 0L }
         val presentPositions = plans.flatMap { it.entries }.mapNotNull { it.positionId }.toSet()
         val detached = executions.latest.values.filter { it.assigned && it.positionId !in presentPositions }
             .mapNotNull { link -> entriesByPlan.values.asSequence().flatten().find { it.id == link.entryId } }

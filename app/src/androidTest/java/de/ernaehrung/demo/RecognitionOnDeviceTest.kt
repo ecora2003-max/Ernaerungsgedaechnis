@@ -1,10 +1,6 @@
 package de.ernaehrung.demo
 
 import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.Typeface
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -62,24 +58,17 @@ class RecognitionOnDeviceTest {
         val target = InstrumentationRegistry.getInstrumentation().targetContext
         val files = CaptureFiles(target)
         val name = files.create()
-        val image = Bitmap.createBitmap(940, 330, Bitmap.Config.ARGB_8888)
         try {
-            val canvas = Canvas(image)
-            canvas.drawColor(Color.WHITE)
-            val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.BLACK
-                typeface = Typeface.MONOSPACE
-                textSize = 46f
-            }
-            listOf("TESTMARKT", "30.10.2026", "TOFU  2 x 1,49  2,98 A", "SUMME  2,98").forEachIndexed { index, row ->
-                canvas.drawText(row, 40f, 65f + 65f * index, ink)
-            }
+            // Fixed synthetic print, including the item count, unit price and distinct row total.
+            // Device fonts do not change the pixels passed to the bundled recognizer.
             target.contentResolver.openOutputStream(files.uri(name))!!.use { output ->
-                assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, output))
+                InstrumentationRegistry.getInstrumentation().context.assets
+                    .open("recognition/receipt-counted.png").use { it.copyTo(output) }
             }
             val result = AndroidPhotoRecognition(target).receiptText(files.uri(name))
             val source = result.text
             val receipt = ReceiptParser.parse(source)
+            assertEquals("Synthetic OCR text:\n$source", 1, receipt.lines.size)
             val line = receipt.lines.single()
             assertTrue(source, line.name.contains("TOFU", ignoreCase = true))
             assertEquals(source, PrintedReceiptUnitPrice(2, 149), line.printedUnitPrice)
@@ -87,7 +76,6 @@ class RecognitionOnDeviceTest {
             assertEquals(source, 298L, receipt.totalCents)
             checkCountedAliasReview(source, result.imageHash, line.name)
         } finally {
-            image.recycle()
             files.remove(name)
         }
     }

@@ -61,14 +61,15 @@ def summarize(samples):
 
 def identity():
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-    expected = os.environ.get("EG_VISUAL_HEAD", commit)
-    if not re.fullmatch(r"[0-9a-f]{40}", commit) or expected != commit:
+    expected = [os.environ[key] for key in ("EG_RESOURCE_HEAD", "EG_VISUAL_HEAD") if key in os.environ]
+    if not re.fullmatch(r"[0-9a-f]{40}", commit) or any(value != commit for value in expected):
         raise ValueError("Wrong runner checkout")
     fields = {
         "commit": commit, "repository": os.environ.get("GITHUB_REPOSITORY"),
         "runId": os.environ.get("GITHUB_RUN_ID"),
         "runAttempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
         "scenario": os.environ.get("EG_VISUAL_SCENARIO"),
+        "workload": os.environ.get("EG_RESOURCE_WORKLOAD"),
         "apkArtifactId": os.environ.get("EG_APK_ARTIFACT_ID"),
         "apkBuildAttempt": os.environ.get("EG_APK_BUILD_ATTEMPT"),
         "apkManifestSha256": os.environ.get("EG_APK_MANIFEST_SHA"),
@@ -76,6 +77,9 @@ def identity():
     for key in ("runId", "runAttempt", "apkArtifactId", "apkBuildAttempt"):
         if fields[key] is not None and not re.fullmatch(r"[1-9][0-9]*", fields[key]):
             raise ValueError("Invalid run/artifact identity")
+    if fields["workload"] not in (None, "device-api26", "device-api35", "retailer-live") or (
+            fields["workload"] is not None and "EG_RESOURCE_HEAD" not in os.environ):
+        raise ValueError("Unknown runner resource workload")
     sha = fields["apkManifestSha256"]
     if sha is not None and not re.fullmatch(r"[0-9a-f]{64}", sha):
         raise ValueError("Invalid APK manifest digest")
@@ -140,7 +144,7 @@ def observe(command, output, phase, context, interval=2, clock=time.monotonic,
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=("build", "capture", "analysis", "render-control"))
+    parser.add_argument("phase", choices=("build", "capture", "analysis", "render-control", "device-suite", "process-restart", "backup-reinstall", "retailer-live"))
     parser.add_argument("output", type=Path)
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()

@@ -123,6 +123,15 @@ class PlanningDatabaseTest {
         assertTrue(all.entries.first().issues.contains(PlanningIssue.STORAGE_UNCHECKED))
         assertTrue(all.entries.drop(1).all { PlanningIssue.PLANNED_ONLY in it.issues && it.demands.isEmpty() })
         assertTrue(report("2026-10-31", "2026-11-01").shopping.isEmpty())
+        val covered = ShoppingScope("2026-10-31", "2026-10-31", today)
+        assertEquals(0L, store.shoppingReport(covered).estimatedTotalCents)
+        assertTrue(requireNotNull(store.readRecipeRoomShoppingSnapshot(covered)).lines.isEmpty())
+        val short = ShoppingScope("2026-11-01", "2026-11-01", today)
+        val shopping = store.shoppingReport(short)
+        assertTrue(shopping.items.isEmpty())
+        assertNull("The missing portion has no priced product line", shopping.estimatedTotalCents)
+        assertNull(store.readRecipeRoomShoppingSnapshot(short))
+        assertFalse(report("2026-11-02", "2026-11-02").hasUnknownRequirements)
         assertEquals(1, dao.planningBatches().size); assertEquals(0, dao.consumptionCount())
         assertEquals(0L, db.openHelper.readableDatabase.query("SELECT COUNT(*) FROM productions").use { it.moveToFirst(); it.getLong(0) })
     }
@@ -233,13 +242,33 @@ class PlanningDatabaseTest {
         val v = product(); val r = recipe(v)
         val data = input(prep("cook", r, 6000, "2026-10-29"), portion("eat", "cook", 1000, today)).copy(startsOn = "2026-10-29", endsOn = "2026-11-01")
         store.savePlan("p", data)
-        val current = report().entries.single()
+        val planning = report()
+        val current = planning.entries.single()
+        assertTrue(planning.hasUnknownRequirements)
         assertTrue(PlanningIssue.PAST_PREPARATION in current.issues); assertNull(current.projectedPortions)
         val identity = dao.version(v)!!.productId
         val newer = store.rememberProduct("new", ProductInput("Neues Etikett"), identity, "Korrektur")
         stock(v, "old-stock", 100_000)
         store.savePlan("exact", input(direct("v2", newer, 100_000)))
         assertEquals(100_000L, report().entries.flatMap { it.demands }.single { it.versionId == newer }.missing)
+    }
+    @Test fun finishedPastPlanWithoutLinkedPortionsCannotInvalidateTodaysShoppingContext() = runBlocking {
+        val yesterday = "2026-10-29"
+        val v = store.rememberProduct("verified-product", ProductInput("Tofu", quality = Quality.CONFIRMED))
+        val r = recipe(v)
+        store.savePlan("past", input(prep("missed-prep", r, null, yesterday)).copy(
+            startsOn = yesterday, endsOn = yesterday))
+        store.savePlan("current", input(direct("known", v, 25_000)))
+        val operations = dao.operationCount()
+        assertTrue(report(yesterday, yesterday).hasUnknownRequirements)
+        val scope = ShoppingScope(today, today, today)
+        val shopping = store.shoppingReport(scope)
+        assertFalse(shopping.hasUnresolvedPlanRequirements)
+        assertEquals(25_000L, shopping.items.single().need.knownMissing)
+        val line = requireNotNull(store.readRecipeRoomShoppingSnapshot(scope)).lines.single()
+        assertEquals(v, line.versionId)
+        assertEquals(25_000L, line.amountMilli)
+        assertEquals(operations, dao.operationCount())
     }
     @Test fun reactiveRecalculationAndFileReopeningPreservePlansAndUseActualRemainingStock() = runBlocking {
         db.close(); val name = "planning-${UUID.randomUUID()}.db"

@@ -1,7 +1,7 @@
 import tempfile
 from pathlib import Path
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import startup_diagnostic as startup
 
@@ -82,6 +82,48 @@ class LauncherDiagnosticTest(unittest.TestCase):
         samples[-1]["full"] = False
         with self.assertRaisesRegex(ValueError, "final"):
             startup.first_observed(samples, "full")
+
+    def test_compositor_waits_for_two_actual_launcher_frames_before_dispatch(self):
+        ref = Mock(size=(360, 800), edges=set(range(300)))
+        stale = Mock(size=ref.size, edges=set(range(400, 700)))
+        shell = Mock()
+        images = iter([stale, ref, stale, ref, ref, ref])
+        focused = iter([True, True, True, True, False, True, True])
+        with patch.object(startup, "launcher_focused", side_effect=lambda *_: next(focused)), \
+                patch.object(startup, "launcher_hierarchy", return_value="workspace") as hierarchy, \
+                patch.object(startup, "launcher_edges", side_effect=lambda image: image.edges), \
+                patch.object(startup, "snapshot", side_effect=lambda adb: (next(images), ref.size)) as snaps, \
+                patch.object(startup.time, "sleep"):
+            image, _, xml = startup.launcher_baseline([], shell, "launcher/.Home", ref)
+        self.assertEqual(image, ref)
+        self.assertEqual(xml, "workspace")
+        self.assertEqual(hierarchy.call_count, 2)
+        self.assertEqual(snaps.call_count, 6)
+
+    def test_resumed_home_requires_exact_component_and_focused_window(self):
+        home = "com.android.launcher/.Home"
+        activity = "  topResumedActivity=ActivityRecord{aa u0 com.android.launcher/.Home t1}"
+        window = "  mCurrentFocus=Window{bb u0 com.android.launcher/com.android.launcher.Home}"
+        for records, windows, expected in (
+                (activity, window, True), (activity, window.replace(".Home}", ".Settings}"), False),
+                (activity.replace("com.android.launcher/", "wrong.com.android.launcher/"), window, False),
+                (activity, window.replace("u0", "u10"), False),
+                (activity, "mFocusedApp=" + window, False)):
+            with self.subTest(records=records, windows=windows):
+                self.assertEqual(expected, startup.launcher_focused(Mock(side_effect=[records, windows]), home))
+
+    def test_semantic_enrollment_requires_an_actionable_visible_workspace_item(self):
+        xml = ('<hierarchy><node package="launcher" resource-id="launcher:id/hotseat">'
+               '<node package="launcher" text="Camera" clickable="true" enabled="true" bounds="[1,8][9,18]" />'
+               '</node></hierarchy>')
+        for sample, expected in (
+                (xml, xml), (xml.replace("id/hotseat", "id/dialog"), None),
+                (xml.replace('package="launcher" text=', 'package="system.ui" text='), None),
+                (xml.replace('enabled="true"', 'enabled="true" visible-to-user="false"'), None),
+                (xml.replace("[9,18]", "[1,18]"), None)):
+            with self.subTest(xml=sample):
+                shell = Mock(side_effect=["UI hierarchy dumped to: path", sample])
+                self.assertEqual(expected, startup.launcher_hierarchy(shell, "launcher/.Home"))
 
     def test_warm_requires_a_retained_process_after_activity_removal(self):
         reads = iter(["677", "733"])

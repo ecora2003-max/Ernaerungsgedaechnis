@@ -898,8 +898,23 @@ class FoodStore(private val db: FoodDatabase, private val now: () -> Long = Syst
         batchId
     }
 
+    internal suspend fun previewTimedMealStock(versionId: String, amount: Long?, date: String, occurredAt: Long) =
+        db.withTransaction { timedMealStockPreview(dao, versionId, amount, date, occurredAt, now()) }
+
+    /** Only the reviewed timed FEFO allocation may reach the normal atomic consumption write. */
+    internal suspend fun consumeReviewedTimedMeal(operationId: String, input: ConsumptionInput, expectedDigest: String,
+        confirmed: Boolean): String {
+        requireNotNull(input.occurredAt) { "Die geprüfte Verzehrzeit fehlt." }
+        require(input.allocations.isNotEmpty() && expectedDigest.isNotBlank()) { "Geprüfte Chargenentnahmen fehlen." }
+        return recordConsumption(operationId, input, confirmed, expectedDigest)
+    }
+
     /** Stock allocations are optional; an unknown amount is permitted only without stock effects. */
-    suspend fun consume(operationId: String, input: ConsumptionInput, confirmed: Boolean): String = db.withTransaction {
+    suspend fun consume(operationId: String, input: ConsumptionInput, confirmed: Boolean): String =
+        recordConsumption(operationId, input, confirmed, null)
+
+    private suspend fun recordConsumption(operationId: String, input: ConsumptionInput, confirmed: Boolean,
+        reviewedStockDigest: String?): String = db.withTransaction {
         require(confirmed) { "Tatsächlichen Verzehr bestätigen." }
         date(input.date)
         require(input.meal.isNotBlank()) { "Mahlzeitenbezeichnung fehlt." }
@@ -928,6 +943,13 @@ class FoodStore(private val db: FoodDatabase, private val now: () -> Long = Syst
                 .atZone(java.time.ZoneId.of("Europe/Berlin"))
                 .toLocalDate().toString() == input.date) {
                 "Verzehrzeitpunkt und bestätigter Berliner Ereignistag widersprechen sich."
+            }
+        }
+        if (reviewedStockDigest != null) {
+            val reviewed = timedMealStockPreview(dao, input.versionId, input.amount, input.date, requireNotNull(input.occurredAt), recordedAt)
+            require(reviewed.complete && reviewed.digest == reviewedStockDigest &&
+                reviewed.allocations.map { Allocation(it.batchId, it.amount) } == input.allocations) {
+                "Bestandsvorschlag oder Verzehrzeit hat sich geändert. Chargen erneut prüfen."
             }
         }
         val version = requireNotNull(dao.version(input.versionId)) { "Produktversion nicht gefunden." }

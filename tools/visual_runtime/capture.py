@@ -18,6 +18,8 @@ RECORDED = Path("app/build/outputs/visual-runtime")
 CONTROL = Path("app/build/outputs/catalog-render-control")
 PACKAGE = "de.ernaehrung.demo"
 SCALES = ("window_animation_scale", "transition_animation_scale", "animator_duration_scale")
+CATALOG_REFERENCE = Path(__file__).resolve().parents[1] / "visual_reference/baseline/manifest.json"
+PROFILE_PHASES = ("beforeAirplane", "beforeMeasurement", "afterMeasurement")
 
 
 def run(*args, timeout=25):
@@ -62,6 +64,45 @@ def recording(adb, shell, out, ident):
             subprocess.run([*adb, "pull", remote + ".mp4", str(out / "screen.mp4")], timeout=30)
 
 
+def catalog_configuration():
+    return json.loads(CATALOG_REFERENCE.read_text())["profile"]["configuration"]
+
+
+def catalog_profile(phase, expected):
+    operator = re.match(r"config: mcc(\d{3})-mnc(\d{2,3})-", expected)
+    if operator is None:
+        raise ValueError("Catalog reference lacks the SIM operator")
+    target = {"simOperator": "".join(operator.groups()), "airplaneMode": "0" if phase == "beforeAirplane" else "1",
+              "configuration": expected}
+    if phase != "beforeAirplane":
+        target["defaultNetwork"] = "none"
+    return target
+
+
+def check_catalog_profile(shell, proof, phase, expected):
+    target = catalog_profile(phase, expected)
+    record = proof.setdefault("catalogProfileChecks", {})[phase] = {"samples": 0, "lastObservations": []}
+    deadline = time.monotonic() + 30
+    required = 1 if phase == "afterMeasurement" else 2
+    while time.monotonic() < deadline:
+        observation = dict(simOperator=shell("getprop", "gsm.sim.operator.numeric", timeout=3),
+                           airplaneMode=shell("settings", "get", "global", "airplane_mode_on", timeout=3),
+                           configuration=shell("am", "get-config", timeout=3))
+        if phase != "beforeAirplane":
+            networks = re.findall(r"^\s*Active default network: (\S+)\s*$",
+                                  shell("dumpsys", "connectivity", timeout=3), re.M)
+            observation["defaultNetwork"] = networks[0] if len(networks) == 1 else None
+        record["samples"] += 1
+        record["lastObservations"] = (record["lastObservations"] + [observation])[-required:]
+        if record["lastObservations"] == [target] * required:
+            return observation["configuration"]
+        # A post-measurement mismatch invalidates the pair even if it would settle later.
+        if phase == "afterMeasurement":
+            break
+        time.sleep(.5)
+    raise ValueError("Catalog SIM, connectivity or complete configuration differs at " + phase)
+
+
 def verify_pair(recorded, control):
     if recorded.get("format") != "eg-animated-ui-capture-v1" or recorded.get("status") != "CAPTURED":
         raise ValueError("Missing successful recorded catalog run")
@@ -71,7 +112,16 @@ def verify_pair(recorded, control):
     for field in fields:
         if field not in recorded or recorded[field] != control[field]:
             raise ValueError("Recorded and control runs disagree on " + field)
+    expected = catalog_configuration()
     for capture in (recorded, control):
+        checks = capture.get("catalogProfileChecks", {})
+        for phase in PROFILE_PHASES:
+            check = checks.get(phase, {})
+            count = check.get("samples")
+            required = 1 if phase == "afterMeasurement" else 2
+            if (type(count) is not int or count < required or expected != capture["configuration"]
+                    or check.get("lastObservations") != [catalog_profile(phase, expected)] * required):
+                raise ValueError("Missing matched catalog profile at " + phase)
         stats = capture["renderStats"]["inActivity"]
         if stats["exitCode"] != 0 or not stats["hasFrameRows"] or stats["frameRows"] <= 0:
             raise ValueError("Missing in-activity HWUI frame rows")
@@ -80,11 +130,15 @@ def verify_pair(recorded, control):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("scenario", choices=SCENARIOS, nargs="?", default="catalog")
-    parser.add_argument("--render-control", action="store_true",
+    pairing = parser.add_mutually_exclusive_group()
+    pairing.add_argument("--paired-recording", action="store_true",
+                        help="Prepare the recorded catalog leg for an explicitly requested render control")
+    pairing.add_argument("--render-control", action="store_true",
                         help="Repeat the recorded catalog measurement on a fresh AVD without a video encoder")
     args = parser.parse_args()
-    if args.render_control and args.scenario != "catalog":
-        parser.error("--render-control requires the catalog scenario")
+    paired = args.render_control or args.paired_recording
+    if paired and args.scenario != "catalog":
+        parser.error("Render pairing requires the catalog scenario")
     scenario = SCENARIOS[args.scenario]
     out = CONTROL if args.render_control else RECORDED
     out.mkdir(parents=True, exist_ok=False)
@@ -127,7 +181,11 @@ def main():
         shell("cmd", "uimode", "night", "no")
         proof["systemFontScale"] = float(shell("settings", "get", "system", "font_scale"))
         proof["systemNightMode"] = shell("cmd", "uimode", "night")
-        proof["configuration"] = shell("am", "get-config")
+        if paired:
+            expected_config = catalog_configuration()
+            proof["configuration"] = check_catalog_profile(shell, proof, "beforeAirplane", expected_config)
+        else:
+            proof["configuration"] = shell("am", "get-config")
         # Stable names consumed by the reference comparator; keep raw system values too.
         proof["fontScale"] = proof["systemFontScale"]
         proof["uiMode"] = proof["systemNightMode"]
@@ -169,6 +227,8 @@ def main():
         run(*adb, "logcat", "-c")
         if args.render_control and shell("pidof screenrecord || true"):
             raise ValueError("screenrecord is already active on the control AVD")
+        if paired:
+            check_catalog_profile(shell, proof, "beforeMeasurement", expected_config)
         try:
             recorder = nullcontext() if args.render_control else recording(adb, shell, out, ident)
             with recorder:
@@ -180,6 +240,8 @@ def main():
                                    stdout=stream, stderr=subprocess.STDOUT, check=True, timeout=125)
                 shell("input", "keyevent", "KEYCODE_HOME")
                 time.sleep(1)
+            if paired:
+                check_catalog_profile(shell, proof, "afterMeasurement", expected_config)
         finally:
             gfx["after"] = save_render_dump("after", ["dumpsys", "gfxinfo", PACKAGE, "framestats"])
             gfx["inActivity"] = save_render_dump("in-activity", [

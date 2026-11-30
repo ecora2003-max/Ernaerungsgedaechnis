@@ -141,6 +141,7 @@ jobs:
                   (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[shopping-budget-unresolved]'))) && ',"shopping-budget-unresolved"' || '')) }}
     env:
       EG_VISUAL_SCENARIO: ${{ matrix.scenario }}
+      EG_VISUAL_PAIRED: ${{ matrix.scenario == 'catalog' && (inputs.render_control || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[render-control]'))) }}
       EG_APK_ARTIFACT_ID: ${{ needs.build-apks.outputs.artifact-id }}
       EG_APK_MANIFEST_SHA: ${{ needs.build-apks.outputs.manifest-sha256 }}
       EG_APK_BUILD_ATTEMPT: ${{ needs.build-apks.outputs.build-attempt }}
@@ -178,7 +179,12 @@ jobs:
           profile: pixel_6
           disable-animations: false
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
-          script: python3 tools/runner_resource_observation.py capture "$RUNNER_TEMP/runner-resource/capture.json" -- python3 tools/visual_runtime/capture.py "$EG_VISUAL_SCENARIO"
+          # Emulator-runner executes each script line in a separate shell; fold
+          # this flag construction and invocation into one shell command.
+          script: >-
+            flags=();
+            if [[ "$EG_VISUAL_PAIRED" == true ]]; then flags+=(--paired-recording); fi;
+            python3 tools/runner_resource_observation.py capture "$RUNNER_TEMP/runner-resource/capture.json" -- python3 tools/visual_runtime/capture.py "$EG_VISUAL_SCENARIO" "${flags[@]}"
       - name: Bind recorded installation hashes to the shared build
         if: ${{ !cancelled() && steps.verified.outcome == 'success' && (steps.recording.outcome == 'success' || steps.recording.outcome == 'failure') }}
         run: python3 tools/visual_apk_provenance.py bind "$RUNNER_TEMP/visual-apk-input.json" app/build/outputs/visual-runtime/capture.json

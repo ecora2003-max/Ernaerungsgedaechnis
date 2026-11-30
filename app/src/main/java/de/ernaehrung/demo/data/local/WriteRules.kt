@@ -85,7 +85,19 @@ internal object WriteRules {
         }
     }
 
-    private fun balanceAt(current: Long, movements: List<StockBalanceMovement>, at: Long?, physical: Boolean, allowed: LongRange): Long {
+    /** A debit must fit now, at its physical instant and at every balance between them. */
+    fun availableDebitAt(current: Long, movements: List<StockBalanceMovement>, at: Long): Long =
+        balances(current, movements, at, physical = true).minOf { balance ->
+            require(balance in 0L..Amounts.MAX) { "Unzulässiger Bestand im Buchungsverlauf." }
+            balance
+        }
+
+    private fun balanceAt(current: Long, movements: List<StockBalanceMovement>, at: Long?, physical: Boolean, allowed: LongRange): Long =
+        balances(current, movements, at, physical).onEach {
+            require(it in allowed) { "Menge überschreitet die Bestandsgrenzen im Buchungsverlauf." }
+        }.last()
+
+    private fun balances(current: Long, movements: List<StockBalanceMovement>, at: Long?, physical: Boolean): Sequence<Long> = sequence {
         // Mutations at the same instant form one step regardless of their row IDs or archive order.
         val changes = java.util.TreeMap<Long, Long>(reverseOrder())
         for (movement in movements) {
@@ -93,11 +105,11 @@ internal object WriteRules {
             if (at == null || time > at) changes[time] = (changes[time] ?: 0L) + movement.delta
         }
         var balance = current
+        yield(balance)
         for (change in changes.values) {
             balance -= change
-            require(balance in allowed) { "Menge überschreitet die Bestandsgrenzen im Buchungsverlauf." }
+            yield(balance)
         }
-        return balance
     }
 
     /**

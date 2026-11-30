@@ -160,11 +160,96 @@ def process_id(shell):
     return value
 
 
-def measure(adb, shell, directory, case, before):
+def launcher_edges(image):
+    from PIL import ImageFilter
+    # The dock and icon row distinguish the launcher from our home page and
+    # the Android splash. Ignore clocks, notification banners and navigation bars.
+    w, h = image.size
+    band = image.filter(ImageFilter.FIND_EDGES).crop((2, h*3//5, w-2, h*5//6))
+    return {i for i, value in enumerate(band.tobytes()) if value >= 70}
+
+
+def launcher_component_matches(line, home):
+    package, activity = home.split("/")
+    qualified = package + activity if activity.startswith(".") else activity
+    match = re.search(r"\bu0 (\S+?)/([\w.$]+)(?=[\s}])", line)
+    return bool(match and match[1] == package and
+                (package + match[2] if match[2].startswith(".") else match[2]) == qualified)
+
+
+def launcher_focused(shell, home):
+    records = shell("dumpsys", "activity", "activities", timeout=4)
+    if not any(re.match(r"\s*(?:topResumedActivity|mResumedActivity)\s*[:=]", line)
+               and launcher_component_matches(line, home) for line in records.splitlines()):
+        return False
+    windows = shell("dumpsys", "window", "displays", timeout=4)
+    return any(re.match(r"\s*mCurrentFocus\s*=", line) and launcher_component_matches(line, home)
+               for line in windows.splitlines())
+
+
+def launcher_hierarchy(shell, home):
+    path = "/data/local/tmp/eg-launcher-surface.xml"
+    raw = shell("uiautomator", "dump", path, timeout=8)
+    if "dumped to" not in raw.lower():
+        return None
+    xml = shell("cat", path, timeout=3)
+    package = home.split("/")[0]
+    # An activity can stay resumed behind a dialog or in its app drawer.
+    # Require an actual visible actionable item in the HOME workspace or dock.
+    for container in ET.fromstring(xml).iter("node"):
+        if (container.get("package") != package or container.get("visible-to-user", "true") != "true"
+                or container.get("resource-id") not in (package + ":id/workspace", package + ":id/hotseat")):
+            continue
+        for node in container.iter("node"):
+            bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
+            if (node.get("package") == package and node.get("visible-to-user", "true") == "true"
+                    and node.get("enabled") == "true" and node.get("clickable") == "true"
+                    and (node.get("text") or node.get("content-desc")) and bounds
+                    and int(bounds[1]) < int(bounds[3]) and int(bounds[2]) < int(bounds[4])):
+                return xml
+    return None
+
+
+def similar_edges(first, second):
+    return (first is not None and second is not None and min(len(first), len(second)) >= 200
+            and len(first & second) >= .80 * len(first | second))
+
+
+def launcher_baseline(adb, shell, home, reference=None):
+    expected = launcher_edges(reference) if reference is not None else None
+    previous = None
+    hierarchy = None
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        if launcher_focused(shell, home):
+            if hierarchy is None:
+                try:
+                    hierarchy = launcher_hierarchy(shell, home)
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ET.ParseError):
+                    pass
+            if hierarchy is None:
+                time.sleep(.15)
+                continue
+            image, size = snapshot(adb)
+            edges = launcher_edges(image)
+            matches_reference = (expected is None or (image.size == reference.size and similar_edges(edges, expected)
+                                                       and similar_edges(previous, expected)))
+            if matches_reference and similar_edges(previous, edges):
+                return image, size, hierarchy
+            previous = edges
+        else:
+            previous = None
+            hierarchy = None
+        time.sleep(.15)
+    raise ValueError("No stable, focused system launcher with visible launcher controls before dispatch")
+
+
+def measure(adb, shell, directory, case, before, baseline):
     directory.mkdir()
     shell("logcat", "-c")
-    before_image, size = snapshot(adb)
+    before_image, size, hierarchy = baseline
     before_image.save(directory / "baseline.png")
+    (directory / "launcher.xml").write_text(hierarchy)
     samples = [{"file": "baseline.png", "startMs": 0, "endMs": 0}]
     outcome = {"case": case, "status": "NOT_EVIDENCED", "pidBefore": before or None,
                "clock": "host monotonic from dispatch; adb screencap sampled, includes observation overhead"}
@@ -332,6 +417,18 @@ def main():
         require(all(profile[k] for k in ("fingerprint", "displaySize", "density", "configuration"))
                 and profile["fontScale"] == 1 and all(v == 1 for v in profile["animationScales"].values())
                 and "night mode: no" in profile["uiMode"].lower(), "Unexpected diagnostic device profile")
+        resolved = shell("cmd", "package", "resolve-activity", "--brief", "-a", "android.intent.action.MAIN",
+                         "-c", "android.intent.category.HOME").splitlines()
+        home = resolved[-1] if resolved else ""
+        require(re.fullmatch(r"[\w.]+/[\w.$]+", home) and home.split("/")[0] != PACKAGE,
+                "Cannot identify system launcher")
+        report["launcherPackage"] = home.split("/")[0]
+        report["launcherComponent"] = home
+        shell("input", "keyevent", "KEYCODE_HOME")
+        launcher_image, _, hierarchy = launcher_baseline(adb, shell, home)
+        launcher_image.save(OUT / "launcher-reference.png")
+        (OUT / "launcher-reference.xml").write_text(hierarchy)
+        report["baselineReference"] = "Two stable, focused launcher screenshots with visible launcher controls before APK installation"
         report["apkSha256"] = {}
         for package, relative in APKS.items():
             apk = APK_ROOT / relative
@@ -344,10 +441,6 @@ def main():
         resolver = shell("cmd", "package", "resolve-activity", "--brief", "-a", "android.intent.action.MAIN",
                          "-c", "android.intent.category.LAUNCHER", PACKAGE).splitlines()[-1]
         require(resolver == MAIN or resolver == PACKAGE + "/" + PACKAGE + ".MainActivity", "Unexpected launcher activity")
-        home = shell("cmd", "package", "resolve-activity", "--brief", "-a", "android.intent.action.MAIN",
-                     "-c", "android.intent.category.HOME").splitlines()[-1].split("/")[0]
-        require(re.fullmatch(r"[a-zA-Z0-9_.]+", home) and home != PACKAGE, "Cannot identify system launcher")
-        report["launcherPackage"] = home
         for case in ("fresh-install", "force-stop", "warm"):
             try:
                 if case == "force-stop":
@@ -358,16 +451,8 @@ def main():
                     shell("input", "keyevent", "KEYCODE_HOME")
                     before = process_id(shell)
                     require(not before, "Cold start unexpectedly retained an app process")
-                for _ in range(30):
-                    resumed = shell("dumpsys", "activity", "activities")
-                    if any(re.search(r"(?:topResumedActivity|mResumedActivity)\s*[:=]", l)
-                           and home + "/" in l for l in resumed.splitlines()):
-                        break
-                    time.sleep(.2)
-                else:
-                    raise ValueError("System launcher not resumed before " + case)
-                time.sleep(.4)
-                observation = measure(adb, shell, OUT / case, case, before)
+                baseline = launcher_baseline(adb, shell, home, launcher_image)
+                observation = measure(adb, shell, OUT / case, case, before, baseline)
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 observation = {"case": case, "status": "NOT_EVIDENCED", "error": str(error)}
             report["cases"].append(observation)

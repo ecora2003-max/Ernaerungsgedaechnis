@@ -3,8 +3,9 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from runner_resource_observation import observe, snapshot, summarize
+from runner_resource_observation import identity, observe, snapshot, summarize
 
 
 class ResourceObservationTest(unittest.TestCase):
@@ -48,6 +49,46 @@ class ResourceObservationTest(unittest.TestCase):
             self.assertEqual("INCOMPLETE", result["observationStatus"])
             self.assertIsNone(result["measurements"])
             self.assertGreaterEqual(result["samplingErrors"], 2)
+
+    def test_nonvisual_workloads_are_bound_to_the_exact_checkout(self):
+        head = "a" * 40
+        with patch("runner_resource_observation.subprocess.check_output", return_value=head + "\n"):
+            for workload in ("device-api26", "device-api35", "retailer-live"):
+                env = {"EG_RESOURCE_HEAD": head, "EG_RESOURCE_WORKLOAD": workload,
+                       "GITHUB_RUN_ID": "4123", "GITHUB_RUN_ATTEMPT": "2"}
+                with patch.dict("os.environ", env, clear=True):
+                    proof = identity()
+                    self.assertEqual(head, proof["commit"])
+                    self.assertEqual(workload, proof["workload"])
+                    self.assertEqual("4123", proof["runId"])
+                    self.assertIsNone(proof["scenario"])
+                    self.assertIsNone(proof["apkManifestSha256"])
+                for changed in ({"EG_RESOURCE_HEAD": "b" * 40}, {"EG_VISUAL_HEAD": "b" * 40},
+                                {"EG_RESOURCE_WORKLOAD": "unreviewed"}):
+                    with patch.dict("os.environ", {**env, **changed}, clear=True), self.assertRaises(ValueError):
+                        identity()
+            with patch.dict("os.environ", {"EG_RESOURCE_WORKLOAD": "device-api26"}, clear=True), self.assertRaises(ValueError):
+                identity()
+
+    def test_workflow_observes_existing_commands_without_adding_builds_or_changing_artifact_roots(self):
+        workflow = Path(__file__).resolve().parents[1] / ".github/workflows"
+        device = (workflow / "recipe-android-device.yml").read_text()
+        live = (workflow / "retailer-live-source.yml").read_text()
+        self.assertEqual(2, device.count(":app:assembleDebugAndroidTest"))
+        self.assertEqual(1, live.count(":app:assembleDebugAndroidTest"))
+        self.assertEqual(2, device.count("runner_resource_observation.py build"))
+        self.assertEqual(2, device.count("runner_resource_observation.py device-suite"))
+        self.assertEqual(2, device.count("runner_resource_observation.py process-restart"))
+        self.assertEqual(1, device.count("runner_resource_observation.py backup-reinstall"))
+        self.assertIn("backup-reinstall/runner-resource/backup-reinstall.json", device)
+        self.assertIn("path: app/build/outputs/backup-reinstall/", device)
+        self.assertIn("EG_RESOURCE_WORKLOAD: device-api26", device)
+        self.assertIn("EG_RESOURCE_WORKLOAD: device-api35", device)
+        self.assertIn("EG_RESOURCE_WORKLOAD: retailer-live", live)
+        self.assertEqual(1, live.count("runner_resource_observation.py build"))
+        self.assertEqual(1, live.count("runner_resource_observation.py retailer-live"))
+        self.assertIn("app/build/outputs/live-source-evidence/runner-resource/retailer-live.json", live)
+        self.assertNotIn("runner.temp }}/eg-resource", device + live)
 
     def test_invalid_cpu_delta_not_reported_as_zero(self):
         s = dict(cpuTotalTicks=100, cpuIdleAndIoWaitTicks=10, memoryTotalBytes=100,

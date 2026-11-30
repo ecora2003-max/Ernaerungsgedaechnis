@@ -13,6 +13,8 @@ on:
       - 'app/src/androidTest/java/de/ernaehrung/demo/SyntheticPersistenceInstrumentation.kt'
       - 'tools/prepare_android_test_runtime.gradle'
       - 'tools/android_device_suite_evidence.py'
+      - 'tools/runner_resource_observation.py'
+      - 'tools/test_runner_resource_observation.py'
       - 'tools/verify_live_installed_apks.py'
       - 'tools/test_verify_live_installed_apks.py'
       - '.github/workflows/retailer-live-source.yml'
@@ -27,6 +29,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
+      EG_RESOURCE_WORKLOAD: retailer-live
+      EG_RESOURCE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
       EG_SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - name: Checkout exact source
@@ -77,6 +81,7 @@ jobs:
           PY
       - name: Prepare Android test runtime and compile production and instrumentation APKs
         run: >-
+          python3 tools/runner_resource_observation.py build "app/build/outputs/live-source-evidence/runner-resource/build.json" --
           ./gradlew --no-daemon --max-workers=2 --init-script tools/prepare_android_test_runtime.gradle
           :app:prepareAndroidTestRuntime :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Read the public source through the production Android UI
@@ -99,7 +104,7 @@ jobs:
             mkdir -p app/build/outputs/live-source-evidence
             rm -f app/build/outputs/live-source-evidence/installed-apks.json
             touch "$RUNNER_TEMP/retailer-live-started"
-            ./gradlew --no-daemon --max-workers=2 -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=de.ernaehrung.demo.PublicRetailerLiveOnDeviceTest -Pandroid.testInstrumentationRunnerArguments.eg_live_source=true -Pandroid.testInstrumentationRunnerArguments.source_sha=$EG_SOURCE_COMMIT || touch app/build/outputs/retailer-live-test-failed
+            python3 tools/runner_resource_observation.py retailer-live "app/build/outputs/live-source-evidence/runner-resource/retailer-live.json" -- ./gradlew --no-daemon --max-workers=2 -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=de.ernaehrung.demo.PublicRetailerLiveOnDeviceTest -Pandroid.testInstrumentationRunnerArguments.eg_live_source=true -Pandroid.testInstrumentationRunnerArguments.source_sha=$EG_SOURCE_COMMIT || touch app/build/outputs/retailer-live-test-failed
             adb pull /sdcard/Download/eg-public-retailer-live app/build/outputs/live-source-evidence/device
             test ! -e app/build/outputs/retailer-live-test-failed
             python3 tools/verify_live_installed_apks.py "$RUNNER_TEMP/retailer-live-started"

@@ -55,8 +55,10 @@ class VisualNutritionDiaryOnDeviceTest {
         }
     }
 
-    private fun reveal(first: BySelector, down: Boolean = true, alternative: BySelector? = null): UiObject2 {
+    private fun reveal(first: BySelector, down: Boolean = true, alternative: BySelector? = null,
+                       requireSwipe: Boolean = false): UiObject2 {
         val deadline = SystemClock.uptimeMillis() + 15_000
+        var swipedInDirection = false
         do {
             try {
                 val area = device.awaitVisualNode(By.pkg(pkg).scrollable(true), 5_000) {
@@ -66,11 +68,15 @@ class VisualNutritionDiaryOnDeviceTest {
                     device.findObjects(selector).firstOrNull { !it.visibleBounds.isEmpty }
                 }
                 val row = found?.visibleBounds
-                if (found != null && row != null && row.top >= area.top + 2 && row.bottom <= area.bottom - 2) return found
+                if (found != null && row != null && row.top >= area.top + 2 && row.bottom <= area.bottom - 2) {
+                    assertTrue("Expected a physical scroll to $first, down=$down", !requireSwipe || swipedInDirection)
+                    return found
+                }
                 val forward = if (row == null) down else row.top >= area.top + 2
                 val high = area.top + area.height() / 5
                 val low = area.bottom - area.height() / 5
                 assertTrue(device.swipe(area.centerX(), if (forward) low else high, area.centerX(), if (forward) high else low, 28))
+                if (forward == down) swipedInDirection = true
                 device.waitForIdle(180)
             } catch (_: StaleObjectException) {
                 // Re-read bounds when an animated layout replaces its accessibility nodes.
@@ -119,9 +125,13 @@ class VisualNutritionDiaryOnDeviceTest {
     }
 
     // Compose may expose a nutrient row as one merged text node or as two text columns.
-    private fun valueInRow(label: String, value: String) {
+    private fun valueInRow(label: String, value: String, within: IntRange? = null) {
         val combined = Pattern.compile("(?s)^" + Pattern.quote(label) + "(?:[\\s,]+" + Pattern.quote(value) + ")?$")
-        val labelNode = reveal(By.pkg(pkg).text(combined))
+        val selector = By.pkg(pkg).text(combined)
+        val labelNode = if (within == null) reveal(selector) else device.awaitVisualNode(selector, 5_000) {
+            val bounds = it.visibleBounds
+            bounds.top in within && bounds.bottom in within
+        }
         if (labelNode.text != label && labelNode.text.contains(value)) return
         val labelBounds = labelNode.visibleBounds
         device.awaitVisualNode(text(value), 5_000) {
@@ -202,7 +212,7 @@ class VisualNutritionDiaryOnDeviceTest {
                     assertEquals(0, dao.activeConsumptionCount())
                     mark("rejection_ready")
                     mark("offset_scroll_begin")
-                    reveal(text("+01:00"))
+                    reveal(text("+01:00"), requireSwipe = true)
                     choice("+01:00", false)
                     choice("+02:00", false)
                     mark("offsets_restored")
@@ -227,13 +237,18 @@ class VisualNutritionDiaryOnDeviceTest {
                     mark("meal_recorded")
                     mark("day_scroll_begin")
                     val quality = text("Erfassungsqualität der Mahlzeiten · Geschätzt (1)")
-                    reveal(quality, down = false)
-                    reveal(text("Mahlzeiten ohne Uhrzeit: 0"))
+                    reveal(quality, down = false, requireSwipe = true)
+                    val untimed = text("Mahlzeiten ohne Uhrzeit: 0")
+                    reveal(untimed)
                     device.awaitVisualNode(quality, 5_000)
                     mark("day_quality_ready")
                     mark("coverage_inspect")
-                    valueInRow("Energie", "0 kcal")
-                    valueInRow("Protein", "Unbekannt")
+                    // The individual meal repeats these labels. Read the two visible day rows
+                    // between their own heading and the next section without scrolling away.
+                    val nextSection = reveal(text("Weitere Tagesnährwerte & Datenqualität")).visibleBounds.top
+                    val dayRows = device.awaitVisualNode(untimed, 5_000).visibleBounds.bottom..nextSection
+                    valueInRow("Energie", "0 kcal", dayRows)
+                    valueInRow("Protein", "Unbekannt", dayRows)
                     val report = store.dayNutrition(date)
                     val meal = report.meals.single()
                     assertEquals(DayStatus.PARTIAL, report.status)
