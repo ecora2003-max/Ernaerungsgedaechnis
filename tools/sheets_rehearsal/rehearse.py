@@ -281,6 +281,20 @@ def check_projection(db, sheets):
     if db.execute("SELECT 1 FROM product_versions GROUP BY productId "
                   "HAVING COUNT(DISTINCT baseUnit) > 1 LIMIT 1").fetchone():
         raise ValueError("Inconsistent product base unit across revisions")
+    expected_products = sorted(
+        (row["version_key"], row["product_key"], row["created_at"], row["revision"], row["label"],
+         row["barcode"], row["base_unit"], row["pack_milliunits"], row["basis_milliunits"],
+         row["recorded_at"], row["reason"], "DEMO", "UNKNOWN")
+        for row in sheets["Artikel"]
+    )
+    actual_products = db.execute("""
+        SELECT v.id, v.productId, p.createdAt, v.revision, v.name, v.barcode, v.baseUnit,
+               v.packageAmount, v.nutritionBasis, v.recordedAt, v.changeReason, v.source, v.quality
+        FROM product_versions AS v JOIN products AS p ON p.id = v.productId
+        ORDER BY v.id
+    """).fetchall()
+    if actual_products != expected_products:
+        raise ValueError("Product version reconciliation failed")
     if db.execute("""
         SELECT 1 FROM recipe_versions AS current
         JOIN recipe_versions AS previous ON previous.recipeId = current.recipeId
