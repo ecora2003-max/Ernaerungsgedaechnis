@@ -162,6 +162,22 @@ class ShoppingDatabaseTest {
         assertEquals(398L, report(late).knownSubtotalCents); assertNull(report(late).estimatedTotalCents)
         rejects { report(scope.copy(purchaseOn = "2026-10-29")) }
     }
+    @Test fun observedPriceAndOperationUseTheSameInstantThatValidatedTheObservationDay() = runBlocking {
+        val version = product()
+        val endOfFriday = Instant.parse("2026-10-30T22:59:59Z").toEpochMilli()
+        val startOfSaturday = endOfFriday + 1_000L
+        var reads = 0
+        val changingClock = FoodStore(db) { if (reads++ == 0) startOfSaturday else endOfFriday }
+        val input = price(version).copy(observedOn = "2026-10-31")
+        val id = changingClock.savePrice("saturday-price", input)
+        val observation = dao.prices().single()
+        assertEquals(input.observedOn, observation.observedOn)
+        assertEquals(startOfSaturday, observation.recordedAt)
+        assertEquals(startOfSaturday, requireNotNull(dao.operation("saturday-price")).recordedAt)
+        assertEquals(id, changingClock.savePrice("saturday-price", input))
+        assertEquals(1, reads)
+        assertEquals(1, dao.prices().size)
+    }
     @Test fun priceReplacementPreservesHistoryInvalidatesChecksAndRequiresFreshExplicitSelection() = runBlocking {
         val v = product(); store.savePlan("plan", plan(v)); val firstInput = price(v)
         val first = store.savePrice("first", firstInput); mark("first-check", v, first, true)

@@ -154,8 +154,9 @@ def read_cases(report_dir, started=None, *, since_ns=0):
 
 # Mandatory acceptance regressions must be present even when a partial
 # report still exceeds the historical suite-size lower bound.
-MIN_DEFAULT_API35_CASES = 75
+MIN_DEFAULT_API35_CASES = 76
 REQUIRED_API35_CASES = {
+    "de.ernaehrung.demo.ProductSourceReviewOnDeviceTest#editedLookupCannotKeepTheSourceOrAnOldPackAliasWithoutFreshReview",
     "de.ernaehrung.demo.MultiBatchMealOnDeviceTest#preciseMealUsesHistoricallyReviewedBatchAndLocationAfterAClockEdit",
     "de.ernaehrung.demo.RecognitionOnDeviceTest#bundledMlKitSeparatesPrintedCountPriceAndTotalOnOneMerchandiseLine",
     "de.ernaehrung.demo.BodyMeasurementOnDeviceTest#waterPercentPresetPreservesOtherDraftsAndSavesOnlyExplicitOriginals",

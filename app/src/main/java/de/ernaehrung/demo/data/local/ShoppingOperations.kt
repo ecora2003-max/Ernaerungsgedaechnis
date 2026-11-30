@@ -21,7 +21,8 @@ internal class ShoppingOperations(private val db: FoodDatabase, private val now:
             input.totalCents, input.wholePack, input.basisConfirmed, input.basisDescription, input.validFrom, input.validUntil,
             input.priceConfirmed, input.reason, input.source)
         replay(dao, key, hash)?.let { return@withTransaction it }
-        WriteRules.actualDate(input.observedOn, now())
+        val recordedAt = now()
+        WriteRules.actualDate(input.observedOn, recordedAt)
         requireNotNull(dao.version(input.versionId)) { "Artikelversion nicht gefunden." }
         val prices = dao.prices()
         previousId?.let { previous ->
@@ -30,11 +31,11 @@ internal class ShoppingOperations(private val db: FoodDatabase, private val now:
             require(old.versionId == input.versionId) { "Andere Artikelversion benötigt eine eigene Preisbeobachtung." }
         }
         val result = id()
-        dao.insertOperation(OperationEntity(key, "PRICE", hash, now(), result))
+        dao.insertOperation(OperationEntity(key, "PRICE", hash, recordedAt, result))
         dao.insertPriceObservation(PriceObservationEntity(result, input.versionId, input.merchant?.trim()?.takeIf(String::isNotBlank),
             input.observedOn, input.amount, input.totalCents, input.source, if (input.priceConfirmed) Quality.CONFIRMED else Quality.UNKNOWN,
             input.wholePack, input.basisConfirmed, input.basisDescription?.trim()?.takeIf(String::isNotBlank), input.validFrom,
-            input.validUntil, "EUR", previousId, key, now(), input.reason.trim()))
+            input.validUntil, "EUR", previousId, key, recordedAt, input.reason.trim()))
         result
     }
     suspend fun budget(key: String, input: BudgetInput, previousId: String?): String = db.withTransaction {
