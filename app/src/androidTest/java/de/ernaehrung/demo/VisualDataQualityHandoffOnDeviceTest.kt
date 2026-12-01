@@ -288,7 +288,8 @@ class VisualDataQualityHandoffOnDeviceTest {
                     assertNull(dao.ingredients(recipeVersion).single { it.position == 1 }.amount)
                     mark("quantity_draft_ready")
                     mark("ingredient_back")
-                    assertTrue(device.pressBack())
+                    // UiAutomator can return false after delivering Back. Prove the restored issue on screen.
+                    device.pressBack()
                     reveal(recipeReference)
                     device.awaitVisualNode(text("Synthetische Rezeptprüfung · Synthetische Kontrollware"), 5_000)
                     assertEquals(roomBefore, store.captureBackup(pkg, fitnessIncluded = true, confirmed = true).tables)
