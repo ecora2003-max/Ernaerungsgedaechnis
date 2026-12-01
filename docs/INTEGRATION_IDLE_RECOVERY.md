@@ -2,7 +2,13 @@
 
 **Wiederaufnahmestand.** Maßgeblich ist der jüngste Kontrollpunkt unmittelbar unter dieser Einleitung; die älteren Einträge bleiben als Chronik erhalten. Die laufende Produktübersicht steht in [NOW](NOW.md), die offenen Kriterien in der [Qualitätsmatrix](QUALITY_MATRIX.md). Ein vorhandener Branch belegt gesicherte Arbeit. Vor der nächsten Zuweisung separat klären, ob der frühere Besitzer noch daran arbeitet.
 
-## Jüngster Kontrollpunkt — gezielte Android-Folgeläufe zu #335
+## Jüngster Kontrollpunkt — gemeinsamer Prüfkandidat #336
+
+- Entwurf #336 eingefroren auf `b2b51321a203988e3e5f273f2a3bb1e304d5715b`. Baum `e3ad53b3b60104f791b63c28f21e21a2b94c093a` ist identisch mit dem lokal gebildeten Mergebaum gegen Main `e56afef002d073b7e5521899df8ed1ffd838fdeb`. [PR #336](https://github.com/ecora2003-max/Ernaerungsgedaechnis/pull/336)
+- Planprüfung grün. Exakt gestartet sind die [Hostsuite](https://github.com/ecora2003-max/Ernaerungsgedaechnis/actions/runs/46679411983), [API26/API35 samt Neustart und Neuinstallation](https://github.com/ecora2003-max/Ernaerungsgedaechnis/actions/runs/46679411647), [17 animierte Szenarien samt Kaltstart und Rendervergleich](https://github.com/ecora2003-max/Ernaerungsgedaechnis/actions/runs/46679413309) sowie die [Händlerprüfung](https://github.com/ecora2003-max/Ernaerungsgedaechnis/actions/runs/46679411660). Die erfolgreichen fokussierten Prüfungen unten sind an ihre jeweiligen Commits gebunden.
+- Unabhängige Folgearbeit am synthetischen Budget-Teilausschnitt aus Sheets findet auf einem separaten Zweig statt. Die geprüften Köpfe erlauben eine lokale Probe mit Budget-ID und Zeitraum bei unbekannter Qualität und leerem Betrag. Fachliche Betrags-, Bestätigungs- und Revisionsregeln sowie der Produktivimport bleiben offen.
+
+## Voriger Kontrollpunkt — gezielte Android-Folgeläufe zu #335
 
 - Folgebranch `codex/eg-medium-followup`, Git-Baum `16e5e3a49cdbd6b4de0a3ff7a68cf30bc754052c` auf geprüftem Code-Head `4e243178c85b2eac218a11b53f4e094e482c4626`. Main `e56afef002d073b7e5521899df8ed1ffd838fdeb`. Auf `571586b3` lokale 18/18 gezielte Gradle-Hostfälle und Instrumentierungskompilation; auf `4e243178` erneute Instrumentierungskompilation grün.
 - Auf `20c916bb` vollständige lokale Gradle-Hostsuite mit 1159/1159 Fällen in 172 Originaldateien, 20 exakten Migrationen, beiden Lints (0 Fehler, 30 Warnungen, 4 Hinweise) und Kotlin-/Java-Kompilierung der Instrumentierung.
