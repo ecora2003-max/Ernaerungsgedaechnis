@@ -59,30 +59,42 @@ class VisualUnidentifiedMealOnDeviceTest {
     private fun reveal(first: BySelector, down: Boolean = true, alternative: BySelector? = null,
                        requireSwipe: Boolean = false): UiObject2 {
         val deadline = SystemClock.uptimeMillis() + 15_000
+        val minWidth = device.displayWidth / 2
+        val scrollable = By.pkg(pkg).scrollable(true)
+        val selectors = listOfNotNull(first, alternative)
         var swipedInDirection = false
-        do {
+        while (true) {
             try {
-                val area = device.awaitVisualNode(By.pkg(pkg).scrollable(true), 5_000) {
-                    it.visibleBounds.width() > device.displayWidth / 2
-                }.visibleBounds
-                val found = listOfNotNull(first, alternative).firstNotNullOfOrNull { selector ->
-                    device.findObjects(selector).firstOrNull { !it.visibleBounds.isEmpty }
+                val area = device.findObjects(scrollable).firstNotNullOfOrNull { item ->
+                    item.visibleBounds.takeIf { !it.isEmpty && it.width() > minWidth }
                 }
-                val row = found?.visibleBounds
-                if (found != null && row != null && row.top >= area.top + 2 && row.bottom <= area.bottom - 2) {
-                    assertTrue("Expected a physical scroll to $first, down=$down", !requireSwipe || swipedInDirection)
-                    return found
+                if (area != null) {
+                    val found = selectors.firstNotNullOfOrNull { selector ->
+                        device.findObjects(selector).firstNotNullOfOrNull { item ->
+                            item.visibleBounds.takeUnless { it.isEmpty }?.let { bounds -> item to bounds }
+                        }
+                    }
+                    val row = found?.second
+                    if (found != null && row != null && row.top >= area.top + 2 && row.bottom <= area.bottom - 2) {
+                        assertTrue("Expected a physical scroll to $first, down=$down", !requireSwipe || swipedInDirection)
+                        return found.first
+                    }
+                    if (SystemClock.uptimeMillis() >= deadline) break
+                    val forward = if (row == null) down else row.top >= area.top + 2
+                    // Nudge a clipped target into view. A long drag can pass the adjacent editor fields.
+                    val distance = if (row == null) area.height() * 3 / 10 else area.height() / 12
+                    val start = area.centerY() + if (forward) distance else -distance
+                    assertTrue(device.swipe(area.centerX(), start, area.centerX(), 2 * area.centerY() - start, 28))
+                    if (forward == down) swipedInDirection = true
+                    // findObjects begins by waiting for UiAutomation idle before another bounds sample.
+                    continue
                 }
-                val forward = if (row == null) down else row.top >= area.top + 2
-                val high = area.top + area.height() / 5
-                val low = area.bottom - area.height() / 5
-                assertTrue(device.swipe(area.centerX(), if (forward) low else high, area.centerX(), if (forward) high else low, 28))
-                if (forward == down) swipedInDirection = true
-                device.waitForIdle(180)
             } catch (_: StaleObjectException) {
                 // Re-read bounds when an animated layout replaces its accessibility nodes.
             }
-        } while (SystemClock.uptimeMillis() < deadline)
+            if (SystemClock.uptimeMillis() >= deadline) break
+            SystemClock.sleep(50)
+        }
         throw AssertionError("Could not reveal $first while scrolling down=$down")
     }
 
@@ -168,11 +180,18 @@ class VisualUnidentifiedMealOnDeviceTest {
             item.selfOrAncestorMatches { it.isSelected || it.isCheckable && it.isChecked } == selected
     }
 
-    private fun consent(checked: Boolean, down: Boolean = true): UiObject2 {
-        reveal(text(approve), down)
-        return device.awaitVisualNode(text(approve), 5_000) { item ->
-            item.selfOrAncestorMatches { it.isCheckable && it.isChecked == checked }
+    private fun awaitRevealedState(selector: BySelector, down: Boolean = true, matches: (UiObject2) -> Boolean): UiObject2 {
+        val item = reveal(selector, down)
+        try {
+            if (matches(item)) return item
+        } catch (_: StaleObjectException) {
+            // Wait for the replacement node with the same required state.
         }
+        return device.awaitVisualNode(selector, 5_000, matches = matches)
+    }
+
+    private fun consent(checked: Boolean, down: Boolean = true) = awaitRevealedState(text(approve), down) { item ->
+        item.selfOrAncestorMatches { it.isCheckable && it.isChecked == checked }
     }
 
     private fun visibleQuantity(value: String) {
@@ -262,8 +281,7 @@ class VisualUnidentifiedMealOnDeviceTest {
                     mark("volume_edit")
                     edit(scenario, editor.textContains(unknownLabel), measuredLabel, nameField, down = false)
                     edit(scenario, text(amountField), "125", amountField)
-                    reveal(text(book))
-                    device.awaitVisualNode(text(book), 5_000) { it.selfOrAncestorMatches { node -> !node.isEnabled } }
+                    awaitRevealedState(text(book)) { it.selfOrAncestorMatches { node -> !node.isEnabled } }
                     assertCounts(1)
                     mark("unit_required_ready")
                     mark("unit_tap")
