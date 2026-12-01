@@ -36,3 +36,8 @@ Die Zielinvarianten stammen aus den Schreibpfaden für [Produktversionen](../app
 Die [ausführbare Probe](../tools/sheets_rehearsal/rehearse.py) erwartet im Format 2 die zehn Lagerüberschriften in geprüfter Reihenfolge. Sie projiziert `Lager_ID` und `Name` unverändert als unbestätigten Ort. Der Bericht nennt für jede der acht weiteren Spalten die Zahl belegter Testzellen. Aus diesen Feldern entsteht keine Freigabe, Kapazitätsprüfung, Temperaturannahme oder Buchung. Ein belegtes Status- oder Konfliktfeld hält die Probe an, bis die Wertebedeutung geklärt ist.
 
 Die [Regressionstests](../tools/sheets_rehearsal/test_source_lager.py) prüfen unter anderem führende Nullen, gleiche Namen unter verschiedenen Schlüsseln, defekte Kopfzeilen, kollidierende Schlüssel, ungeklärte Werte, veränderte Zieltatsachen und vollständige Rücknahme. Für den produktiven Bestand bleiben Quellschlüssel, Werteverträge, Konfliktklärung und die getrennte Migrationsabnahme offen.
+
+
+## Optionale Budgetprobe
+
+Format 6 verwendet die geprüften Überschriften `Budget_ID`, `Von` und `Bis` für synthetische IDs und kanonische Kalendertage. Room 20 und 21 behalten die ID und den geschlossenen Datumszeitraum bei `quality = UNKNOWN`. Betrag, Währung, Vorgangsbezug und Revisionsdaten bleiben `NULL`. Ist eine der sieben übrigen Quellspalten belegt, bricht die Probe vor einem Schreibvorgang ab. Das schließt `0` und `false` ein. Die Probe prüft exakte Zielwerte, einen identischen Wiederholungslauf ohne Schreibvorgänge und vollständige Rücknahme. [Budget-Regressionsprüfung](../tools/sheets_rehearsal/test_source_budget.py)
