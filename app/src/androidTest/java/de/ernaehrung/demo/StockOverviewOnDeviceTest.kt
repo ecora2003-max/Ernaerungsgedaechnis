@@ -169,8 +169,16 @@ class StockOverviewOnDeviceTest {
             val approval = "Tatsächlich gegessen · als Testereignis bestätigen"
             finishDeviceTextEditing(compose)
             compose.onNodeWithText(approval).performScrollTo().assertIsOff()
+            val bookConsumption = compose.onNodeWithTag("Testverzehr buchen")
+            bookConsumption.performScrollTo().assertIsNotEnabled()
             assertEquals(operations + 1, dao.operationCount())
-            text(approval); compose.onNodeWithText(approval).assertIsOn(); tag("Testverzehr buchen")
+
+            // The shared workspace still holds the successful catalog operation after navigation.
+            text("Neuen Vorgang beginnen")
+            compose.onNodeWithText(approval).performScrollTo().assertIsOff()
+            assertEquals(operations + 1, dao.operationCount())
+            text(approval); compose.onNodeWithText(approval).assertIsOn()
+            bookConsumption.performScrollTo().assertIsEnabled().performClick()
             val exhausted = hasTestTag("stock_overview_physical_$first") and hasText("Physische Summe der angezeigten Chargen: 0 g")
             compose.waitUntil(25_000) { compose.onAllNodes(exhausted).fetchSemanticsNodes().size == 1 }
             assertEquals(0L, dao.balance(batch))
