@@ -85,8 +85,8 @@ class VisualWorkspaceHomeTasksOnDeviceTest {
         assertTrue("Touch rejected on '$value'", device.click(center.x, center.y))
     }
 
-    private fun awaitReceiptBelowChooser(draft: String) {
-        val labels = setOf("Bonvorschläge prüfen", "Entwurf $draft · Manuelle Texteingabe")
+    private fun revealForward(value: String, requiredLabel: String? = null, clickable: Boolean = false): Rect {
+        val labels = listOfNotNull(value, requiredLabel)
         val matches = By.pkg(pkg).text(Pattern.compile(labels.joinToString("|", transform = Pattern::quote)))
         val deadline = SystemClock.uptimeMillis() + 15_000
         while (true) {
@@ -98,10 +98,15 @@ class VisualWorkspaceHomeTasksOnDeviceTest {
                 if (container != null) {
                     val bounds = container.visibleBounds
                     val visibleLabels = container.findObjects(matches).mapNotNull { item ->
-                        val row = item.visibleBounds
-                        item.text?.takeIf { !row.isEmpty && row.top > bounds.top && row.bottom < bounds.bottom }
-                    }.toSet()
-                    if (visibleLabels == labels) return
+                        val label = item.text ?: return@mapNotNull null
+                        val target = if (clickable) {
+                            generateSequence(item) { it.parent }.firstOrNull { it.isClickable && it.isEnabled }
+                                ?: return@mapNotNull null
+                        } else item
+                        val row = target.visibleBounds
+                        if (!row.isEmpty && row.top > bounds.top && row.bottom < bounds.bottom) label to row else null
+                    }.toMap()
+                    if (visibleLabels.keys.containsAll(labels)) return visibleLabels.getValue(value)
                     viewport = bounds
                 }
             } catch (_: StaleObjectException) {
@@ -111,14 +116,14 @@ class VisualWorkspaceHomeTasksOnDeviceTest {
             if (viewport == null) {
                 SystemClock.sleep(100)
             } else {
-                // Review is appended below the drafts. Keep the chooser position while it loads.
+                // The review, original-text fold and its contents follow the draft list in order.
                 val x = viewport.centerX()
                 val y = viewport.centerY()
                 assertTrue(device.swipe(x, y, x, y - viewport.height() / 4, 44))
                 device.waitForIdle(300)
             }
         }
-        throw AssertionError("Cannot reveal the visible review for receipt '$draft' below the chooser")
+        throw AssertionError("Cannot reveal '$value' while scrolling forward in the receipt view")
     }
 
     private fun reopenHomeDetails() {
@@ -282,11 +287,13 @@ class VisualWorkspaceHomeTasksOnDeviceTest {
                 mark("options_ready")
                 mark("second_tap")
                 assertTrue("Touch rejected on '$secondDraft'", device.click(secondDraftTap.x, secondDraftTap.y))
-                awaitReceiptBelowChooser(second)
+                revealForward("Bonvorschläge prüfen", "Entwurf $second · Manuelle Texteingabe")
                 mark("review_ready")
+                val rawAction = "Unveränderten Ausgangstext ansehen"
+                val rawBounds = revealForward(rawAction, clickable = true)
                 mark("raw_tap")
-                tap("Unveränderten Ausgangstext ansehen")
-                reveal(original)
+                assertTrue("Touch rejected on '$rawAction'", device.click(rawBounds.centerX(), rawBounds.centerY()))
+                revealForward(original)
                 mark("original_ready")
                 mark("scan_back")
                 device.pressBack()
