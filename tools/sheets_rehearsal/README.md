@@ -7,6 +7,7 @@ python3 tools/sheets_rehearsal/rehearse.py
 python3 tools/sheets_rehearsal/rehearse.py --source-event-links
 python3 tools/sheets_rehearsal/rehearse.py --source-plan-links
 python3 tools/sheets_rehearsal/rehearse.py --source-stock-links
+python3 tools/sheets_rehearsal/rehearse.py --source-budget
 python3 tools/sheets_rehearsal/source_shopping_prices.py
 python3 tools/sheets_rehearsal/source_ingredient_versions.py
 python3 -m unittest discover -s tools/sheets_rehearsal
@@ -25,9 +26,10 @@ python3 -m unittest discover -s tools/sheets_rehearsal
 | Vorgaenge, Bonpositionen | Format 3 prüft die Referenzen innerhalb synthetischer Quelldaten. Beide Blätter erscheinen im Bericht mit ihrer ursprünglichen Zeilenzahl und `mapped: false`. |
 | Plan, Bedarf | Format 4 prüft die Zuordnung jeder synthetischen Bedarfszeile zur exakten Planfassung. Beide Quellblätter bleiben ohne Zielprojektion. |
 | Chargen, Bewegungen, Verzehr | Format 5 vergleicht die beiden ausdrücklichen Chargenverweise je verknüpfter Verzehrzeile. Alle drei Blätter bleiben ohne Zielprojektion. |
-| Übrige 10 Blätter | Nur im Inventar enthalten. Bei befüllten Zeilen bricht die Probe ab. |
+| Budget | Format 6 übernimmt ausschließlich synthetische Budget-IDs und Zeiträume als ungeklärte Einträge ohne Obergrenze. |
+| Übrige 9 Blätter | Nur im Inventar enthalten. Bei befüllten Zeilen bricht die Probe ab. |
 
-Die Probe vergleicht Quell- und Zielanzahlen, Fremdschlüssel, bekannte Cent-Summe, Zahl der fehlenden Preise und jede historische Zutatenzeile. Beim zweiten Durchlauf müssen alle projizierten Felder identisch sein und die Zahl der SQLite-Schreibvorgänge darf sich nicht erhöhen. Jede Änderung außerhalb der acht Zieltabellen führt zum Fehler. Auch im Erfolgsfall macht die Probe die gesamte Projektion rückgängig und vergleicht anschließend alle Tabellen mit dem Ausgangsstand.
+Die Probe vergleicht Quell- und Zielanzahlen, Fremdschlüssel, bekannte Cent-Summe, Zahl der fehlenden Preise und jede historische Zutatenzeile. Beim zweiten Durchlauf müssen alle projizierten Felder identisch sein und die Zahl der SQLite-Schreibvorgänge darf sich nicht erhöhen. Die Formate 1–5 erlauben Änderungen in acht Zieltabellen. Format 6 erlaubt zusätzlich Änderungen in `budgets`. Jede Änderung außerhalb der Zieltabellen führt zum Fehler. Auch im Erfolgsfall macht die Probe die gesamte Projektion rückgängig und vergleicht anschließend alle Tabellen mit dem Ausgangsstand.
 
 Mit `--source-event-links` führt der Befehl Format 3 mit einem festen Beispiel aus. Zwei Bonpositionen verweisen auf denselben der zwei Quellvorgänge. Die Spaltenfolgen beider Blätter stammen aus dem [geprüften Quellkopf](source_headers.json). Der Bericht enthält dessen vollständigen SHA-256-Fingerabdruck, Anzahlen der verknüpften Positionen und Vorgänge sowie je übriger Spalte die Zahl belegter Testzellen. Schlüsselwerte und Freitext verbleiben in der Eingabe.
 
@@ -36,6 +38,8 @@ Die synthetischen Regeln verlangen je Blatt eindeutige Textschlüssel und für j
 `--source-plan-links` ergänzt die Vorgangsprüfung um `Bedarf.(Plan_ID, Plan_Version)` und `Plan.(Plan_ID, Version)`. Die Testdaten dürfen mehrere Fassungen desselben Plans und mehrere Bedarfszeilen je Fassung enthalten. Die Schlüssel `01` und `1` bleiben getrennt. Eine Bedarfszeile mit einzeln bekannten Schlüsselteilen, deren Kombination in `Plan` fehlt, bricht die Probe vor der ersten Datenbankschreiboperation ab. Der Bericht enthält nur Anzahlen. Mengen, Datumswerte, Status, Konflikte und alle übrigen Zellen werden ausschließlich als belegt oder leer gezählt. Die tatsächliche Eindeutigkeit, Datentypen und Verknüpfungsregeln der Quelle bleiben offen. Einkauf und Budget gehen nur als Blattnamen ein.
 
 `--source-stock-links` ergänzt das synthetische Beispiel um drei Quellblätter. Die Probe umfasst Verzehrzeilen mit ausdrücklicher `Bewegung_ID` und `Charge_ID` sowie Bewegungszeilen mit ausdrücklicher `Charge_ID`. Jede dieser Chargen muss im Testblatt `Chargen` vorkommen, und die Verzehrzeile muss auf dieselbe Charge verweisen wie ihre Bewegung. Bei einem ausgefüllten `Bewegungen.Verzehr_ID` prüft die Probe zusätzlich den Rückverweis. Die Zahlen im Bericht betreffen nur diese künstlichen Schlüsselbeziehungen. Die Bedeutung von Mengen, Wirksamkeitsfeldern, Vorzeichen und Datumswerten bleibt offen. Es entstehen weder Verbrauchs- noch Bestandsbuchungen.
+
+`--source-budget` ergänzt Format 5 um eine feste synthetische Budgetzeile. Format 6 verwendet die zehn geprüften Überschriften in ihrer ursprünglichen Reihenfolge. Es übernimmt `Budget_ID`, `Von` und `Bis` als eindeutigen Textschlüssel und ISO-Kalenderzeitraum mit Beginn vor oder am Ende. Die Zeile erhält `UNKNOWN`. Betrag, Währung, Vorgangsbezug und alle weiteren optionalen Room-Felder bleiben `NULL`. Jede belegte Zelle in den übrigen sieben Quellspalten bricht die Probe ab, einschließlich einer Null oder eines falschen Wahrheitswerts. Die Probe gleicht jede Zielzeile ab, wiederholt die Projektion ohne weitere Schreibvorgänge und nimmt sie vollständig zurück. Die Werteformate und fachlichen Regeln der echten Budgetzeilen bleiben offen.
 
 Der bisherige Probelauf mit Format 1 bleibt für ältere synthetische Eingaben verfügbar und erhält keinen Nachweis für die Lager-Kopfzeile. Offen bleiben Wertetypen und Schlüsselregeln der Quelle, der Abgleich der fachlichen Daten sowie eine separat bestätigte Produktivübernahme mit geprüftem Rückweg. Die Probe überträgt keine Daten an Sheets oder an eine App-Datenbank.
 
