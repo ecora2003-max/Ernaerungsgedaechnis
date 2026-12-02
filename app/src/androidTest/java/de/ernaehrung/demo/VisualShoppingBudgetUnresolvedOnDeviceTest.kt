@@ -101,7 +101,11 @@ class VisualShoppingBudgetUnresolvedOnDeviceTest {
         throw AssertionError("Saved subtotal and unresolved total were not visible together after returning from the preview")
     }
 
-    private fun reveal(selector: BySelector, requireSwipe: Boolean = false): UiObject2 {
+    private fun reveal(
+        selector: BySelector,
+        requireSwipe: Boolean = false,
+        followingRow: BySelector? = null
+    ): UiObject2 {
         val deadline = SystemClock.uptimeMillis() + 16_000
         var swiped = false
         do {
@@ -115,10 +119,21 @@ class VisualShoppingBudgetUnresolvedOnDeviceTest {
                     assertTrue("Expected physical scroll to $selector", !requireSwipe || swiped)
                     return found
                 }
-                val forward = row == null || row.top >= area.top + 2
-                val high = area.top + area.height() / 5
-                val low = area.bottom - area.height() / 5
-                assertTrue(device.swipe(area.centerX(), if (forward) low else high, area.centerX(), if (forward) high else low, 28))
+                val passedTarget = row == null && followingRow != null &&
+                    device.findObjects(followingRow).any {
+                        val bounds = it.visibleBounds
+                        !bounds.isEmpty && area.contains(bounds.centerX(), bounds.centerY())
+                    }
+                val forward = if (row == null) !passedTarget else row.top >= area.top + 2
+                // A short drag can stop beside the picker. Its following action also tells us
+                // when to reverse if the picker has already run past the top of the viewport.
+                val inset = if (followingRow == null) area.height() / 5 else area.height() * 3 / 8
+                val high = area.top + inset
+                val low = area.bottom - inset
+                val steps = if (followingRow == null) 28 else 48
+                val start = if (forward) low else high
+                val end = if (forward) high else low
+                assertTrue(device.swipe(area.centerX(), start, area.centerX(), end, steps))
                 swiped = true
                 device.waitForIdle(200)
             } catch (_: StaleObjectException) {
@@ -208,13 +223,16 @@ class VisualShoppingBudgetUnresolvedOnDeviceTest {
                             field.text = start
                         }
                     }
-                    tap(reveal(contains("Budget für Einkaufsvergleich")))
+                    val picker = By.pkg(pkg).text(Pattern.compile(
+                        ".*(?:Budget für Einkaufsvergleich|Kein Budget gewählt).*", Pattern.DOTALL))
+                    val applyScope = text("Einkaufsliste anzeigen")
+                    tap(reveal(picker, followingRow = applyScope))
                     val option = contains(budgetLabel)
                     device.awaitVisualMenuAction(option, 5_000)
                     mark("picker_ready")
                     mark("budget_choose")
                     tap(device.awaitVisualNode(option, 5_000))
-                    tap(reveal(text("Einkaufsliste anzeigen")))
+                    tap(reveal(applyScope))
                     reveal(contains("Angezeigt: Bedarf $start–$end, Einkauf $start"))
                     mark("scope_ready")
                     mark("total_inspect")
