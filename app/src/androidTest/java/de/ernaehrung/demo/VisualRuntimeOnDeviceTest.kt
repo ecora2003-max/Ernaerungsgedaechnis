@@ -2,12 +2,14 @@ package de.ernaehrung.demo
 
 import android.app.Activity
 import android.content.Context
+import android.graphics.Rect
 import android.net.ConnectivityManager
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.view.WindowInsets
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -54,33 +56,96 @@ class VisualRuntimeOnDeviceTest {
         scrollDiagnostics?.save(target)
     }
 
+    private enum class MenuPosition { TOP, BETWEEN, BOTTOM }
+
+    private fun menuPosition(viewport: Rect): MenuPosition? {
+        fun find(node: AccessibilityNodeInfo): MenuPosition? {
+            if (node.packageName?.toString() == target.packageName && node.isVisibleToUser && node.isScrollable) {
+                val bounds = Rect().also(node::getBoundsInScreen)
+                if (bounds == viewport) {
+                    val actions = node.actionList
+                    val forward = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD in actions
+                    val backward = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD in actions
+                    return when {
+                        forward && backward -> MenuPosition.BETWEEN
+                        forward -> MenuPosition.TOP
+                        backward -> MenuPosition.BOTTOM
+                        else -> null
+                    }
+                }
+            }
+            for (index in 0 until node.childCount) {
+                node.getChild(index)?.let(::find)?.let { return it }
+            }
+            return null
+        }
+        return instrumentation.uiAutomation.rootInActiveWindow?.let(::find)
+    }
+
     private fun scrollUntil(label: String, forwards: Boolean) {
         val direction = if (forwards) "down" else "up"
         val selector = text(label)
+        val paired = scrollDiagnostics != null
+        val startPosition = if (forwards) MenuPosition.TOP else MenuPosition.BOTTOM
+        val endPosition = if (forwards) MenuPosition.BOTTOM else MenuPosition.TOP
         val initiallyVisible = scrollDiagnostics.observe(direction, 0, "target") {
             device.findObject(selector)?.visibleBounds?.isEmpty == false
         }
         check(!initiallyVisible) {
             "The fixture already shows '$label'; this viewport cannot prove the scroll"
         }
-        repeat(12) { index ->
+        repeat(if (paired) 2 else 12) { index ->
             val attempt = index + 1
             val bounds = scrollDiagnostics.observe(direction, attempt, "scrollable") {
-                visible(By.pkg(target.packageName).scrollable(true)).visibleBounds
+                visible(By.pkg(target.packageName).scrollable(true)).visibleBounds.also { viewport ->
+                    if (paired && attempt == 1) {
+                        check(menuPosition(viewport) == startPosition) {
+                            "Catalog $direction did not start at the expected menu boundary $startPosition"
+                        }
+                    }
+                }
             }
-            val upper = bounds.top + bounds.height() / 4
-            val lower = bounds.bottom - bounds.height() / 4
+            // Both paired runs use a short drag into the list and a longer drag to its end.
+            // Clamping at the boundary gives the return gesture an exact starting position.
+            val inset = when {
+                !paired -> bounds.height() / 4
+                attempt == 1 -> bounds.height() / 3
+                else -> bounds.height() / 10
+            }
+            val upper = bounds.top + inset
+            val lower = bounds.bottom - inset
             val start = if (forwards) lower else upper
             val end = if (forwards) upper else lower
             val x = bounds.centerX()
-            val steps = 32
+            val steps = when {
+                !paired -> 32
+                attempt == 1 -> 64
+                else -> 96
+            }
             assertTrue(scrollDiagnostics.observe(direction, attempt, "swipe") {
                 device.swipe(x, start, x, end, steps)
             })
             scrollDiagnostics?.swipe(direction, attempt, bounds, x, start, x, end, steps)
-            scrollDiagnostics.observe(direction, attempt, "idle") { device.waitForIdle(350) }
+            scrollDiagnostics.observe(direction, attempt, "idle") {
+                if (paired) instrumentation.uiAutomation.waitForIdle(350, waitMs)
+                else device.waitForIdle(350)
+            }
             val reached = scrollDiagnostics.observe(direction, attempt, "target", resultFlag = { it?.isEmpty == false }) {
-                device.findObject(selector)?.visibleBounds
+                if (!paired) {
+                    device.findObject(selector)?.visibleBounds
+                } else {
+                    val expected = if (attempt == 1) MenuPosition.BETWEEN else endPosition
+                    val position = menuPosition(bounds)
+                    check(position == expected) {
+                        "Catalog $direction drag $attempt expected $expected but found $position"
+                    }
+                    if (position == endPosition) {
+                        device.awaitVisualNode(selector, waitMs, "fully visible '$label' at $endPosition") {
+                            val row = it.visibleBounds
+                            bounds.contains(row) && row.top > bounds.top && row.bottom < bounds.bottom
+                        }.visibleBounds
+                    } else null
+                }
             }
             if (reached != null && !reached.isEmpty) {
                 scrollDiagnostics?.reachedTarget(direction, label, reached)
