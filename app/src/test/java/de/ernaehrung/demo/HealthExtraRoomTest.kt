@@ -184,6 +184,77 @@ class HealthExtraRoomTest {
         assertEquals(2, extra.reads)
     }
 
+    @Test fun energyCoverageKeepsExactFourteenAndTwentyEightDayWindowsAcrossTheLongBerlinDay(): Unit = runBlocking {
+        clock = Instant.parse("2025-11-03T14:00:00Z").toEpochMilli()
+        val end = LocalDate.parse("2025-11-02")
+        val longDay = LocalDate.parse("2025-10-26")
+        val firstOfFourteen = end.minusDays(13)
+        val beforeFourteen = firstOfFourteen.minusDays(1)
+        val firstOfTwentyEight = end.minusDays(27)
+        val beforeTwentyEight = firstOfTwentyEight.minusDays(1)
+        val knownZero = store.rememberProduct("long-day-zero", ProductInput("Synthetic zero energy", energyKcal = 0.0))
+        val unknownEnergy = store.rememberProduct("long-day-unknown", ProductInput("Synthetic unknown energy"))
+        val boundaryDays = listOf(end.plusDays(1), end, firstOfFourteen, beforeFourteen, firstOfTwentyEight, beforeTwentyEight)
+        for (day in boundaryDays) {
+            val date = day.toString()
+            store.consume("boundary-meal-$date", ConsumptionInput(knownZero, date, "Synthetic meal", 100_000), true)
+            store.setDayStatus("boundary-confirm-$date", date, DayStatus.COMPLETE, store.dayNutrition(date).snapshot, true)
+            store.saveBodyMeasurement("boundary-weight-$date",
+                BodyMeasurementInput(BodyMetric.WEIGHT, "72.5", date, method = BodyMethod.SCALE), null, true)
+        }
+        val partialEnergy = end.minusDays(1)
+        val partialDate = partialEnergy.toString()
+        store.consume("partial-known", ConsumptionInput(knownZero, partialDate, "Synthetic meal", 100_000), true)
+        store.consume("partial-unknown", ConsumptionInput(unknownEnergy, partialDate, "Synthetic meal", 100_000), true)
+        store.setDayStatus("partial-confirm", partialDate, DayStatus.COMPLETE, store.dayNutrition(partialDate).snapshot, true)
+        val unconfirmed = end.minusDays(2)
+        store.consume("unconfirmed-known", ConsumptionInput(knownZero, unconfirmed.toString(), "Synthetic meal", 100_000), true)
+
+        val extra = SyntheticExtraSource().apply {
+            response = { query ->
+                // A minute on each side of the actual 25-hour Berlin day.
+                val interval = syntheticExtraRecord(query, HealthExtraKind.ACTIVE_ENERGY).copy(
+                    startAt = Instant.parse("2025-10-25T21:59:00Z").toEpochMilli(),
+                    endAt = Instant.parse("2025-10-26T23:01:00Z").toEpochMilli())
+                HealthExtraSnapshot(query = query, capturedAt = query.requestedAt, records = listOf(interval))
+            }
+        }
+        enable(extra, s = HealthExtraSelection(setOf(HealthExtraKind.ACTIVE_ENERGY)))
+        store.syncHealthExtra("long-day-coverage", extra)
+        val goalDraft = NutritionGoalDraftInput(null, end.plusDays(1).toString(), "Synthetic personal goal",
+            listOf(NutritionGoalRange(Nutrient.ENERGY, "1800", "2100")))
+        val proposal = requireNotNull(store.proposeNutritionGoals("coverage-goal-draft", goalDraft, true).versionId)
+        val goal = store.confirmNutritionGoals("coverage-goal-confirm", proposal, store.readNutritionGoals().versionBinding(proposal), true)
+        val goalsBefore = store.readNutritionGoals()
+        assertNotNull(goal.versionId)
+        assertEquals(goal.versionId, goalsBefore.active(end.plusDays(1).toString(), clock)?.id)
+        val operationsBefore = store.operations().first()
+
+        val fourteen = store.watchFitnessEnergyCoverage(end, EnergyCoveragePeriod.DAYS_14).first()
+        val twentyEight = store.watchFitnessEnergyCoverage(end, EnergyCoveragePeriod.DAYS_28).first()
+        assertEquals(List(14) { end.minusDays(it.toLong()) }, fourteen.map { it.date })
+        assertEquals(List(28) { end.minusDays(it.toLong()) }, twentyEight.map { it.date })
+        assertEquals(fourteen, twentyEight.take(14))
+        assertEquals(listOf(end, firstOfFourteen), fourteen.filter { it.completeIntake }.map { it.date })
+        assertEquals(listOf(end, firstOfFourteen, beforeFourteen, firstOfTwentyEight),
+            twentyEight.filter { it.completeIntake }.map { it.date })
+        assertEquals(twentyEight.filter { it.completeIntake }.map { it.date },
+            twentyEight.filter { it.weightMeasurements == 1 }.map { it.date })
+        assertEquals(0, fourteen.first().foodEnergy.knownAmount?.signum())
+        val byDate = fourteen.associateBy { it.date }
+        assertEquals(DayStatus.COMPLETE, byDate.getValue(partialEnergy).diaryStatus)
+        assertEquals(1, byDate.getValue(partialEnergy).foodEnergy.missingCount)
+        assertEquals(DayStatus.PARTIAL, byDate.getValue(unconfirmed).diaryStatus)
+        assertTrue(byDate.getValue(unconfirmed).foodEnergy.complete)
+        assertEquals(25 * 3_600_000L, byDate.getValue(longDay).activityCoverage.dayMillis)
+        assertEquals(25 * 3_600_000L, byDate.getValue(longDay).activityCoverage.coveredMillis)
+        assertEquals(60_000L, byDate.getValue(longDay.minusDays(1)).activityCoverage.coveredMillis)
+        assertEquals(60_000L, byDate.getValue(longDay.plusDays(1)).activityCoverage.coveredMillis)
+        assertEquals(goalsBefore, store.readNutritionGoals())
+        assertEquals(operationsBefore, store.operations().first())
+        assertEquals(1, extra.reads)
+    }
+
     @Test fun stoppedOrChangedConsentDuringReadRejectsLatePayloadAndNewerSuccessSurvivesFailure(): Unit = runBlocking {
         val p = SyntheticExtraSource(); enable(p)
         p.onRead = { store.authorizeHealthExtra("stop", null, p, true) }
