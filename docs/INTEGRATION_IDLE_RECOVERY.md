@@ -2,7 +2,12 @@
 
 **Wiederaufnahmestand.** Maßgeblich ist der jüngste Kontrollpunkt unmittelbar unter dieser Einleitung; die älteren Einträge bleiben als Chronik erhalten. Die laufende Produktübersicht steht in [NOW](NOW.md), die offenen Kriterien in der [Qualitätsmatrix](QUALITY_MATRIX.md). Ein vorhandener Branch belegt gesicherte Arbeit. Vor der nächsten Zuweisung separat klären, ob der frühere Besitzer noch daran arbeitet.
 
-## Jüngster Kontrollpunkt — gemeinsamer Prüfkandidat #336
+## Jüngster Kontrollpunkt — gemeinsamer Prüfkandidat #337
+
+- Entwurf #337 eingefroren auf `be44027069ebd8993d5731e7b4de4254159ed449`. Der Git-Baum `a1922209e8d707cf406d2deada24ac4e8517fdf4` stimmt mit dem lokalen Mergebaum gegen Main `e56afef002d073b7e5521899df8ed1ffd838fdeb` überein. Unabhängige Sichtung des Tagebuch-Frames 677 und der Datenqualitäts-Frames 351→370 bestätigt Zielbild, reale Gesten und unveränderte Fachprüfungen in den fokussierten Originalen unter `abbe28dd`. [PR #337](https://github.com/ecora2003-max/Ernaerungsgedaechnis/pull/337)
+- Planprüfung grün. Exakt gestartete Gesamtprüfungen umfassen [Host](https://github.com/ecora2003-max/Ernaerungsgedaechnis/actions/runs/46887296111), [Geräte samt API26/API35, Neustart und Neuinstallation](https://github.com/ecora2003-max/Ernaerungsgedaechnis/actions/runs/46887296070), [17 animierte Szenarien samt Kaltstart und Rendervergleich](https://github.com/ecora2003-max/Ernaerungsgedaechnis/actions/runs/46887297277) sowie [Händler](https://github.com/ecora2003-max/Ernaerungsgedaechnis/actions/runs/46887296155).
+
+## Voriger Kontrollpunkt — gemeinsamer Prüfkandidat #336
 
 - Entwurf #336 eingefroren auf `b2b51321a203988e3e5f273f2a3bb1e304d5715b`. Baum `e3ad53b3b60104f791b63c28f21e21a2b94c093a` ist identisch mit dem lokal gebildeten Mergebaum gegen Main `e56afef002d073b7e5521899df8ed1ffd838fdeb`. [PR #336](https://github.com/ecora2003-max/Ernaerungsgedaechnis/pull/336)
 - Auf exakt #336 sind Plan, 1159 Hostfälle und 20 Migrationen sowie 9/9 Händlerfälle grün. 473 Angebots-/Preiszeilen aus acht positiven Quellenprofilen, Netto weiter HTTP403. Die Originale 15505273518 und 15504399678 samt SHA-256 und CRC verifiziert. [Host](https://github.com/ecora2003-max/Ernaerungsgedaechnis/actions/runs/46679411983) · [Händler](https://github.com/ecora2003-max/Ernaerungsgedaechnis/actions/runs/46679411660)
