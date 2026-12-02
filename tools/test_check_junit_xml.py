@@ -89,7 +89,7 @@ class JunitAuditTest(unittest.TestCase):
         with patch.object(check, "MIN_HOST_CASES", 1119):
             earlier = check.required_host_cases(20)
             later = check.required_host_cases(21)
-        self.assertEqual(40, len(later - earlier))
+        self.assertEqual(41, len(later - earlier))
         exact_migration = (MIGRATION, "upgradeFromPublishedV20PreservesSelfLinkedMealsAllocationsAndOriginalRetryAfterRollback")
         self.assertIn(exact_migration, later)
         self.assertIn(("de.ernaehrung.demo.BackupRoomTest",
