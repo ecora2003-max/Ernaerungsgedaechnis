@@ -63,6 +63,10 @@ class VisualRuntimeOnDeviceTest {
             if (node.packageName?.toString() == target.packageName && node.isVisibleToUser && node.isScrollable) {
                 val bounds = Rect().also(node::getBoundsInScreen)
                 if (bounds == viewport) {
+                    // The cached node can still expose the actions from before the drag.
+                    if (!node.refresh() || !node.isVisibleToUser || !node.isScrollable) return null
+                    node.getBoundsInScreen(bounds)
+                    if (bounds != viewport) return null
                     val actions = node.actionList
                     val forward = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD in actions
                     val backward = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD in actions
@@ -82,6 +86,20 @@ class VisualRuntimeOnDeviceTest {
         return instrumentation.uiAutomation.rootInActiveWindow?.let(::find)
     }
 
+    private fun awaitMenuPosition(viewport: Rect, expected: MenuPosition, action: String) {
+        val deadline = SystemClock.uptimeMillis() + waitMs
+        var previous: MenuPosition? = null
+        var position: MenuPosition?
+        do {
+            position = menuPosition(viewport)
+            if (position == expected && previous == expected) return
+            previous = position
+            val remaining = deadline - SystemClock.uptimeMillis()
+            if (remaining > 0) SystemClock.sleep(minOf(50, remaining))
+        } while (SystemClock.uptimeMillis() < deadline)
+        error("Catalog $action expected $expected but found $position")
+    }
+
     private fun scrollUntil(label: String, forwards: Boolean) {
         val direction = if (forwards) "down" else "up"
         val selector = text(label)
@@ -99,9 +117,7 @@ class VisualRuntimeOnDeviceTest {
             val bounds = scrollDiagnostics.observe(direction, attempt, "scrollable") {
                 visible(By.pkg(target.packageName).scrollable(true)).visibleBounds.also { viewport ->
                     if (paired && attempt == 1) {
-                        check(menuPosition(viewport) == startPosition) {
-                            "Catalog $direction did not start at the expected menu boundary $startPosition"
-                        }
+                        awaitMenuPosition(viewport, startPosition, "$direction start")
                     }
                 }
             }
@@ -135,11 +151,8 @@ class VisualRuntimeOnDeviceTest {
                     device.findObject(selector)?.visibleBounds
                 } else {
                     val expected = if (attempt == 1) MenuPosition.BETWEEN else endPosition
-                    val position = menuPosition(bounds)
-                    check(position == expected) {
-                        "Catalog $direction drag $attempt expected $expected but found $position"
-                    }
-                    if (position == endPosition) {
+                    awaitMenuPosition(bounds, expected, "$direction drag $attempt")
+                    if (expected == endPosition) {
                         device.awaitVisualNode(selector, waitMs, "fully visible '$label' at $endPosition") {
                             val row = it.visibleBounds
                             bounds.contains(row) && row.top > bounds.top && row.bottom < bounds.bottom
