@@ -169,7 +169,7 @@ class ShoppingOnDeviceEndToEndTest {
         try {
             var store = FoodStore(db, reviewClock)
             val version = store.rememberProduct("device-tofu", ProductInput(
-                "Gerätetest-Tofu", source = Source.USER, quality = Quality.CONFIRMED,
+                "Gerätetest-Tofu", packageAmount = 100_000L, source = Source.USER, quality = Quality.CONFIRMED,
                 metadata = ProductMetadataInput("4006381333931", null, null, null)))
             val location = store.addLocation("device-kitchen", "Testkühlschrank", true)
             store.reviewStorageCapacity("device-shopping-space", StorageCapacityInput(location, null,
@@ -245,16 +245,18 @@ class ShoppingOnDeviceEndToEndTest {
             tap("Position ins Lager buchen $suffix")
             choose("Kauf-Produktversion $suffix", version)
             choose("Kauf-Lagerort $suffix", location)
-            field("Nutzbarer Zugang in g $suffix", "200")
-            field("Mengenbasis der Position $suffix", "200 g nutzbares Nettogewicht")
+            tap("Menge in Packungen erfassen $suffix")
+            field("Anzahl Packungen $suffix", "2")
+            compose.onNodeWithTag("purchase_pack_amount_${line.id}").assertTextContains("2 × 100 g = 200 g", substring = true)
             field("MHD der Kaufposition $suffix · optional", end)
-            tap("Nutzbare Menge und Einheit dieser Position geprüft $suffix")
+            tap("Nutzbaren Inhalt je Packung und Packungsanzahl geprüft $suffix")
             tap("Charge dieser Kaufposition ausdrücklich freigeben $suffix")
             field("Grund des Positionszugangs $suffix", "Tatsächlichen Inhalt geprüft")
             tap("Diesen tatsächlichen Lagerzugang bestätigen $suffix")
             tap("Kaufposition buchen $suffix")
             saved(model)
             val stock = requireNotNull(db.foodDao().receiptBooking(line.id))
+            assertEquals("Geprüfte Packungen: 2 × 100 g = 200 g", stock.basisDescription)
             val batch = db.foodDao().planningBatches().single().batch
             assertEquals(200_000L, db.foodDao().balance(batch.id))
             assertTrue(db.foodDao().allPaidPrices().isEmpty())
