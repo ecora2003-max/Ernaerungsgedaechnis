@@ -9,6 +9,7 @@ import de.ernaehrung.demo.data.offers.*
 import de.ernaehrung.demo.ui.LiveOffersViewModel
 import java.net.URI
 import java.time.Instant
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.*
@@ -168,8 +169,9 @@ class LiveOffersAuthorizationViewModelTest {
         firstGrant = firstGrant.copy(cachePermitted = false, minimumRefreshSeconds = 600)
         val db = FoodDatabase.localSandbox(context)
         val store = FoodStore(db)
+        val operation = "cooldown-review-${UUID.randomUUID()}"
         val rice = ProductInput("Eigener Reis", packageAmount = 500_000, quality = Quality.CONFIRMED)
-        val versionId = store.rememberProduct("cooldown-rice", rice)
+        val versionId = store.rememberProduct("$operation-original", rice)
         val productId = db.foodDao().allVersions().single { it.id == versionId }.productId
         val delayNextRead = AtomicBoolean(false)
         val snapshotTaken = CompletableDeferred<Unit>()
@@ -194,7 +196,7 @@ class LiveOffersAuthorizationViewModelTest {
         val challenge = CompletableDeferred<LiveArticleReviewSession.Challenge>()
         vm.prepareArticleReview(offer.id, LiveArticleReviewDraft(versionId, "Reis", 500, 1, "NET", null,
             day, day, emptyMap(), true, true, true)) { challenge.complete(it) }
-        val approved = withTimeout(10_000) { challenge.await() }
+        val approved = withTimeoutOrNull(10_000) { challenge.await() } ?: error(vm.state.value.message.orEmpty())
         vm.acceptArticleReview(approved.id, OfferArticleProof(approved.id, approved.digest, approved.nonce,
             Instant.now().toEpochMilli(), "fixture"))
         assertTrue(offer.id in idle(vm).reviewedOffers)
@@ -212,7 +214,7 @@ class LiveOffersAuthorizationViewModelTest {
         val latestVersion: String
         try {
             withTimeout(10_000) { snapshotTaken.await() }
-            latestVersion = store.rememberProduct("cooldown-rice-revised", rice.copy(packageAmount = 750_000),
+            latestVersion = store.rememberProduct("$operation-revised", rice.copy(packageAmount = 750_000),
                 productId, expectedVersionId = versionId)
             if (newerPicker) vm.loadArticleCatalog() else vm.refresh(first)
             withTimeout(10_000) { vm.state.first { offer.id !in it.reviewedOffers } }
@@ -221,7 +223,8 @@ class LiveOffersAuthorizationViewModelTest {
             olderTick?.join()
         }
         if (olderPicker || newerPicker) {
-            withTimeout(10_000) { vm.state.first { state -> state.articleCatalog.any { it.id == latestVersion } } }
+            val picker = withTimeoutOrNull(10_000) { vm.state.first { state -> state.articleCatalog.any { it.id == latestVersion } } }
+            assertNotNull("The catalog picker kept the superseded product version", picker)
             assertFalse(vm.state.value.articleCatalog.any { it.id == versionId })
         }
         assertFalse("The delayed snapshot restored the superseded article review", offer.id in vm.state.value.reviewedOffers)
