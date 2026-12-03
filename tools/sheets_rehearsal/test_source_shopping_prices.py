@@ -68,3 +68,56 @@ class ShoppingPriceTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "ordered headers"):
                     check_source_shopping_prices(self.sheets)
                 source["headers"].reverse()
+
+    def test_matching_price_and_position_can_share_a_missing_historical_version(self):
+        self.sheets = example_shopping_prices(with_article_versions=True)
+        self.sheets["Artikel"]["rows"].pop(0)  # Keep the other version of the same product.
+        # The existing two-sheet view has no article index and preserves its report.
+        legacy = check_source_shopping_prices(self.sheets)
+        self.assertEqual(1, legacy["linked_positions"])
+        self.assertNotIn("source_article_versions", legacy)
+        with self.assertRaisesRegex(ValueError, "Preise.Artikel_Version_ID: reference absent from Artikel"):
+            check_source_shopping_prices(self.sheets, with_article_versions=True)
+
+    def test_unselected_price_and_unpriced_position_each_require_an_article(self):
+        for sheet in ("Preise", "Einkauf"):
+            with self.subTest(sheet=sheet):
+                self.sheets = example_shopping_prices(with_article_versions=True)
+                self.set_cell(sheet, 1, "Artikel_Version_ID", "synthetic-absent")
+                with self.assertRaisesRegex(ValueError, f"{sheet}.Artikel_Version_ID: reference absent from Artikel"):
+                    check_source_shopping_prices(self.sheets, with_article_versions=True)
+
+    def test_article_versions_preserve_history_missing_price_and_input_order(self):
+        self.sheets = example_shopping_prices(with_article_versions=True)
+        report = check_source_shopping_prices(self.sheets, with_article_versions=True)
+        self.assertEqual(2, report["source_article_versions"])
+        self.assertEqual(1, report["linked_positions"])
+        self.assertEqual(1, report["positions_without_price_id"])
+        self.assertEqual(2, report["uninterpreted_nonempty_cells"]["Artikel"]["Name"])
+        self.assertNotIn("synthetic-", json.dumps(report))
+        for source in self.sheets.values():
+            source["rows"].reverse()
+        before = copy.deepcopy(self.sheets)
+        for _ in range(2):
+            self.assertEqual(report, check_source_shopping_prices(self.sheets, with_article_versions=True))
+        self.assertEqual(before, self.sheets)
+
+    def test_three_sheet_mode_requires_the_original_article_header(self):
+        with self.assertRaisesRegex(ValueError, "Artikel: expected verified ordered headers"):
+            check_source_shopping_prices(self.sheets, with_article_versions=True)
+        self.sheets = example_shopping_prices(with_article_versions=True)
+        for source in self.sheets.values():
+            source["rows"].clear()
+        report = check_source_shopping_prices(self.sheets, with_article_versions=True)
+        self.assertEqual(0, report["source_article_versions"])
+        self.sheets["Artikel"]["headers"].reverse()
+        with self.assertRaisesRegex(ValueError, "Artikel: expected verified ordered headers"):
+            check_source_shopping_prices(self.sheets, with_article_versions=True)
+
+    def test_ambiguous_or_malformed_article_versions(self):
+        for value in ("01", None, 1, " 1"):
+            with self.subTest(value=value):
+                self.sheets = example_shopping_prices(with_article_versions=True)
+                self.set_cell("Artikel", 1, "Artikel_Version_ID", value)
+                with self.assertRaisesRegex(ValueError, "Artikel.Artikel_Version_ID"):
+                    check_source_shopping_prices(self.sheets, with_article_versions=True)
