@@ -12,6 +12,7 @@ import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.SoftwareKeyboardController
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.lifecycle.viewModelScope
@@ -59,6 +60,14 @@ class RecognitionOnDeviceTest {
         fun tap(label: String) {
             compose.onNodeWithText(label).performScrollTo().assertIsDisplayed().performClick()
         }
+        fun openLine(number: Int) {
+            val picker = "Produktvorschlag der Bonposition $number"
+            compose.onNodeWithTag(picker).assertDoesNotExist()
+            // Activate the actual fold action while IME insets can still move its touch coordinates.
+            compose.onNodeWithText("Bonposition $number prüfen").performScrollTo().assertIsDisplayed()
+                .assertHasClickAction().performSemanticsAction(SemanticsActions.OnClick)
+            compose.waitUntil(5_000) { compose.onAllNodesWithTag(picker).fetchSemanticsNodes().size == 1 }
+        }
         fun edit(label: String, value: String) {
             compose.onNodeWithText(label).performScrollTo().performTextReplacement(value)
             compose.runOnUiThread { keyboard?.hide(); focus?.clearFocus(force = true) }
@@ -83,7 +92,7 @@ class RecognitionOnDeviceTest {
                 compose.waitUntil(25_000) { model.recognition.value.data?.scans?.any { it.scan.operationId == scan } == true }
                 tap("Bonentwurf prüfen $scan")
                 compose.waitUntil(25_000) { model.receiptReview.value.review?.matches?.getOrNull(1)?.reusableVersionId == oats }
-                tap("Bonposition 1 prüfen")
+                openLine(1)
                 compose.onNodeWithTag(firstPicker).performScrollTo().performClick()
                 compose.onNodeWithTag("choose_$tofu").performScrollTo().performClick()
                 compose.onNodeWithTag(firstPicker).assertTextContains("Testtofu · v1 · ${tofu.take(8)}")
@@ -92,7 +101,7 @@ class RecognitionOnDeviceTest {
                 edit("Geprüfte Positionsbezeichnung 1", "Reis")
                 compose.onNodeWithTag(firstPicker).assertTextContains("Produktversion ungeklärt")
                 compose.onNodeWithText("Gedruckte Mengenangabe: 200 g · Lagerbasis bleibt ungeklärt").assertDoesNotExist()
-                tap("Bonposition 2 prüfen")
+                openLine(2)
                 compose.onNodeWithTag("Produktvorschlag der Bonposition 2")
                     .assertTextContains("Testhafer · v1 · ${oats.take(8)}")
                 assertEquals(before, db.foodDao().operationCount())
