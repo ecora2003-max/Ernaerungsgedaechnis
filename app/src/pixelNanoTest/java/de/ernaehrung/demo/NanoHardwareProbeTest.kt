@@ -65,6 +65,8 @@ class NanoHardwareProbeTest {
                 "Pixel must be manually unlocked"
             }
         }
+        // Wireless ADB is sufficient for the read-only SDK readiness query.
+        val requireOfflineInference = action == "inference"
         val network = requireNotNull(target.getSystemService(ConnectivityManager::class.java))
         val observedNetwork = AtomicBoolean(false)
         val listener = object : ConnectivityManager.NetworkCallback() {
@@ -72,13 +74,16 @@ class NanoHardwareProbeTest {
         }
         @Suppress("DEPRECATION")
         fun requireOffline() {
+            if (!requireOfflineInference) return
             check(!observedNetwork.get() && network.activeNetwork == null && network.allNetworks.isEmpty()) {
                 "Disconnect networks manually before the local probe"
             }
         }
         requireUnlocked()
         requireOffline()
-        network.registerNetworkCallback(NetworkRequest.Builder().clearCapabilities().build(), listener)
+        if (requireOfflineInference) {
+            network.registerNetworkCallback(NetworkRequest.Builder().clearCapabilities().build(), listener)
+        }
         try {
             val intent = Intent().setClassName(subject, Activity::class.java.name)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
@@ -128,7 +133,7 @@ class NanoHardwareProbeTest {
                 runner.runOnMainSync { activity.finishAndRemoveTask() }
             }
         } finally {
-            network.unregisterNetworkCallback(listener)
+            if (requireOfflineInference) network.unregisterNetworkCallback(listener)
         }
     }
 
