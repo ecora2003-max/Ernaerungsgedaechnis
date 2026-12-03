@@ -98,17 +98,21 @@ internal class NanoRecipeEngine(private val factory: (Boolean) -> NanoRuntime = 
             if (limit !in 512..1_000_000) throw DirectModelFailure("UNKNOWN_TOKEN_LIMIT")
             val output = minOf(2048, limit / 2)
             requireCurrentRequest()
-            val input = client.countTokens(request.nanoPrompt, output).awaitDirect()
+            val fast = mode == DirectRecipeMode.NANO4_FAST
+            val prompt = if (fast) request.nano4FastPrompt else request.nanoPrompt
+            val input = client.countTokens(prompt, output).awaitDirect()
             if (input < 0 || input.toLong() + output > limit) throw DirectModelFailure("REQUEST_TOO_LARGE")
             requireCurrentRequest()
-            val reply = client.generate(request.nanoPrompt, output).awaitDirect()
+            val fastCall = if (fast) NanoRecipeExchange.FastCall.start(request, client, output) else null
+            val reply = (fastCall?.pending ?: client.generate(prompt, output)).awaitDirect()
             if (!reply.complete) throw DirectModelFailure("INCOMPLETE_REPLY")
             if (client.modelName().awaitDirect() != name) throw DirectModelFailure("MODEL_CHANGED")
             requireCurrentRequest()
             val receivedAt = now()
             val response = try {
                 withContext(Dispatchers.Default) {
-                    NanoRecipeExchange.response(request, reply.text, receivedAt)
+                    if (fastCall != null) fastCall.response(reply, receivedAt)
+                    else NanoRecipeExchange.response(request, reply.text, receivedAt)
                 }
             } catch (rejected: NanoRecipeExchange.Rejected) {
                 throw DirectModelFailure("NANO_REPLY_${rejected.reason.name}")

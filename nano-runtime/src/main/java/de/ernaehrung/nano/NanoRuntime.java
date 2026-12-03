@@ -26,10 +26,14 @@ public final class NanoRuntime implements AutoCloseable {
         public final String text;
         public final boolean complete;
         public final Integer finishCode;
-        Reply(String text, Integer finishCode) {
+        private final Object localCall;
+        Reply(String text, Integer finishCode) { this(text, finishCode, null); }
+        Reply(String text, Integer finishCode, Object localCall) {
+            this.localCall = localCall;
             this.text = text; this.finishCode = finishCode;
             this.complete = finishCode != null && finishCode == Candidate.FinishReason.STOP;
         }
+        public boolean belongsTo(Object call) { return call != null && localCall == call; }
         @Override public String toString() { return "NanoReply(content redacted)"; }
     }
     public NanoRuntime(boolean previewFast) {
@@ -78,12 +82,19 @@ public final class NanoRuntime implements AutoCloseable {
         return map(client.countTokens(request(prompt, outputTokens)), value -> value.getTotalTokens());
     }
     public CompletableFuture<Reply> generate(String prompt, int outputTokens) {
+        return generateForCall(prompt, outputTokens, null);
+    }
+    public CompletableFuture<Reply> generateBound(String prompt, int outputTokens, Object localCall) {
+        return generateForCall(prompt, outputTokens, java.util.Objects.requireNonNull(localCall));
+    }
+    private CompletableFuture<Reply> generateForCall(String prompt, int outputTokens, Object localCall) {
+        // This reference stays in this future's callback and never enters the model request.
         return map(client.generateContent(request(prompt, outputTokens)), response -> {
             if (response.getCandidates().size() != 1) throw new Failure("AMBIGUOUS_REPLY");
             Candidate candidate = response.getCandidates().get(0);
             String text = candidate.getText();
             if (text == null || text.trim().isEmpty() || text.length() > 262144) throw new Failure("REPLY_LIMIT");
-            return new Reply(text, candidate.getFinishReason());
+            return new Reply(text, candidate.getFinishReason(), localCall);
         });
     }
     public CompletableFuture<Void> download(LongConsumer progress) {

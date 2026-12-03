@@ -237,7 +237,8 @@ internal fun RecipeAiExchangePanel(
             val localNano = directState.mode != DirectRecipeMode.CLOUD
             if (localNano) {
                 Text("Diesen Auftrag verarbeitet die gewählte Nano-Variante auf dem Gerät.")
-                OutlinedTextField(request.nanoPrompt, {}, readOnly = true,
+                val nanoPrompt = if (directState.mode == DirectRecipeMode.NANO4_FAST) request.nano4FastPrompt else request.nanoPrompt
+                OutlinedTextField(nanoPrompt, {}, readOnly = true,
                     modifier = Modifier.fillMaxWidth().testTag("recipe_ai_nano_prompt"),
                     label = { Text("Vorbereitete Nano-Anfrage prüfen") }, minLines = 4, maxLines = 10)
             } else {
