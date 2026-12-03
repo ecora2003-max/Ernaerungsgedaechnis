@@ -4,6 +4,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
     id("com.google.devtools.ksp")
 }
+val pixelUiSmoke = providers.gradleProperty("egPixelUiSmoke").orNull == "true"
+
 android {
     namespace="de.ernaehrung.demo"
     compileSdk=36
@@ -14,7 +16,8 @@ android {
         versionCode=14
         versionName="0.14.0"
         manifestPlaceholders["appLabel"] = "Ernährung · Demo"
-        testInstrumentationRunner="de.ernaehrung.demo.SyntheticPersistenceInstrumentation"
+        testInstrumentationRunner = if (pixelUiSmoke) "androidx.test.runner.AndroidJUnitRunner"
+            else "de.ernaehrung.demo.SyntheticPersistenceInstrumentation"
     }
     compileOptions { sourceCompatibility=JavaVersion.VERSION_17;targetCompatibility=JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget="17" }
@@ -23,7 +26,11 @@ android {
         getByName("debug") {
             // Explicit isolated hardware-test build; never replaces the user's
             // installed sandbox or its signing identity/data. Default unchanged.
-            if (providers.gradleProperty("egWatchSpike").orNull == "true") {
+            if (pixelUiSmoke) {
+                check(providers.gradleProperty("egWatchSpike").orNull != "true") { "Select one isolated test package" }
+                applicationIdSuffix = ".localrunner.ui"
+                manifestPlaceholders["appLabel"] = "EG · Pixel UI-Test"
+            } else if (providers.gradleProperty("egWatchSpike").orNull == "true") {
                 applicationIdSuffix = ".watchspike"
                 manifestPlaceholders["appLabel"] = "EG · Watch-Test"
             }
@@ -39,6 +46,14 @@ android {
     sourceSets["test"].java.srcDir("src/sharedTest/java")
     sourceSets["androidTest"].java.srcDir("src/sharedTest/java")
     sourceSets["androidTest"].assets.srcDir("schemas")
+    if (pixelUiSmoke) {
+        sourceSets["debug"].manifest.srcFile("src/pixelUiTest/subject/AndroidManifest.xml")
+        sourceSets["androidTest"].apply {
+            java.setSrcDirs(listOf("src/pixelUiTest/java"))
+            assets.setSrcDirs(emptyList<String>())
+            manifest.srcFile("src/pixelUiTest/AndroidManifest.xml")
+        }
+    }
 }
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }
 dependencies {
