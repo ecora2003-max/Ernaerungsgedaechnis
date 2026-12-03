@@ -4,10 +4,11 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
     id("com.google.devtools.ksp")
 }
+val pixelNanoRecipeUi = providers.gradleProperty("egPixelNanoRecipeUi").orNull == "true"
 val pixelNanoProbe = providers.gradleProperty("egPixelNanoProbe").orNull == "true"
 val pixelUiSmoke = providers.gradleProperty("egPixelUiSmoke").orNull == "true"
 
-check(!pixelNanoProbe || (!pixelUiSmoke && providers.gradleProperty("egWatchSpike").orNull != "true")) {
+check(listOf(pixelNanoRecipeUi, pixelNanoProbe, pixelUiSmoke, providers.gradleProperty("egWatchSpike").orNull == "true").count { it } <= 1) {
     "Select one isolated hardware profile"
 }
 
@@ -21,7 +22,7 @@ android {
         versionCode=14
         versionName="0.14.0"
         manifestPlaceholders["appLabel"] = "Ernährung · Demo"
-        testInstrumentationRunner = if (pixelUiSmoke || pixelNanoProbe) "androidx.test.runner.AndroidJUnitRunner"
+        testInstrumentationRunner = if (pixelUiSmoke || pixelNanoProbe || pixelNanoRecipeUi) "androidx.test.runner.AndroidJUnitRunner"
             else "de.ernaehrung.demo.SyntheticPersistenceInstrumentation"
     }
     compileOptions { sourceCompatibility=JavaVersion.VERSION_17;targetCompatibility=JavaVersion.VERSION_17 }
@@ -31,7 +32,10 @@ android {
         getByName("debug") {
             // Explicit isolated hardware-test build; never replaces the user's
             // installed sandbox or its signing identity/data. Default unchanged.
-            if (pixelNanoProbe) {
+            if (pixelNanoRecipeUi) {
+                applicationIdSuffix = ".localrunner.nanorecipeui"
+                manifestPlaceholders["appLabel"] = "EG · Pixel Rezept-KI-Test"
+            } else if (pixelNanoProbe) {
                 applicationIdSuffix = ".localrunner.nano"
                 manifestPlaceholders["appLabel"] = "EG · Pixel Nano-Test"
             } else if (pixelUiSmoke) {
@@ -54,11 +58,19 @@ android {
     sourceSets["test"].java.srcDir("src/sharedTest/java")
     sourceSets["androidTest"].java.srcDir("src/sharedTest/java")
     sourceSets["androidTest"].assets.srcDir("schemas")
-    if (pixelUiSmoke || pixelNanoProbe) {
-        val profile = if (pixelNanoProbe) "pixelNanoTest" else "pixelUiTest"
+    if (pixelUiSmoke || pixelNanoProbe || pixelNanoRecipeUi) {
+        val profile = when {
+            pixelNanoRecipeUi -> "pixelNanoRecipeUiTest"
+            pixelNanoProbe -> "pixelNanoTest"
+            else -> "pixelUiTest"
+        }
+        if (pixelNanoRecipeUi) {
+            sourceSets["test"].java.srcDirs("src/$profile/shared", "src/$profile/unit")
+        }
         sourceSets["debug"].manifest.srcFile("src/$profile/subject/AndroidManifest.xml")
         sourceSets["androidTest"].apply {
             java.setSrcDirs(listOf("src/$profile/java"))
+            if (pixelNanoRecipeUi) java.srcDir("src/$profile/shared")
             assets.setSrcDirs(emptyList<String>())
             manifest.srcFile("src/pixelUiTest/AndroidManifest.xml")
         }
