@@ -174,9 +174,9 @@ class VisualApkTest(unittest.TestCase):
         self.assertIn("retention-days: 7", build)
         self.assertIn("permissions:\n  contents: read\n", build)
         self.assertNotIn("github-token:", consumers)
-        self.assertIn('["catalog","backup","fitness"{0}{1}{2}{3}{4}{5}{6}{7}{8}{9}{10}{11}{12}{13}]', consumers)
+        self.assertIn('["catalog","backup","fitness"{0}{1}{2}{3}{4}{5}{6}{7}{8}{9}{10}{11}{12}{13}{14}]', consumers)
         for marker in ("[ime-scroll]", "[body-correction]", "[workout-history]",
-                       "[planning-shopping]", "[receipt-review]", "[recipe-checkpoint]", "[nutrition-diary]", "[shopping-budget-unresolved]", "[data-quality-handoff]", "[recipe-piece-review]", "[timed-fefo-meal]", "[home-tasks]", "[barcode-history]", "[unidentified-meal]"):
+                       "[planning-shopping]", "[receipt-review]", "[recipe-checkpoint]", "[nutrition-diary]", "[shopping-budget-unresolved]", "[data-quality-handoff]", "[recipe-piece-review]", "[timed-fefo-meal]", "[home-tasks]", "[barcode-history]", "[unidentified-meal]", "[body-raw-source]"):
             self.assertIn(marker, consumers)
         self.assertIn("inputs.startup_diagnostic", diagnostic)
         self.assertIn("inputs.trace_cold_start", diagnostic)
