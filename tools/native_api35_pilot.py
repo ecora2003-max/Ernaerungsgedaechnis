@@ -19,7 +19,9 @@ DEVICE = OUTPUT / "device-diagnostics"
 JUNIT = OUTPUT / "androidTest-results/connected"
 SHARDS = ("shard-1", "shard-2", "shard-3")
 LANES = ("control", *SHARDS)
-RESTART_LANES = ("control", "shard-1")
+PREFLIGHT = "preflight"
+PREFLIGHT_CLASS = "de.ernaehrung.demo.RecipeLibraryOnDeviceTest"
+RESTART_LANES = ("control", "shard-1", PREFLIGHT)
 PLAN = Path("tools/native_api35_shards.json")
 SCOPE = ("subjectApkSha256", "testApkSha256")
 APK_FILES = tuple(item for apk in APKS.values()
@@ -66,6 +68,10 @@ def selections(plan=PLAN):
     required_classes = {case.split("#", 1)[0] for case in REQUIRED_API35_CASES}
     require(required_classes <= seen, "Shard plan omits currently required API 35 classes")
     return {"control": "", **{name: ",".join(classes[name]) for name in SHARDS}}
+
+
+def lane_selection(lane):
+    return PREFLIGHT_CLASS if lane == PREFLIGHT else selections()[lane]
 
 
 def apks(root):
@@ -250,7 +256,7 @@ def seal(bundle, guard, evidence, lane):
     manifest = check_staged(bundle, guard)
     hashes = pair_hashes(manifest)
     result, reports, _ = verify_suite(DEVICE / "instrumentation-suite.json", JUNIT,
-                                       context(), selections()[lane], hashes, original=True)
+                                       context(), lane_selection(lane), hashes, original=True)
     if lane in RESTART_LANES:
         verify_restart(DEVICE, result, hashes)
     evidence.mkdir(exist_ok=False, parents=True)
@@ -344,15 +350,15 @@ def main():
         if name in ("seal", "aggregate"):
             subparser.add_argument("evidence", type=Path)
         if name == "seal":
-            subparser.add_argument("lane", choices=LANES)
+            subparser.add_argument("lane", choices=(*LANES, PREFLIGHT))
         if name == "aggregate":
             subparser.add_argument("archive_index", type=Path)
             subparser.add_argument("summary", type=Path)
-    sub.add_parser("selection").add_argument("lane", choices=LANES)
+    sub.add_parser("selection").add_argument("lane", choices=(*LANES, PREFLIGHT))
     sub.add_parser("index").add_argument("evidence", type=Path)
     args = parser.parse_args()
     if args.action == "selection":
-        print(selections()[args.lane])
+        print(lane_selection(args.lane))
     else:
         command = {"build": build, "stage": stage, "check-staged": check_staged,
                    "seal": seal, "index": index, "aggregate": aggregate}

@@ -26,11 +26,12 @@ mkdir -p "$evidence"
 export EG_ANDROID_TEST_CLASS
 EG_ANDROID_TEST_CLASS=$(python3 tools/native_api35_pilot.py selection "$EG_PILOT_LANE")
 python3 tools/native_api35_pilot.py check-staged "$bundle" "$guard"
+chmod -R a-w app/build/outputs/apk
 EG_NATIVE_PILOT_PREBUILT=true python3 tools/runner_resource_observation.py device-suite \
   "$evidence/runner-resource/device-suite.json" -- bash tools/run_android_device_tests.sh
 python3 tools/native_api35_pilot.py check-staged "$bundle" "$guard"
 
-if [[ "$EG_PILOT_LANE" == control || "$EG_PILOT_LANE" == shard-1 ]]; then
+if [[ "$EG_PILOT_LANE" == control || "$EG_PILOT_LANE" == shard-1 || "$EG_PILOT_LANE" == preflight ]]; then
   subject=app/build/outputs/apk/debug/app-debug.apk
   test_apk=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
   python3 tools/check_published_source_test_assets.py "$subject" "$test_apk" "$evidence/published-source-assets.json"

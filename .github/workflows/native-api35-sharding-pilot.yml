@@ -84,7 +84,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lane: [control, shard-1, shard-2, shard-3]
+        lane: ${{ fromJSON(contains(github.event.pull_request.body, '[native-api35-preflight-only]') && '["preflight"]' || '["control","shard-1","shard-2","shard-3"]') }}
     env:
       EG_PILOT_LANE: ${{ matrix.lane }}
       EG_PILOT_ARTIFACT_ID: ${{ needs.build-apks.outputs.artifact-id }}
@@ -165,7 +165,7 @@ jobs:
   compare:
     name: Verify pilot equivalence and report measured time (experimental)
     needs: [build-apks, lanes]
-    if: ${{ always() && needs.build-apks.result != 'skipped' }}
+    if: ${{ always() && needs.build-apks.result != 'skipped' && !contains(github.event.pull_request.body, '[native-api35-preflight-only]') }}
     permissions:
       contents: read
       actions: read

@@ -4,7 +4,7 @@ import tempfile
 import unittest
 
 from android_device_suite_evidence import read_cases
-from native_api35_pilot import (APKS, LANES, PLAN, SHARDS, apks, artifact_index, digest, read,
+from native_api35_pilot import (APKS, LANES, PLAN, PREFLIGHT, SHARDS, apks, artifact_index, digest, lane_selection, read,
                                  read_bundle, selections, verify_restart, verify_suite, verify_union, write_json)
 
 
@@ -24,6 +24,8 @@ class NativePilotTest(unittest.TestCase):
         expected = selections()
         self.assertEqual(expected["control"], "")
         self.assertEqual(set(expected), set(LANES))
+        self.assertEqual(lane_selection(PREFLIGHT), "de.ernaehrung.demo.RecipeLibraryOnDeviceTest")
+        self.assertNotIn(PREFLIGHT, expected)
         invalid = read(PLAN)
         invalid["shards"]["shard-1"].append(invalid["shards"]["shard-2"][0])
         path = self.root / "plan.json"
