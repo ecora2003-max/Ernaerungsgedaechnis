@@ -9,6 +9,7 @@ import de.ernaehrung.demo.data.offers.*
 import de.ernaehrung.demo.ui.LiveOffersViewModel
 import java.net.URI
 import java.time.Instant
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
@@ -149,6 +150,84 @@ class LiveOffersAuthorizationViewModelTest {
         } finally {
             collector.cancelAndJoin()
         }
+    }
+
+    @Test fun olderTickCannotRestoreArticleReviewAfterCooldownClickFindsNewProductVersion(): Unit = runBlocking {
+        assertOverlappingArticleReads(olderPicker = false, newerPicker = false)
+    }
+
+    @Test fun slowCatalogPickerShowsTheNewVersionFoundByTheCooldownClick(): Unit = runBlocking {
+        assertOverlappingArticleReads(olderPicker = true, newerPicker = false)
+    }
+
+    @Test fun olderTickCannotRestoreArticleReviewAfterExplicitPickerFindsNewVersion(): Unit = runBlocking {
+        assertOverlappingArticleReads(olderPicker = false, newerPicker = true)
+    }
+
+    private suspend fun assertOverlappingArticleReads(olderPicker: Boolean, newerPicker: Boolean) = coroutineScope {
+        firstGrant = firstGrant.copy(cachePermitted = false, minimumRefreshSeconds = 600)
+        val db = FoodDatabase.localSandbox(context)
+        val store = FoodStore(db)
+        val rice = ProductInput("Eigener Reis", packageAmount = 500_000, quality = Quality.CONFIRMED)
+        val versionId = store.rememberProduct("cooldown-rice", rice)
+        val productId = db.foodDao().allVersions().single { it.id == versionId }.productId
+        val delayNextRead = AtomicBoolean(false)
+        val snapshotTaken = CompletableDeferred<Unit>()
+        val releaseSnapshot = CompletableDeferred<Unit>()
+        val readVersions: suspend () -> List<ProductVersionEntity> = {
+            val versions = db.foodDao().allVersions()
+            if (delayNextRead.compareAndSet(true, false)) {
+                snapshotTaken.complete(Unit)
+                releaseSnapshot.await()
+            }
+            versions
+        }
+        val vm = ViewModelProvider(models, object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST") override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                LiveOffersViewModel(context, runtime, readCatalog = readVersions,
+                    proofVerifier = OfferArticleProofVerifier { proof, _ -> proof.signature == "fixture" }) as T
+        })[LiveOffersViewModel::class.java]
+        idle(vm)
+        load(vm, first)
+        val response = requireNotNull(vm.state.value.result)
+        val offer = requireNotNull(response.batch).offers.single { it.sourceProductId == "a" }
+        val challenge = CompletableDeferred<LiveArticleReviewSession.Challenge>()
+        vm.prepareArticleReview(offer.id, LiveArticleReviewDraft(versionId, "Reis", 500, 1, "NET", null,
+            day, day, emptyMap(), true, true, true)) { challenge.complete(it) }
+        val approved = withTimeout(10_000) { challenge.await() }
+        vm.acceptArticleReview(approved.id, OfferArticleProof(approved.id, approved.digest, approved.nonce,
+            Instant.now().toEpochMilli(), "fixture"))
+        assertTrue(offer.id in idle(vm).reviewedOffers)
+        val need = ShoppingNeed(versionId, "Reis", BaseUnit.GRAM, 300_000, 0)
+        val line = ShoppingLine(need, null, emptyList(), null, null, null, null, null, null, null,
+            emptySet(), false, false, "test", "test")
+        val report = ShoppingReport(ShoppingScope(day.toString(), day.toString(), day.toString()), clock.toString(),
+            listOf(line), emptyList(), emptyList(), null, null, true, ShoppingBudget(null, null, null, null),
+            hasUnresolvedPlanRequirements = false)
+        vm.previewShoppingNeed(offer.id, report)
+        assertEquals(offer.id, idle(vm).needPreviews.single().offerId)
+
+        delayNextRead.set(true)
+        val olderTick = if (olderPicker) { vm.loadArticleCatalog(); null } else launch { vm.automaticTick() }
+        val latestVersion: String
+        try {
+            withTimeout(10_000) { snapshotTaken.await() }
+            latestVersion = store.rememberProduct("cooldown-rice-revised", rice.copy(packageAmount = 750_000),
+                productId, expectedVersionId = versionId)
+            if (newerPicker) vm.loadArticleCatalog() else vm.refresh(first)
+            withTimeout(10_000) { vm.state.first { offer.id !in it.reviewedOffers } }
+        } finally {
+            releaseSnapshot.complete(Unit)
+            olderTick?.join()
+        }
+        if (olderPicker || newerPicker) {
+            withTimeout(10_000) { vm.state.first { state -> state.articleCatalog.any { it.id == latestVersion } } }
+            assertFalse(vm.state.value.articleCatalog.any { it.id == versionId })
+        }
+        assertFalse("The delayed snapshot restored the superseded article review", offer.id in vm.state.value.reviewedOffers)
+        assertTrue("The price preview still uses the superseded pack size", vm.state.value.needPreviews.isEmpty())
+        assertSame(response, vm.state.value.result)
+        assertEquals(1, reads.get())
     }
 
     @Test fun failedReadCannotBeReenabledByAnAutomaticToggleUntilAnExplicitSuccessfulRetry(): Unit = runBlocking {
