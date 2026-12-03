@@ -1,6 +1,9 @@
 import copy
 from pathlib import Path
 import tempfile
+from unittest.mock import patch
+
+import native_api35_inventory as inventory
 import unittest
 
 from android_device_suite_evidence import read_cases
@@ -138,6 +141,54 @@ class NativePilotTest(unittest.TestCase):
         write_json(proof, restart)
         with self.assertRaisesRegex(ValueError, "different emulator transport"):
             verify_restart(self.root, suite, HASHES)
+
+    def inventory_text(self, methods):
+        lines = []
+        for i, method in enumerate(methods, 1):
+            for code in (1, 0):
+                for key, value in {"class": CLASS, "test": method, "id": "AndroidJUnitRunner",
+                                   "numtests": len(methods), "current": i}.items():
+                    lines.append(f"INSTRUMENTATION_STATUS: {key}={value}")
+                lines.append(f"INSTRUMENTATION_STATUS_CODE: {code}")
+        return "\n".join([*lines, "INSTRUMENTATION_CODE: -1", ""])
+
+    def test_apk_inventory_requires_complete_unique_start_and_finish_events(self):
+        raw = self.inventory_text([METHOD, "newMethod"])
+        cases = inventory.listed_cases(raw)
+        self.assertEqual(cases, {CASE, CLASS + "#newMethod"})
+        bad_inputs = (self.inventory_text([METHOD, METHOD]), raw.replace("numtests=2", "numtests=3"),
+                      raw.replace("current=2", "current=1"), raw.replace("STATUS_CODE: 0", "STATUS_CODE: -3"),
+                      raw.replace("INSTRUMENTATION_CODE: -1", ""), raw.replace("STATUS_CODE: 1", "STATUS_CODE: 0", 1))
+        for bad in bad_inputs:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                inventory.listed_cases(bad)
+
+    def test_apk_inventory_rejects_unassigned_classes_and_missing_mandatory_methods(self):
+        inventory.check_allocation({CASE}, {CLASS}, {CASE})
+        for cases in (set(), {CASE, "de.ernaehrung.demo.NewTest#method"}, {CLASS + "#replacement"}):
+            with self.subTest(cases=cases), self.assertRaises(ValueError):
+                inventory.check_allocation(cases, {CLASS}, {CASE})
+
+    def test_apk_inventory_binds_raw_listing_and_detects_added_method_missing_from_real_xml(self):
+        from native_api35_pilot import current_inventory
+        path, _, suite = self.make_suite()
+        raw = self.root / inventory.TRANSCRIPT
+        raw.write_text(self.inventory_text([METHOD, "newMethod"]))
+        pair = {pkg: data["installedSha256"] for pkg, data in suite["installedApks"].items()}
+        proof = {"format": "native-default-apk-inventory-v1", **inventory.inventory_context(suite),
+                 "suiteSha256": digest(path), "installed": {"before": pair, "after": pair},
+                 "transcriptSha256": digest(raw), "cases": sorted(inventory.listed_cases(raw.read_text()))}
+        write_json(self.root / inventory.PROOF, proof)
+        self.assertEqual(inventory.verify(self.root, suite, {CLASS}, {CASE}), {CASE, CLASS + "#newMethod"})
+        with patch("native_api35_pilot.read", return_value={"shards": {"shard-1": [CLASS]}}), \
+                patch("native_api35_pilot.REQUIRED_API35_CASES", {CASE}):
+            with self.assertRaisesRegex(ValueError, "exact selected APK inventory"):
+                current_inventory(self.root, suite)
+        for changes in ({"subjectApkSha256": "f" * 64}, {"installed": {"before": pair}},
+                        {"runAttempt": "3"}, {"transcriptSha256": "a" * 64}, {"cases": [CASE]}):
+            write_json(self.root / inventory.PROOF, {**proof, **changes})
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                inventory.verify(self.root, suite, {CLASS}, {CASE})
 
     def test_artifact_index_requires_same_run_attempt_source_and_archive_hash(self):
         names = ["native-api35-pilot-apks-123-2",

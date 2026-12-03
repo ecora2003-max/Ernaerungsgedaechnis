@@ -39,3 +39,8 @@ if [[ "$EG_PILOT_LANE" == control || "$EG_PILOT_LANE" == shard-1 || "$EG_PILOT_L
   python3 tools/runner_resource_observation.py process-restart \
     "$evidence/runner-resource/process-restart.json" -- bash tools/run_android_process_restart.sh
 fi
+
+# The default on-device discovery is separate from the actual UTP and restart results.
+if [[ "$EG_PILOT_LANE" == shard-1 || "$EG_PILOT_LANE" == preflight ]]; then
+  python3 tools/native_api35_inventory.py "$evidence"
+fi
