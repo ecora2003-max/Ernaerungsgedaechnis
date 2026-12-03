@@ -28,6 +28,14 @@ jobs:
           packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
       - name: Compile the explicit physical UI profile
         run: bash gradlew --no-daemon --max-workers=2 -PegPixelUiSmoke=true :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Verify the resolved Espresso runtime for the isolated profile
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/pixel-ui-espresso.txt"
+          bash gradlew --offline --no-daemon --max-workers=2 -PegPixelUiSmoke=true \
+            :app:dependencyInsight --configuration debugAndroidTestRuntimeClasspath --dependency espresso | tee "$report"
+          grep -Eq '^androidx\.test\.espresso:espresso-core:3\.7\.0[[:space:]]*$' "$report"
+          grep -Eq '^androidx\.test\.espresso:espresso-idling-resource:3\.7\.0[[:space:]]*$' "$report"
       - name: Verify the packaged identities and permission boundary
         run: |
           set -eu
