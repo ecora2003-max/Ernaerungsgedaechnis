@@ -2,8 +2,11 @@ package de.ernaehrung.demo
 
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -12,9 +15,13 @@ import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -222,15 +229,10 @@ fun LocalWorkspaceApp() {
                         }
                     } else if (page == WorkspacePage.MORE) {
                         Heading("Deine Arbeitsbereiche", "Alle Einträge bleiben lokal auf diesem Gerät.")
-                        listOf(WorkspacePage.CATALOG, WorkspacePage.KITCHEN, WorkspacePage.SHOPPING, WorkspacePage.OFFERS,
-                            WorkspacePage.PURCHASES, WorkspacePage.NUTRITION, WorkspacePage.NUTRITION_GOALS, WorkspacePage.PERSONAL_RESTRICTIONS, WorkspacePage.FITNESS, WorkspacePage.HEALTH_EXTRA, WorkspacePage.BODY, WorkspacePage.BODY_RAW, WorkspacePage.TRAINING, WorkspacePage.QUALITY, WorkspacePage.BACKUP, WorkspacePage.STORAGE_CAPACITY, WorkspacePage.HISTORY).forEach { target ->
-                            Action(target.title, true, "workspace_go_${target.name}") {
-                                if (target == WorkspacePage.HISTORY) selectedHistoryBatch = null
-                                go(target)
-                            }
-                        }
-                        Action("Demo-Rundgang öffnen", true, "workspace_demo") { demo = true }
-                        Text("Der Rundgang zeigt feste Beispiele. Eigene lokale Einträge werden dort nicht dargestellt.")
+                        WorkspaceMoreMenu(onOpen = { target ->
+                            if (target == WorkspacePage.HISTORY) selectedHistoryBatch = null
+                            go(target)
+                        }, onDemo = { demo = true })
                     } else {
                         val state by model.state.collectAsStateWithLifecycle()
                         val daily by model.daily.collectAsStateWithLifecycle()
@@ -253,6 +255,52 @@ fun LocalWorkspaceApp() {
                 }
             } }
         }
+    }
+}
+
+private enum class WorkspaceMenuGroup(val title: String, val icon: ImageVector, vararg val pages: WorkspacePage) {
+    MOVEMENT("Körper & Training", Icons.Outlined.FitnessCenter,
+        WorkspacePage.TRAINING, WorkspacePage.BODY, WorkspacePage.BODY_RAW, WorkspacePage.FITNESS, WorkspacePage.HEALTH_EXTRA),
+    FOOD("Ernährung & Rezepte", Icons.Outlined.Restaurant,
+        WorkspacePage.KITCHEN, WorkspacePage.NUTRITION, WorkspacePage.NUTRITION_GOALS, WorkspacePage.PERSONAL_RESTRICTIONS),
+    SHOPPING("Einkauf & Vorräte", Icons.Outlined.ShoppingCart,
+        WorkspacePage.CATALOG, WorkspacePage.SHOPPING, WorkspacePage.OFFERS, WorkspacePage.PURCHASES, WorkspacePage.STORAGE_CAPACITY),
+    DATA("Daten & Verwaltung", Icons.Outlined.FolderOpen,
+        WorkspacePage.HISTORY, WorkspacePage.QUALITY, WorkspacePage.BACKUP)
+}
+
+@Composable
+private fun WorkspaceMoreMenu(onOpen: (WorkspacePage) -> Unit, onDemo: () -> Unit) {
+    WorkspaceMenuGroup.entries.forEach { group ->
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(group.icon, contentDescription = null, modifier = Modifier.size(20.dp), tint = Forest)
+                Text(group.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium, color = Forest)
+            }
+            Surface(shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, Line)) {
+                Column {
+                    group.pages.forEachIndexed { index, target ->
+                        if (index > 0) HorizontalDivider(Modifier.padding(start = 16.dp), color = Line)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().testTag("workspace_go_${target.name}")
+                                .clickable(role = Role.Button) { onOpen(target) }
+                                .heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(target.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                            Icon(Icons.Outlined.ChevronRight, contentDescription = null, modifier = Modifier.size(20.dp), tint = Muted)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Panel(color = Sage) {
+        Text("Demo", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium, color = Forest)
+        Text("Der Rundgang zeigt feste Beispiele. Eigene lokale Einträge werden dort nicht dargestellt.",
+            style = MaterialTheme.typography.bodyMedium, color = Ink)
+        Action("Demo-Rundgang öffnen", true, "workspace_demo", onDemo)
     }
 }
 
