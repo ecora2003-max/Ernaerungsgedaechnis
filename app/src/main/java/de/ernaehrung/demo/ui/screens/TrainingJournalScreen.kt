@@ -1,5 +1,6 @@
 package de.ernaehrung.demo.ui.screens
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -34,6 +35,7 @@ private fun rememberTrainingJournalModel(): TrainingJournalViewModel {
 }
 
 /** Reader of published legacy tables and the latest private HC cache. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun TrainingJournalScreen(onOpenFitness: () -> Unit,
     model: TrainingJournalViewModel = rememberTrainingJournalModel(), onOpenExtra: (() -> Unit)? = null,
