@@ -56,9 +56,11 @@ android {
     sourceSets["androidTest"].assets.srcDir("schemas")
     if (pixelUiSmoke || pixelNanoProbe) {
         val profile = if (pixelNanoProbe) "pixelNanoTest" else "pixelUiTest"
+        if (pixelNanoProbe) sourceSets["test"].java.srcDirs("src/$profile/shared", "src/$profile/unit")
         sourceSets["debug"].manifest.srcFile("src/$profile/subject/AndroidManifest.xml")
         sourceSets["androidTest"].apply {
             java.setSrcDirs(listOf("src/$profile/java"))
+            if (pixelNanoProbe) java.srcDir("src/$profile/shared")
             assets.setSrcDirs(emptyList<String>())
             manifest.srcFile("src/pixelUiTest/AndroidManifest.xml")
         }

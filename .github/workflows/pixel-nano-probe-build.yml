@@ -35,6 +35,7 @@ jobs:
           :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest
           --tests 'de.ernaehrung.demo.DirectRecipeModelsTest'
           --tests 'de.ernaehrung.nano.NanoRecipeFreshnessTest'
+          --tests 'de.ernaehrung.demo.NanoProbeDraftDiagnosticsTest'
       - name: Verify the packaged probe, runner and permission boundary
         run: |
           set -eu

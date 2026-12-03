@@ -127,9 +127,12 @@ class NanoHardwareProbeTest {
                     checkEnvironment()
                     check(reply.verifiedModel == name) { "NANO_MODEL_CHANGED" }
                     val draft = try {
-                        RecipeAiExchange.inspectResponse(request, binding, reply.text, OffsetDateTime.now()).draft
-                    } catch (_: IllegalArgumentException) {
-                        throw AssertionError("NANO_INVALID_PINNED_RECIPE_V1")
+                        NanoProbeDraftDiagnostics.inspect(request, binding, reply.text, OffsetDateTime.now()).draft
+                    } catch (rejection: NanoProbeDraftRejected) {
+                        runner.addResults(Bundle().apply {
+                            putString("egNanoFailureCategory", rejection.category.name)
+                        })
+                        throw rejection
                     }
                     check(draft.title != "Eigener Rezeptvorschlag" && draft.steps != "Zubereitung beschreiben." &&
                         draft.lines.none { it.label == "Zutat ersetzen" }) { "NANO_UNCHANGED_TEMPLATE" }
