@@ -122,6 +122,7 @@ internal class LiveOffersViewModel(context: Context, runtime: LiveOfferRuntime? 
         onPrepared: (LiveArticleReviewSession.Challenge) -> Unit) {
         val value = currentForAction() ?: return
         val (offer, scope, grant) = selection(value, offerId) ?: return
+        if (!offer.isComparisonCandidate(scope) || !draft.reviewConfirmed) return
         cancelArticlePrompt(); val expected = ++generation
         mutable.value = value.copy(busy = true, comparison = null, needPreviews = emptyList())
         work = viewModelScope.launch {

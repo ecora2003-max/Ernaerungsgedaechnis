@@ -195,11 +195,18 @@ class LiveOffersAuthorizationViewModelTest {
         vm.compareWithReference(alternative.id)
         val comparisonIds = valid.id to alternative.id
         assertEquals(comparisonIds, vm.state.value.comparedOfferIds)
+        val original = requireNotNull(vm.state.value.comparison)
+        assertEquals(0, original.rateOrder)
+        val draft = LiveArticleReviewDraft("own-version", "Reis", 1000, 1, "NET", null,
+            day, day, emptyMap(), true, true, true)
         for (offer in invalid) {
             vm.rememberReference(offer.id)
             assertEquals(offer.id, valid, vm.state.value.reference?.offer)
             vm.compareWithReference(offer.id)
+            vm.prepareArticleReview(offer.id, draft) { fail("Unexpected challenge for ${offer.id}") }
+            idle(vm)
             assertEquals(offer.id, comparisonIds, vm.state.value.comparedOfferIds)
+            assertSame(offer.id, original, vm.state.value.comparison)
         }
     }
 
@@ -262,6 +269,15 @@ class LiveOffersAuthorizationViewModelTest {
             listOf(line), emptyList(), emptyList(), null, null, true, ShoppingBudget(null, null, null, null), hasUnresolvedPlanRequirements = false)
         vm.previewShoppingNeed(old, report, visible); idle(vm)
         assertEquals(visible, vm.state.value.needPreviews.single().alternative?.offerId)
+        val current = vm.state.value
+        val unchecked = LiveArticleReviewDraft(firstVersion, "Reis", 500, 1, "NET", null,
+            day, day, emptyMap(), true, false, true)
+        vm.prepareArticleReview(visible, unchecked) { fail("Unexpected challenge for an unchecked package") }
+        idle(vm)
+        assertEquals(0, current.comparison?.rateOrder)
+        assertSame(current.comparison, vm.state.value.comparison)
+        assertEquals(current.comparedOfferIds, vm.state.value.comparedOfferIds)
+        assertEquals(current.needPreviews, vm.state.value.needPreviews)
         if (replace) vm.rememberReference(visible) else vm.forgetReference()
         val discarded = vm.state.value
         // Only the old review named this type after the visible one is re-reviewed.
