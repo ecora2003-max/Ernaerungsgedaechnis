@@ -122,7 +122,7 @@ class ReviewedOfferSourcesTest {
         assertEquals(0, bundled.invalidProfiles)
         assertEquals(setOf("penny-4030085-top-angebote", "aldi-nord-public-week", "aldi-sued-public-offers",
             "aldi-sued-bl16-product-search", "lidl-de7434-plus-offers", "rewe-1356345-product-search",
-            "kaufland-de5220-public", "edeka-jakobi-worms-highlights", "netto-1787-store-offers"),
+            "kaufland-de5220-public", "kaufland-de1850-public", "edeka-jakobi-worms-highlights", "netto-1787-store-offers"),
             bundled.profiles.map { it.id }.toSet())
         val penny = bundled.profiles.single { it.retailer == LiveRetailer.PENNY }
         assertEquals(LiveRetailer.PENNY, penny.retailer); assertEquals("4030085", penny.storeId)
@@ -131,7 +131,19 @@ class ReviewedOfferSourcesTest {
         val national = bundled.profiles.filter { it.storeId == null }
         assertEquals(setOf(LiveRetailer.ALDI_NORD, LiveRetailer.ALDI_SUED), national.map { it.retailer }.toSet())
         assertTrue(national.all { it.storeId == null && it.regionId == null && !it.grant(it.scope(LocalDate.parse("2026-11-17"))).cachePermitted })
-        assertEquals("DE5220", bundled.profiles.single { it.retailer == LiveRetailer.KAUFLAND }.storeId)
+        assertEquals(setOf("DE5220", "DE1850"), bundled.profiles.filter { it.retailer == LiveRetailer.KAUFLAND }.map { it.storeId }.toSet())
+        val berlinDay = LocalDate.parse("2026-12-04")
+        val berlinAt = Instant.parse("2026-12-04T08:00:00Z")
+        val berlin = bundled.profiles.single { it.id == "kaufland-de1850-public" }
+        val berlinScope = berlin.scope(berlinDay)
+        val runtime = bundled.runtime(OfferHttp { error("Policy lookup must not issue HTTP") }, MemoryOfferRefreshJournal()) { berlinAt }
+        assertEquals("DE1850", berlinScope.storeId)
+        assertEquals("/service/filiale/berlin-schoeneberg-1850.html", berlin.endpoint.path)
+        assertEquals("/.kloffers.storeName=DE1850.json", berlin.availabilityEndpoint?.path)
+        assertEquals(600L, requireNotNull(runtime.policy(berlinScope)).minimumRefreshSeconds)
+        assertFalse(requireNotNull(runtime.policy(berlinScope)).cachePermitted)
+        assertTrue(runtime.automaticAllowed(berlinScope))
+        assertNull(runtime.policy(berlinScope.copy(storeId = "DE1851")))
         val nationalDay = LocalDate.parse("2026-11-27")
         val nationalSnapshot = Instant.parse("2026-11-27T08:00:00Z")
         val nationalScope = LiveOfferScope(LiveRetailer.REWE, null, null, null, nationalDay)
