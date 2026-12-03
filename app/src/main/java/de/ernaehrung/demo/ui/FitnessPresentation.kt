@@ -4,6 +4,8 @@ import androidx.health.connect.client.records.ExerciseSessionRecord as Exercise
 import androidx.health.connect.client.records.metadata.Device
 import androidx.health.connect.client.records.metadata.Metadata
 import java.math.BigDecimal
+import java.time.Instant
+import java.time.ZoneOffset
 
 /** Labels for the pinned public HC SDK. No inferred sport, energy or Watch model. */
 internal object FitnessPresentation {
@@ -13,6 +15,12 @@ internal object FitnessPresentation {
         Metadata.RECORDING_METHOD_AUTOMATICALLY_RECORDED -> "In der Quelle automatisch aufgezeichnet"
         else -> "Aufzeichnungsmethode unbekannt"
     }
+    fun sourceTime(at: Long, offsetSeconds: Int?): String {
+        val instant = Instant.ofEpochMilli(at)
+        return offsetSeconds?.let { instant.atOffset(ZoneOffset.ofTotalSeconds(it)).toString() }
+            ?: "$instant (UTC; Quellversatz unbekannt)"
+    }
+
     fun duration(millis: Long): String {
         require(millis >= 0L)
         val minutes = millis / 60_000L

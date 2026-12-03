@@ -61,7 +61,9 @@ internal fun WorkoutSourceWindowScreen(target: WorkoutSourceTarget,
                 } else {
                     val workout = requireNotNull(snapshot.workout)
                     Text(workout.title?.takeIf { it.isNotBlank() } ?: "Training aus Samsung Health", style = MaterialTheme.typography.titleMedium)
-                    Text("Quellzeitfenster: ${windowTime(workout.startAt)} bis ${windowTime(workout.endAt)}")
+                    val start = FitnessPresentation.sourceTime(workout.startAt, workout.startOffsetSeconds)
+                    val end = FitnessPresentation.sourceTime(workout.endAt, workout.endOffsetSeconds)
+                    Text("Quellzeitfenster: $start bis $end", Modifier.testTag("workout_source_bounds"))
                     Text("Quelle: ${workout.sourcePackage} · lokale Trainingsversion ${workout.revision}")
                     Text("Das Quellzeitfenster kann Pausen enthalten. Zeitliche Überschneidung und gleiches Quellpaket beweisen keine Zugehörigkeit zum Training. Es werden keine Kalorien, Distanzen oder aktiven Zeiten für das gesamte Training errechnet oder addiert.")
                     val last = snapshot.lastExtraRead
@@ -90,7 +92,9 @@ private fun WorkoutSourceMatchCard(match: WorkoutSourceMatch) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Text(r.kind.label, style = MaterialTheme.typography.titleMedium)
             Text(match.relation.label)
-            Text("Originalintervall: ${windowTime(r.startAt)} bis ${windowTime(requireNotNull(r.endAt))}")
+            val start = FitnessPresentation.sourceTime(r.startAt, r.startOffsetSeconds)
+            val end = FitnessPresentation.sourceTime(requireNotNull(r.endAt), r.endOffsetSeconds)
+            Text("Originalintervall: $start bis $end", Modifier.testTag("workout_source_interval_${r.kind.name}"))
             Text("Quelle: ${r.sourcePackage} · ${r.manufacturer ?: "Hersteller unbekannt"} · ${r.model ?: "Modell unbekannt"}")
             Text("${FitnessPresentation.device(r.deviceType)} · ${FitnessPresentation.recordingMethod(r.recordingMethod)}")
             Text("Quelländerung: ${windowTime(r.sourceModifiedAt)} · lokale Zusatzversion ${row.revision}")
@@ -106,7 +110,8 @@ private fun WorkoutSourceMatchCard(match: WorkoutSourceMatch) {
                 }
                 Text(value, Modifier.testTag("workout_source_value_${r.kind.name}"))
                 samples.take(shown).forEachIndexed { index, sample ->
-                    Text("Originalpunkt ${match.sampleIndices[index] + 1}: ${windowTime(sample.at)} · " +
+                    val at = FitnessPresentation.sourceTime(sample.at, null)
+                    Text("Originalpunkt ${match.sampleIndices[index] + 1}: $at · " +
                         (sample.bpm?.let { "$it bpm" } ?: "${windowNumber(Double.fromBits(requireNotNull(sample.doubleBits)))} ${r.kind.unit}"))
                 }
                 if (shown < samples.size) TextButton({ shown += 20 }, modifier = Modifier.testTag("workout_source_expand_${r.kind.name}")) { Text("Messpunkte im Fenster anzeigen") }

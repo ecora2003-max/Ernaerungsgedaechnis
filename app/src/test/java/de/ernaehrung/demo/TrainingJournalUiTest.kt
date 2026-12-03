@@ -104,6 +104,47 @@ class TrainingJournalUiTest {
         assertEquals(legacyBefore, db.foodDao().legacyTrainingEvents()); assertEquals(setsBefore, db.foodDao().legacyTrainingSets())
         assertEquals(foodBefore, store.operations().first())
     }
+    @Test fun sourceWindowShowsStoredOffsetsAcrossAClockChangeAndUsesUtcForUnknownSourceTimes() = runBlocking {
+        val db = FoodDatabase.localSandbox(compose.activity.applicationContext)
+        val captured = Instant.parse("2025-10-26T06:00:00Z").toEpochMilli()
+        val store = FoodStore(db) { captured + 5_000L }
+        val start = Instant.parse("2025-10-26T00:30:00Z").toEpochMilli()
+        val end = Instant.parse("2025-10-26T01:45:00Z").toEpochMilli()
+        val workout = healthWorkout().copy(startAt = start, endAt = end, startOffsetSeconds = 7_200,
+            endOffsetSeconds = 3_600, sourceModifiedAt = captured - 1_000L)
+        val coreSource = SyntheticHealthSource(healthSnapshot(captured, listOf(workout), aggregate = null))
+        store.enableFitnessImport("source-offset-enable", true, true)
+        store.syncFitness("source-offset-import", coreSource)
+        val extraSource = SyntheticExtraSource().also { source ->
+            source.response = { query ->
+                val heart = syntheticExtraRecord(query, HealthExtraKind.HEART_RATE).copy(
+                    sourcePackage = workout.sourcePackage, startAt = start, endAt = end,
+                    startOffsetSeconds = null, endOffsetSeconds = 3_600,
+                    samples = listOf(HealthExtraSample(start + 500L, bpm = 71)))
+                HealthExtraSnapshot(query = query, capturedAt = query.requestedAt, records = listOf(heart))
+            }
+        }
+        store.authorizeHealthExtra("source-offset-extra-enable",
+            HealthExtraSelection(setOf(HealthExtraKind.HEART_RATE)), extraSource, true)
+        store.syncHealthExtra("source-offset-extra-import", extraSource)
+        val foodBefore = db.foodDao().operationCount()
+
+        tap("workspace_tab_MORE")
+        tap("workspace_go_TRAINING")
+        tap("journal_source_window_${workout.externalId}")
+        waitTag("workout_source_bounds")
+        compose.onNodeWithTag("workout_source_bounds").performScrollTo().assertTextEquals(
+            "Quellzeitfenster: 2025-10-26T02:30+02:00 bis 2025-10-26T02:45+01:00")
+        compose.onNodeWithTag("workout_source_interval_HEART_RATE").performScrollTo().assertTextEquals(
+            "Originalintervall: 2025-10-26T00:30:00Z (UTC; Quellversatz unbekannt) bis 2025-10-26T02:45+01:00")
+        tap("workout_source_expand_HEART_RATE")
+        compose.onNodeWithText("Originalpunkt 1: 2025-10-26T00:30:00.500Z (UTC; Quellversatz unbekannt) · 71 bpm")
+            .performScrollTo().assertIsDisplayed()
+        assertEquals(1, coreSource.reads.get())
+        assertEquals(1, extraSource.reads)
+        assertEquals(foodBefore, db.foodDao().operationCount())
+    }
+
     @Test fun moreTrainingsOnlyAppearsWhenAnotherVisibleRowExistsAfterALegacyCorrection() = runBlocking {
         val db = FoodDatabase.localSandbox(compose.activity.applicationContext)
         val store = FoodStore(db)

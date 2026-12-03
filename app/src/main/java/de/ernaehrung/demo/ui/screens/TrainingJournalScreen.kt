@@ -72,9 +72,6 @@ internal fun TrainingJournalScreen(onOpenFitness: () -> Unit,
     val intervals = remember(current, manual) { current.map { row ->
         WorkoutInterval(WorkoutIntervalKey(row.sourcePackage, row.externalId), row.startAt, row.endAt)
     } + manual.mapNotNull { it.interval() } }
-    fun sourceTime(at: Long, offset: Int?) = offset?.let {
-        Instant.ofEpochMilli(at).atOffset(ZoneOffset.ofTotalSeconds(it)).toString()
-    } ?: "${Instant.ofEpochMilli(at)} (UTC; Quellversatz unbekannt)"
     Column(Modifier.fillMaxWidth().testTag("training_journal"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Trainingsjournal · lokal", style = MaterialTheme.typography.headlineSmall)
         onOpenExtra?.let { open ->
@@ -139,7 +136,9 @@ internal fun TrainingJournalScreen(onOpenFitness: () -> Unit,
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(row.title?.takeIf { it.isNotBlank() } ?: "Training aus Samsung Health", style = MaterialTheme.typography.titleSmall)
                             Text("Trainingsart: ${FitnessPresentation.sport(row.exerciseType)}")
-                            Text("${sourceTime(row.startAt, row.startOffsetSeconds)} bis ${sourceTime(row.endAt, row.endOffsetSeconds)}")
+                            val start = FitnessPresentation.sourceTime(row.startAt, row.startOffsetSeconds)
+                            val end = FitnessPresentation.sourceTime(row.endAt, row.endOffsetSeconds)
+                            Text("$start bis $end")
                             Text("Zeitspanne zwischen Quellbeginn und -ende: ${FitnessPresentation.duration(row.endAt - row.startAt)}")
                             WorkoutDurationInfo(row, health.cache, health.busy || health.awaitingPermission) { fitness.readWorkoutDuration(row) }
                             Text("Quelle: ${row.sourcePackage} · ${row.manufacturer ?: "Hersteller unbekannt"} · ${row.model ?: "Modell unbekannt"} · ${FitnessPresentation.device(row.deviceType)}")
