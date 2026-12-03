@@ -164,9 +164,14 @@ class TrainingJournalUiTest {
         for (row in listOf("workout_correct_${manual.first()}", "workout_correct_legacy_correction-reveal-legacy")) {
             tap(row)
             waitTag("workout_editor_title")
+            val closeEditor = hasText("Formular schließen") and isEnabled()
+            compose.waitUntil(25_000) {
+                compose.waitForIdle()
+                compose.onAllNodes(closeEditor).fetchSemanticsNodes().size == 1
+            }
             compose.onNodeWithTag("workout_editor_title").assertIsDisplayed()
                 .assertTextEquals("Trainingskorrektur · Original bleibt erhalten")
-            compose.onNodeWithText("Formular schließen").performScrollTo().performClick()
+            compose.onNode(closeEditor).performScrollTo().performClick()
         }
     }
 
