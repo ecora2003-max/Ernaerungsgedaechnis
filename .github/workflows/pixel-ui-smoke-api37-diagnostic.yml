@@ -4,6 +4,7 @@ on:
     paths:
       - '.github/workflows/pixel-ui-smoke-api37-diagnostic.yml'
       - '.github/scripts/check-pixel-ui-api37-refusal.sh'
+      - '.github/scripts/Api37EspressoProbe.kt'
 
 permissions:
   contents: read
@@ -42,9 +43,19 @@ jobs:
           sudo chmod 666 /dev/kvm
           sdkmanager --list --channel=0 > "$RUNNER_TEMP/eg-api37-packages.txt"
           grep -E '^ *system-images;android-37\.0;google_apis_ps16k;x86_64[[:space:]]*\|' "$RUNNER_TEMP/eg-api37-packages.txt"
-      - name: Build the unchanged upgraded UI profile
-        run: bash gradlew --no-daemon --max-workers=2 -PegPixelUiSmoke=true :app:assembleDebug :app:assembleDebugAndroidTest
-      - name: Run one method to the physical-model refusal on a disposable emulator
+      - name: Build the upgraded UI profile and its temporary Espresso diagnostic
+        shell: bash
+        run: |
+          set -euo pipefail
+          probe=app/src/pixelUiTest/java/de/ernaehrung/demo/Api37EspressoProbe.kt
+          test ! -e "$probe"
+          cp .github/scripts/Api37EspressoProbe.kt "$probe"
+          bash gradlew --no-daemon --console=plain --max-workers=2 -PegPixelUiSmoke=true \
+            :app:assembleDebug :app:assembleDebugAndroidTest :app:dependencyInsight \
+            --configuration debugAndroidTestRuntimeClasspath --dependency androidx.test.espresso:espresso-core \
+            | tee "$RUNNER_TEMP/eg-api37-gradle.txt"
+          grep -Fx 'androidx.test.espresso:espresso-core:3.7.0' "$RUNNER_TEMP/eg-api37-gradle.txt"
+      - name: Exercise Espresso and then require the physical-model refusal on the disposable AVD
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: '36'
