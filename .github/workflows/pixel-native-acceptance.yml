@@ -1,0 +1,61 @@
+name: Build the isolated physical Pixel acceptance profile
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/pixel-native-acceptance.yml'
+      - 'app/build.gradle.kts'
+      - 'app/src/pixelNativeAcceptance/**'
+      - 'tools/pixel_acceptance/**'
+
+permissions:
+  contents: read
+
+jobs:
+  verify-profile:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/pixel37-native-acceptance'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: python3 -m unittest discover -s tools/pixel_acceptance
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
+      - name: Assemble the run-specific app and platform test APKs
+        run: |
+          set -euo pipefail
+          token="r${GITHUB_RUN_ID}a${GITHUB_RUN_ATTEMPT}"
+          bash gradlew --no-daemon --max-workers=2 -PegPixelNativeAcceptance="$token" \
+            :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Verify the launcher, permission fence, runner and shared signer
+        run: |
+          set -euo pipefail
+          token="r${GITHUB_RUN_ID}a${GITHUB_RUN_ATTEMPT}"
+          app=app/build/outputs/apk/debug/app-debug.apk
+          test=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          apkanalyzer manifest print "$app" > "$RUNNER_TEMP/acceptance-app.xml"
+          apkanalyzer manifest print "$test" > "$RUNNER_TEMP/acceptance-test.xml"
+          python3 tools/pixel_acceptance/verify_profile.py "$token" \
+            "$RUNNER_TEMP/acceptance-app.xml" "$RUNNER_TEMP/acceptance-test.xml"
+          apkanalyzer dex packages --defined-only "$test" > "$RUNNER_TEMP/acceptance-dex.txt"
+          grep -F 'de.ernaehrung.demo.PixelAcceptanceInstrumentation' "$RUNNER_TEMP/acceptance-dex.txt"
+          if grep -Eq 'androidx\.(compose|test)\.' "$RUNNER_TEMP/acceptance-dex.txt"; then
+            echo 'Unexpected Compose or AndroidX test runtime in platform instrumentation'
+            exit 1
+          fi
+          signer() {
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$1" | \
+              sed -nE 's/^Signer #[0-9]+ certificate SHA-256 digest: ([a-f0-9]{64})$/\1/p'
+          }
+          app_signer=$(signer "$app")
+          test_signer=$(signer "$test")
+          [[ "$app_signer" =~ ^[a-f0-9]{64}$ && "$app_signer" == "$test_signer" ]]
+          sha256sum "$app" "$test"
