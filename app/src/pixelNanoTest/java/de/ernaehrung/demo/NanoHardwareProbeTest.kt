@@ -39,7 +39,8 @@ class NanoHardwareProbeTest {
     @Test fun probe(): Unit = runBlocking {
         val args = InstrumentationRegistry.getArguments()
         require(args.getString("class") == "${NanoHardwareProbeTest::class.java.name}#probe") { "Select NanoHardwareProbeTest#probe explicitly" }
-        require(args.keySet().filter { it.startsWith("egNano") }.toSet() == setOf("egNanoAction", "egNanoMode"))
+        val nanoKeys = setOf("egNanoAction", "egNanoMode", "egNanoNetwork")
+        require(args.keySet().none { it.startsWith("egNano") && it !in nanoKeys })
         val action = args.getString("egNanoAction")
         require(action == "readiness" || action == "inference") { "Select readiness or inference" }
         val mode = when (args.getString("egNanoMode")) {
@@ -65,8 +66,14 @@ class NanoHardwareProbeTest {
                 "Pixel must be manually unlocked"
             }
         }
-        // Wireless ADB is sufficient for the read-only SDK readiness query.
-        val requireOfflineInference = action == "inference"
+        // Local SDK execution works over wireless ADB. Only the optional, separately
+        // labelled observation requires the operator to disconnect the device.
+        val requireOfflineInference = args.containsKey("egNanoNetwork")
+        if (requireOfflineInference) {
+            require(action == "inference" && args.getString("egNanoNetwork") == "offline") {
+                "egNanoNetwork=offline only applies to inference"
+            }
+        }
         val network = requireNotNull(target.getSystemService(ConnectivityManager::class.java))
         val observedNetwork = AtomicBoolean(false)
         val listener = object : ConnectivityManager.NetworkCallback() {
@@ -107,7 +114,7 @@ class NanoHardwareProbeTest {
                 val name = requireNotNull(before.modelName)
                 if (action == "readiness") {
                     checkEnvironment()
-                    report(runner, mode, name, "READY")
+                    report(runner, mode, name, "READY", false)
                 } else {
                     val input = RecipeAiExchange.Input(
                         wish = "Ein einfaches Rezept mit Reis und Erbsen.",
@@ -127,7 +134,7 @@ class NanoHardwareProbeTest {
                     check(draft.title != "Eigener Rezeptvorschlag" && draft.steps != "Zubereitung beschreiben." &&
                         draft.lines.none { it.label == "Zutat ersetzen" }) { "NANO_UNCHANGED_TEMPLATE" }
                     checkEnvironment()
-                    report(runner, mode, name, "VALID_V1_INFERENCE")
+                    report(runner, mode, name, "VALID_V1_INFERENCE", requireOfflineInference)
                 }
             } finally {
                 runner.runOnMainSync { activity.finishAndRemoveTask() }
@@ -148,11 +155,12 @@ class NanoHardwareProbeTest {
         check(permissions == expectedPermissions) { "Unexpected package permissions" }
     }
 
-    private fun report(runner: Instrumentation, mode: DirectRecipeMode, model: String, result: String) {
+    private fun report(runner: Instrumentation, mode: DirectRecipeMode, model: String, result: String, observedOffline: Boolean) {
         runner.addResults(Bundle().apply {
             putString("egNanoMode", mode.name)
             putString("egNanoModel", model)
             putString("egNanoOutcome", result)
+            putString("egNanoNetworkEvidence", if (observedOffline) "NO_APP_VISIBLE_NETWORK" else "NOT_MEASURED")
         })
     }
 }
