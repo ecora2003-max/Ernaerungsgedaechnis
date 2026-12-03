@@ -1,0 +1,64 @@
+name: Build isolated Pixel visual profile
+
+on:
+  pull_request:
+    paths:
+      - app/src/pixelVisual/**
+      - .github/workflows/pixel-visual-build.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-profile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
+      - name: Compile the opt-in subject and its visual instrumentation
+        run: bash gradlew --no-daemon --max-workers=2 -PegPixelVisual=true :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Verify the packaged identities and component boundaries
+        shell: bash
+        run: |
+          set -eu
+          subject=app/build/outputs/apk/debug/app-debug.apk
+          tests=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          apkanalyzer manifest print "$subject" > "$RUNNER_TEMP/subject.xml"
+          apkanalyzer manifest print "$tests" > "$RUNNER_TEMP/tests.xml"
+          python3 - "$RUNNER_TEMP/subject.xml" "$RUNNER_TEMP/tests.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          subject, tests = (ET.parse(path).getroot() for path in sys.argv[1:])
+          ns = '{http://schemas.android.com/apk/res/android}'
+          name = ns + 'name'
+          pkg = 'de.ernaehrung.demo.localrunner.visual'
+          assert subject.get('package') == pkg and tests.get('package') == pkg + '.test'
+          for root in (subject, tests):
+              assert all(not e.get(name, '').startswith('android.permission.')
+                         for e in root if e.tag.startswith('uses-permission'))
+          runner, = tests.findall('instrumentation')
+          assert runner.get(name) == 'androidx.test.runner.AndroidJUnitRunner'
+          assert runner.get(ns + 'targetPackage') == pkg
+          app = subject.find('application')
+          assert app is not None and app.get(name) == 'de.ernaehrung.demo.VisualSandboxApplication'
+          main, = app.findall('activity')
+          assert main.get(name) == 'de.ernaehrung.demo.MainActivity'
+          assert main.get(ns + 'exported') == 'false' and not main.findall('intent-filter')
+          assert all(e.get(ns + 'exported') == 'false' for e in app if e.tag == 'provider')
+          assert not any(e.tag in {'activity-alias','service','receiver'} for e in app)
+          assert not any(e.tag in {'activity','activity-alias','service','receiver','provider'} for e in tests.find('application'))
+          print('Scoped app and test APK identities, permissions and components verified')
+          PY
+          sha256sum "$subject" "$tests"
