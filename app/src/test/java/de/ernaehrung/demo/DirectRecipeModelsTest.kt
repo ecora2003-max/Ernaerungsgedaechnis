@@ -43,6 +43,13 @@ class DirectRecipeModelsTest {
         assertFalse(NanoModelIdentity.matches(DirectRecipeMode.NANO3, "nano-4-fast-3b"))
         assertFalse(NanoModelIdentity.matches(DirectRecipeMode.NANO4_FAST, "nano-3"))
         assertFalse(NanoModelIdentity.matches(DirectRecipeMode.NANO4_FAST, "nano-4-full"))
+        assertTrue(NanoModelIdentity.matches(DirectRecipeMode.NANO3, "nano-v3"))
+        assertTrue(NanoModelIdentity.matches(DirectRecipeMode.NANO4_FAST, "nano-v4-fast"))
+        for (unverified in listOf("nano-v4", "nano-v4-preview", "nano-v4-fastest",
+                "nano-v4-preview-fast", "nano-v4-fast-full", "nano-v4-fast\n")) {
+            assertFalse(NanoModelIdentity.matches(DirectRecipeMode.NANO4_FAST, unverified))
+        }
+        assertFalse(NanoModelIdentity.matches(DirectRecipeMode.NANO3, "nano-v3-prototype"))
         assertFalse(NanoModelIdentity.matches(DirectRecipeMode.NANO3, "unknown-3"))
     }
     @Test fun missingOrChangedDataCostKeyModelRequestConsentPerformsNoNetworkIo(): Unit = runBlocking {
