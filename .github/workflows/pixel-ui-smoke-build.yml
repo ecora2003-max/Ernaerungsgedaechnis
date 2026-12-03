@@ -28,6 +28,80 @@ jobs:
           packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
       - name: Compile the explicit physical UI profile
         run: bash gradlew --no-daemon --max-workers=2 -PegPixelUiSmoke=true :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Verify the resolved Espresso runtime for the isolated profile
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/pixel-ui-espresso.txt"
+          bash gradlew --offline --no-daemon --max-workers=2 -PegPixelUiSmoke=true \
+            :app:dependencyInsight --configuration debugAndroidTestRuntimeClasspath --dependency espresso | tee "$report"
+          grep -Eq '^androidx\.test\.espresso:espresso-core:3\.7\.0[[:space:]]*
+        run: |
+          set -eu
+          subject=app/build/outputs/apk/debug/app-debug.apk
+          tests=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          apkanalyzer manifest print "$subject" > "$RUNNER_TEMP/subject.xml"
+          apkanalyzer manifest print "$tests" > "$RUNNER_TEMP/tests.xml"
+          python3 - "$RUNNER_TEMP/subject.xml" "$RUNNER_TEMP/tests.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          app, tests = (ET.parse(path).getroot() for path in sys.argv[1:])
+          ns = "{http://schemas.android.com/apk/res/android}"
+          package = "de.ernaehrung.demo.localrunner.ui"
+          assert app.get("package") == package and tests.get("package") == package + ".test"
+          for root in (app, tests):
+              for node in root:
+                  if node.tag.startswith("uses-permission"):
+                      assert not node.get(ns + "name", "").startswith("android.permission.")
+          runners = tests.findall("instrumentation")
+          assert len(runners) == 1
+          assert runners[0].get(ns + "name") == "androidx.test.runner.AndroidJUnitRunner"
+          assert runners[0].get(ns + "targetPackage") == package
+          test_app = tests.find("application")
+          assert test_app is not None
+          assert not any(node.tag in {"activity", "activity-alias", "provider", "service", "receiver"} for node in test_app)
+          entry = next(node for node in app.findall("application/activity")
+                       if node.get(ns + "name") == "de.ernaehrung.demo.MainActivity")
+          assert any(any(n.get(ns + "name") == "android.intent.action.MAIN" for n in group.findall("action"))
+                     and any(n.get(ns + "name") == "android.intent.category.LAUNCHER" for n in group.findall("category"))
+                     for group in entry.findall("intent-filter"))
+          print("Isolated app and UI-test APK manifests verified")
+          PY
+          sha256sum "$subject" "$tests"
+ "$report"
+          grep -Eq '^androidx\.test\.espresso:espresso-idling-resource:3\.7\.0[[:space:]]*
+        run: |
+          set -eu
+          subject=app/build/outputs/apk/debug/app-debug.apk
+          tests=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          apkanalyzer manifest print "$subject" > "$RUNNER_TEMP/subject.xml"
+          apkanalyzer manifest print "$tests" > "$RUNNER_TEMP/tests.xml"
+          python3 - "$RUNNER_TEMP/subject.xml" "$RUNNER_TEMP/tests.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          app, tests = (ET.parse(path).getroot() for path in sys.argv[1:])
+          ns = "{http://schemas.android.com/apk/res/android}"
+          package = "de.ernaehrung.demo.localrunner.ui"
+          assert app.get("package") == package and tests.get("package") == package + ".test"
+          for root in (app, tests):
+              for node in root:
+                  if node.tag.startswith("uses-permission"):
+                      assert not node.get(ns + "name", "").startswith("android.permission.")
+          runners = tests.findall("instrumentation")
+          assert len(runners) == 1
+          assert runners[0].get(ns + "name") == "androidx.test.runner.AndroidJUnitRunner"
+          assert runners[0].get(ns + "targetPackage") == package
+          test_app = tests.find("application")
+          assert test_app is not None
+          assert not any(node.tag in {"activity", "activity-alias", "provider", "service", "receiver"} for node in test_app)
+          entry = next(node for node in app.findall("application/activity")
+                       if node.get(ns + "name") == "de.ernaehrung.demo.MainActivity")
+          assert any(any(n.get(ns + "name") == "android.intent.action.MAIN" for n in group.findall("action"))
+                     and any(n.get(ns + "name") == "android.intent.category.LAUNCHER" for n in group.findall("category"))
+                     for group in entry.findall("intent-filter"))
+          print("Isolated app and UI-test APK manifests verified")
+          PY
+          sha256sum "$subject" "$tests"
+ "$report"
       - name: Verify the packaged identities and permission boundary
         run: |
           set -eu
