@@ -76,6 +76,42 @@ class LiveOffersAuthorizationViewModelTest {
     }
     @After fun close() { models.clear(); Dispatchers.resetMain() }
 
+    @Test fun articlePickerIndexesLargeCatalogAndOnlyShowsUnambiguousCurrentCandidates(): Unit = runBlocking {
+        val productCount = 2_000
+        fun revision(product: Int, number: Int) = ProductVersionEntity(
+            id = "$product-$number", productId = "product-$product", revision = number,
+            name = "Produkt ${product.toString().padStart(4, '0')}", brand = null, category = null, barcode = null,
+            baseUnit = if (number == 3 && product == 2) BaseUnit.PORTION else BaseUnit.GRAM,
+            packageAmount = 500_000, nutritionBasis = 100_000,
+            energyKcal = null, proteinGrams = null, fatGrams = null, carbsGrams = null,
+            source = if (number == 3 && product == 0) Source.DEMO else Source.USER, sourceDetail = null,
+            quality = if (number == 3 && product == 1) Quality.ESTIMATED else Quality.CONFIRMED,
+            recordedAt = if (number == 4) Long.MAX_VALUE else number.toLong(), changeReason = "Synthetic fixture",
+        )
+        val rows = (0 until productCount).flatMap { product -> listOf(4, 1, 3, 2).map { revision(product, it) } } +
+            revision(3, 3).copy(id = "tied-latest")
+        val examined = AtomicInteger()
+        val catalog = object : AbstractList<ProductVersionEntity>() {
+            override val size: Int get() = rows.size
+            override fun get(index: Int): ProductVersionEntity {
+                examined.incrementAndGet()
+                return rows[index]
+            }
+        }
+        val vm = ViewModelProvider(models, object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST") override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                LiveOffersViewModel(context, runtime, readCatalog = { catalog }) as T
+        })[LiveOffersViewModel::class.java]
+        idle(vm)
+        load(vm, first)
+        vm.loadArticleCatalog()
+        val state = withTimeout(10_000) { vm.state.first { it.articleCatalog.isNotEmpty() } }
+        assertEquals((4 until productCount).map { "$it-3" }, state.articleCatalog.map { it.id })
+        assertTrue("The picker reread the entire catalog for individual versions: ${examined.get()} reads",
+            examined.get() <= 3 * rows.size)
+        assertEquals(1, reads.get())
+    }
+
     @Test fun recipeEditAfterSourceReplacementCannotPublishNewTitlesBeforeTheNextOfferTick(): Unit = runBlocking {
         val store = FoodStore(FoodDatabase.localSandbox(context))
         val versionId = store.rememberProduct("recipe-link-product", ProductInput("Eigener Reis",
