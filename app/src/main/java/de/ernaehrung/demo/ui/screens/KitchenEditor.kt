@@ -234,6 +234,7 @@ private fun RecipeEditor(state: LocalDataState, blocked: Boolean, key: String, m
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ProductionEditor(state: LocalDataState, blocked: Boolean, key: String, model: LocalDataViewModel,
     preselected: ProductionPrefillUiState?, onOpenStorageCapacity: ((String?) -> Unit)?) {
@@ -265,6 +266,8 @@ private fun ProductionEditor(state: LocalDataState, blocked: Boolean, key: Strin
         else capacityData.trustedFree(currentCapacity)
     val parsedOuterVolume = outerVolume.trim().toLongOrNull()?.takeIf { it >= 0L }
     var appliedPrefillSequence by remember { mutableStateOf<Int?>(null) }
+    var scrolledPrefillSequence by remember { mutableStateOf<Int?>(null) }
+    val recipePickerPosition = remember { BringIntoViewRequester() }
     LaunchedEffect(useCapacity, location, currentCapacity?.id, capacityState.readError, capacityData?.reversedOperationIds, capacityData?.locationHistory) {
         capacityBasis = if (useCapacity) currentCapacity?.id else null
         capacityConfirmed = false
@@ -286,10 +289,20 @@ private fun ProductionEditor(state: LocalDataState, blocked: Boolean, key: Strin
         val recipe = state.recipes.find { it.id == selected }
         val ingredients = state.ingredients.filter { it.ingredient.recipeVersionId == selected }
         val versions = ingredients.map { it.ingredient.productVersionId }.toSet()
-        IdPicker("Rezept für Herstellung", state.recipes.map { it.id to "${it.name} · v${it.revision}" }, selected) { chosen ->
-            selected = chosen; confirmed = false
-            val count = state.ingredients.count { it.ingredient.recipeVersionId == chosen }.coerceAtLeast(1)
-            batches = ArrayList(List(count) { "" }); quantities = ArrayList(List(count) { "" })
+        Box(Modifier.fillMaxWidth().bringIntoViewRequester(recipePickerPosition)) {
+            IdPicker("Rezept für Herstellung", state.recipes.map { it.id to "${it.name} · v${it.revision}" }, selected) { chosen ->
+                selected = chosen; confirmed = false
+                val count = state.ingredients.count { it.ingredient.recipeVersionId == chosen }.coerceAtLeast(1)
+                batches = ArrayList(List(count) { "" }); quantities = ArrayList(List(count) { "" })
+            }
+        }
+        val requestSequence = appliedPrefillSequence
+        LaunchedEffect(requestSequence) {
+            if (requestSequence != null && requestSequence != scrolledPrefillSequence) {
+                scrolledPrefillSequence = requestSequence
+                withFrameNanos { }
+                recipePickerPosition.bringIntoView()
+            }
         }
         recipe?.let {
             Text("Rezeptbezug: ${Amounts.format(it.yieldPortions)} Soll-Portionen. Tatsächliche Mengen und Ausbeute separat eintragen.")
