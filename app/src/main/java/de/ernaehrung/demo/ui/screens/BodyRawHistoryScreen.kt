@@ -31,6 +31,9 @@ internal fun BodyRawHistoryScreen(onOpenEditor: () -> Unit, onOpenHealthExtra: (
     val selectableDate = runCatching { LocalDate.parse(draftDate) }.getOrNull()
         ?.takeIf { it.toString() == draftDate && it <= today }
     var shown by remember(periodName, referenceDate) { mutableIntStateOf(20) }
+    var selectedSources by remember(periodName, referenceDate) {
+        mutableStateOf(emptyMap<BodyRawMeasure, BodyPlotSource>())
+    }
     val period = BodyHistoryPeriod.valueOf(periodName)
     val firstDay = period.startOn(referenceDate)
     val history = state.history
@@ -70,16 +73,31 @@ internal fun BodyRawHistoryScreen(onOpenEditor: () -> Unit, onOpenHealthExtra: (
             history == null || window == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
             history.latest.isEmpty() -> Text("Noch keine eigenen Körpermessungen mit überliefertem lokalem Messdatum.", Modifier.testTag("body_raw_empty"))
             else -> {
+                val visiblePoints = remember(window, selectedSources) {
+                    window.series.associate { it.measure to it.pointsForSource(selectedSources[it.measure]) }
+                }
                 Text("${window.series.sumOf { it.points.size }} Messungen im Zeitraum · ${window.outsideWindowCount} außerhalb",
                     Modifier.testTag("body_raw_count"))
                 window.series.forEach { series ->
+                    val requestedSource = selectedSources[series.measure]
+                    val source = remember(series, requestedSource) {
+                        requestedSource?.takeIf { wanted -> series.points.any { it.input.plotSource() == wanted } }
+                    }
+                    val points = visiblePoints.getValue(series.measure)
                     Text("${series.measure.name ?: series.measure.metric.label} · ${series.measure.unit}",
                         style = MaterialTheme.typography.titleMedium)
-                    Text("${series.points.count { it.input.rawValue != null }} bekannte Werte · ${series.points.count { it.input.rawValue == null }} unbekannte Werte · ${series.points.count { it.input.excludedFromTrend }} vom Trend ausgeschlossen")
-                    BodyRawScatter(series, window.start, window.end)
+                    Text("${points.count { it.input.rawValue != null }} bekannte Werte · ${points.count { it.input.rawValue == null }} unbekannte Werte · ${points.count { it.input.excludedFromTrend }} vom Trend ausgeschlossen")
+                    BodyRawScatter(series, window.start, window.end, requestedSource) { next ->
+                        if (next != selectedSources[series.measure]) {
+                            selectedSources = if (next == null) selectedSources - series.measure
+                                else selectedSources + (series.measure to next)
+                            shown = 20
+                        }
+                    }
                     BodyTrendSection(series, window.start, window.end)
                     series.daysWithoutKnownValue?.let { missing ->
-                        Text("${missing.size} Kalendertage ohne erfassten bekannten Wert. Dies ist keine Bewertung der Messqualität.",
+                        val scope = if (source == null) "" else " über alle Messgruppen"
+                        Text("${missing.size} Kalendertage ohne erfassten bekannten Wert$scope. Dies ist keine Bewertung der Messqualität.",
                             Modifier.testTag("body_raw_gaps_${series.measure.metric.name}_${series.measure.name.orEmpty()}"))
                         if (missing.isNotEmpty()) {
                             if (period == BodyHistoryPeriod.YEAR) Fold("Fehlende Messtage im Jahresverlauf") {
@@ -87,8 +105,9 @@ internal fun BodyRawHistoryScreen(onOpenEditor: () -> Unit, onOpenHealthExtra: (
                             } else Text(missing.joinToString(", "))
                         }
                     }
-                    if (series.points.isEmpty()) Text("Keine Messung dieses Körpermaßes im gewählten Zeitraum.")
-                    series.points.take(shown).forEach { point ->
+                    if (points.isEmpty()) Text("Keine Messung dieses Körpermaßes im gewählten Zeitraum.")
+                    if (source != null) Text("Originalmessungen dieser Messgruppe · ${points.size}")
+                    points.take(shown).forEach { point ->
                         val row = history.latest.first { it.id == point.id }
                         OutlinedCard(Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -97,7 +116,7 @@ internal fun BodyRawHistoryScreen(onOpenEditor: () -> Unit, onOpenHealthExtra: (
                         }
                     }
                 }
-                if (window.series.any { it.points.size > shown }) OutlinedButton({ shown += 20 }) { Text("Weitere Rohwerte anzeigen") }
+                if (visiblePoints.values.any { it.size > shown }) OutlinedButton({ shown += 20 }) { Text("Weitere Rohwerte anzeigen") }
             }
         }
         if (history?.legacy?.isNotEmpty() == true) Text("${history.legacy.size} früher erfasste Zeilen bleiben in der Messhistorie erhalten. Ihr ursprünglicher lokaler Tagesbezug ist unbekannt; sie werden hier keinem Datumsfenster zugeordnet.")
@@ -115,16 +134,28 @@ private fun ImportedBodyFatSection(records: List<HealthExtraStored>, period: Bod
     onOpenHealthExtra: () -> Unit) {
     val window = remember(records, period, day) { selectImportedBodyFat(records, period, day) }
     var shown by remember(period, day) { mutableIntStateOf(20) }
+    var source by remember(period, day) { mutableStateOf<BodyPlotSource?>(null) }
+    val visible = remember(window, source) {
+        if (source == null) window.samples else {
+            val sourceIds = window.series.pointsForSource(source).mapTo(mutableSetOf()) { it.id }
+            window.samples.filter { it.id in sourceIds }
+        }
+    }
     Text("Körperfettanteil aus Health Connect", Modifier.testTag("body_raw_imported"), style = MaterialTheme.typography.titleMedium)
     Text("Bereits lokal gespeicherte Quellmessungen. Messprinzip und Messbedingungen sind unbekannt.")
-    BodyRawScatter(window.series, window.start, window.end)
-    if (window.samples.isEmpty()) Text("Keine importierte Körperfettmessung im gewählten Datumsfenster.")
-    window.samples.take(shown).forEach { ImportedBodyFatRow(it) }
+    BodyRawScatter(window.series, window.start, window.end, source) { next ->
+        if (next != source) {
+            source = next
+            shown = 20
+        }
+    }
+    if (visible.isEmpty()) Text("Keine importierte Körperfettmessung im gewählten Datumsfenster.")
+    visible.take(shown).forEach { ImportedBodyFatRow(it) }
     if (window.missingSourceDay.isNotEmpty()) {
         Text("Quellmessungen ohne überlieferten lokalen Tag", style = MaterialTheme.typography.titleSmall)
         window.missingSourceDay.take(shown).forEach { ImportedBodyFatRow(it) }
     }
-    if (window.samples.size > shown || window.missingSourceDay.size > shown)
+    if (visible.size > shown || window.missingSourceDay.size > shown)
         OutlinedButton({ shown += 20 }) { Text("Weitere importierte Messungen anzeigen") }
     OutlinedButton(onOpenHealthExtra) { Text("Quellen und Änderungshistorie öffnen") }
 }

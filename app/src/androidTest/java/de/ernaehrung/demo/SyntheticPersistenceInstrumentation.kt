@@ -35,6 +35,7 @@ class SyntheticPersistenceInstrumentation : AndroidJUnitRunner() {
         val visualClasses = listOf("de.ernaehrung.demo.VisualRuntimeOnDeviceTest",
             "de.ernaehrung.demo.VisualBackupPreviewOnDeviceTest", "de.ernaehrung.demo.VisualFitnessCoverageOnDeviceTest",
             "de.ernaehrung.demo.VisualCatalogImeScrollOnDeviceTest", "de.ernaehrung.demo.VisualBodyCorrectionOnDeviceTest",
+            "de.ernaehrung.demo.VisualBodyRawSourceOnDeviceTest",
             "de.ernaehrung.demo.VisualWorkoutHistoryOnDeviceTest",
             "de.ernaehrung.demo.VisualPlanningShoppingOnDeviceTest", "de.ernaehrung.demo.VisualReceiptReviewOnDeviceTest",
             "de.ernaehrung.demo.VisualRecipeCheckpointOnDeviceTest", "de.ernaehrung.demo.VisualNutritionDiaryOnDeviceTest",

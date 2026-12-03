@@ -29,6 +29,67 @@ class BodyRawHistoryUiTest {
         else compose.onNodeWithTag(tag).performScrollTo().performClick()
     }
 
+    @Test fun changingMeasurementGroupFiltersOriginalRowsAndRestartsPagination() = runBlocking {
+        val db = FoodDatabase.localSandbox(compose.activity.applicationContext)
+        val store = FoodStore(db)
+        val today = LocalDate.now()
+        val input = BodyMeasurementInput(BodyMetric.WEIGHT, "70", today.toString(), device = "Waage A",
+            method = BodyMethod.SCALE, quality = BodyQuality.MEASURED, conditions = "morgens")
+        val groupA = (0..21).map { day ->
+            store.saveBodyMeasurement("raw-group-a-$day", input.copy(localDate = today.minusDays(day.toLong()).toString()), null, true)
+        }
+        val groupB = store.saveBodyMeasurement("raw-group-b", input.copy(rawValue = "71,20", device = "Waage B",
+            conditions = "abends", localDate = today.minusDays(24).toString()), null, true)
+        val unknownB = store.saveBodyMeasurement("raw-unknown-b", input.copy(rawValue = null, device = "Waage B",
+            conditions = "abends", localDate = today.minusDays(25).toString()), null, true)
+        val originals = db.bodyDao().versions()
+        val food = store.operations().first()
+        val suffix = "WEIGHT__kg"
+        val more = "Weitere Rohwerte anzeigen"
+        fun select(group: String) {
+            tap("body_plot_sources_$suffix")
+            tap("body_plot_source_${group}_$suffix")
+        }
+        try {
+            tap("workspace_tab_MORE")
+            tap("workspace_go_BODY_RAW")
+            waitTag("body_raw_value_${groupA.first()}")
+            compose.onNodeWithTag("body_raw_value_$groupB").assertDoesNotExist()
+
+            select("1")
+            compose.onNodeWithTag("body_plot_count_$suffix")
+                .assertTextEquals("Rohmesspunkte · 1 darstellbar · 1 unbekannt")
+            compose.onNodeWithTag("body_raw_value_$groupB").performScrollTo()
+                .assertTextContains("71,20 kg", substring = true)
+            compose.onNodeWithTag("body_raw_value_$unknownB").assertTextContains("Unbekannt", substring = true)
+            compose.onNodeWithTag("body_raw_value_${groupA.first()}").assertDoesNotExist()
+            compose.onNodeWithText(more).assertDoesNotExist()
+
+            select("0")
+            compose.onNodeWithTag("body_plot_count_$suffix")
+                .assertTextEquals("Rohmesspunkte · 22 darstellbar · 0 unbekannt")
+            compose.onNodeWithTag("body_raw_value_$groupB").assertDoesNotExist()
+            compose.onNodeWithTag("body_raw_value_${groupA.last()}").assertDoesNotExist()
+            compose.onNodeWithText(more).performScrollTo().performClick()
+            compose.onNodeWithTag("body_raw_value_${groupA.last()}").assertExists()
+
+            select("1")
+            select("0")
+            compose.onNodeWithTag("body_raw_value_${groupA.last()}").assertDoesNotExist()
+            select("all")
+            compose.onNodeWithTag("body_plot_count_$suffix")
+                .assertTextEquals("Rohmesspunkte · 23 darstellbar · 1 unbekannt")
+            compose.onNodeWithTag("body_raw_value_$groupB").assertDoesNotExist()
+            compose.onNodeWithText(more).performScrollTo().performClick()
+            compose.onNodeWithTag("body_raw_value_$groupB").assertExists()
+            compose.onNodeWithTag("body_raw_value_${groupA.last()}").assertExists()
+            assertEquals(originals, db.bodyDao().versions())
+            assertEquals(food, store.operations().first())
+        } finally {
+            store.purgeBodyMeasurements("raw-group-ui-cleanup", true)
+        }
+    }
+
     @Test fun defaultReadOnlyWindowsUseCurrentCorrectionKeepUnknownZeroAndNeverCreateConsentOrWrites() = runBlocking {
         val db = FoodDatabase.localSandbox(compose.activity.applicationContext)
         val store = FoodStore(db)
