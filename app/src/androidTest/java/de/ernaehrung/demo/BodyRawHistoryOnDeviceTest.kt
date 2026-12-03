@@ -283,7 +283,11 @@ class BodyRawHistoryOnDeviceTest {
             waitTag("body_raw_health_value_older-body-fat")
             compose.onNodeWithTag("body_raw_health_value_older-body-fat").performScrollTo().assertTextEquals("9,125 %")
             compose.onNodeWithTag("body_plot_BODY_FAT_Health Connect_%").performScrollTo().assertIsDisplayed()
-            compose.onNodeWithText("Lokale Quellzeit: ${older}T00:15+09:00").performScrollTo().assertIsDisplayed()
+            val sourceTime = "Lokale Quellzeit: ${older}T00:15+09:00"
+            for (recordId in listOf("older-body-fat", "other-scale-body-fat")) {
+                compose.onNode(hasText(sourceTime) and hasAnySibling(hasTestTag("body_raw_health_value_$recordId")))
+                    .performScrollTo().assertIsDisplayed()
+            }
             val importedSuffix = "BODY_FAT_Health Connect_%"
             tap("body_plot_sources_$importedSuffix")
             tap("body_plot_source_1_$importedSuffix")
