@@ -19,6 +19,7 @@ on:
         default: standard
         options: [standard, '26', '35', both]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     paths:
       - 'app/src/androidTest/**'
       - 'app/src/sharedTest/**'
@@ -35,6 +36,8 @@ on:
       - 'app/build.gradle.kts'
       - 'tools/prepare_android_test_runtime.gradle'
       - '.github/workflows/recipe-android-device.yml'
+      - 'tools/native_draft_focus.py'
+      - 'tools/test_native_draft_focus.py'
       - 'tools/run_android_device_tests.sh'
       - 'tools/android_device_suite_evidence.py'
       - 'tools/prepare_android_api26_core.sh'
@@ -52,6 +55,10 @@ jobs:
   recipe-device:
     if: ${{ inputs.backup_reinstall || inputs.api_level != '26' }}
     runs-on: ubuntu-24.04
+    outputs:
+      selection_mode: ${{ steps.draft_focus.outputs.mode }}
+      candidate: ${{ steps.draft_focus.outputs.candidate }}
+      full_verified: ${{ steps.full_proof.outcome }}
     timeout-minutes: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[backup-reinstall]') && 55 || 45 }}
     env:
       EG_RESOURCE_WORKLOAD: device-api35
@@ -90,6 +97,14 @@ jobs:
               raise SystemExit("Unexpected native API dispatch choices")
           print("API 35 is the default; API 26 requires an explicit manual choice.")
           PY
+      - name: Resolve explicit draft focus (ready PRs always full)
+        id: draft_focus
+        env:
+          EG_MANUAL_TEST_CLASS: ${{ inputs.test_class }}
+          EG_MANUAL_BACKUP: ${{ inputs.backup_reinstall }}
+        run: |
+          python3 -m unittest discover -s tools -p test_native_draft_focus.py
+          python3 tools/native_draft_focus.py
       - name: Check required test sources before Gradle (static only)
         run: |
           python3 -m unittest discover -s tools -p 'test_acceptance_source_inventory.py'
@@ -124,8 +139,8 @@ jobs:
         if: ${{ !inputs.backup_reinstall }}
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
-          EG_ANDROID_TEST_CLASS: ${{ inputs.test_class }}
-          EG_FOCUSED_TEST: ${{ inputs.test_class }}
+          EG_ANDROID_TEST_CLASS: ${{ steps.draft_focus.outputs.test_class }}
+          EG_FOCUSED_TEST: ${{ steps.draft_focus.outputs.test_class }}
           EG_EXPECTED_SDK: 35
           # Exact #366 ran 78/83 cases without test failures before the 24m cutoff.
           # Preserve the full suite and restart proof with a bounded 30m test budget.
@@ -158,12 +173,18 @@ jobs:
             test -n "$EG_FOCUSED_TEST" || python3 tools/check_signed_apk_smoke.py downloads/EG-Watch-Test-v0.13.0.json downloads/EG-Watch-Test-v0.12.0.json
             test -n "$EG_FOCUSED_TEST" || python3 tools/runner_resource_observation.py process-restart "app/build/outputs/device-diagnostics/runner-resource/process-restart.json" -- bash tools/run_android_process_restart.sh
             test "$EG_PR_BACKUP_REINSTALL" != true || python3 tools/run_android_backup_reinstall.py --serial emulator-5554 --record-standard-apks
-      - name: Verify actual API 35 process-restart evidence
-        if: ${{ !inputs.backup_reinstall && inputs.test_class == '' }}
+      - name: Verify actual API 35 full-suite and process-restart evidence
+        id: full_proof
+        if: ${{ !inputs.backup_reinstall && steps.draft_focus.outputs.mode == 'full' }}
         run: |
           python3 - <<'PY'
-          import json, subprocess
+          import json, os, subprocess
           from pathlib import Path
+          suite = json.loads(Path('app/build/outputs/device-diagnostics/instrumentation-suite.json').read_text())
+          assert suite['status'] == 'PASS' and suite['actualSdk'] == 35 and suite['testSelection'] == 'default'
+          assert suite['runId'] == os.environ['GITHUB_RUN_ID'] and suite['runAttempt'] == os.environ['GITHUB_RUN_ATTEMPT']
+          assert suite['sourceCommit'] == subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
+          assert suite['installedApksMatched'] is True and suite['verifiedSuiteInstallsRemoved'] is True
           proof = json.loads(Path('app/build/outputs/device-diagnostics/process-restart.json').read_text())
           assert proof['status'] == 'PASS' and proof['actualSdk'] == 35 and proof['forceStopObserved'] is True
           assert proof['sourceCommit'] == subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
@@ -212,6 +233,27 @@ jobs:
           path: app/build/outputs/backup-reinstall/
           if-no-files-found: error
           retention-days: 7
+  full-api35-candidate:
+    name: Full API 35 candidate evidence (focused drafts not eligible)
+    if: ${{ always() && github.event_name == 'pull_request' }}
+    needs: recipe-device
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    env:
+      EG_RESULT: ${{ needs.recipe-device.result }}
+      EG_MODE: ${{ needs.recipe-device.outputs.selection_mode }}
+      EG_CANDIDATE: ${{ needs.recipe-device.outputs.candidate }}
+      EG_FULL_PROOF: ${{ needs.recipe-device.outputs.full_verified }}
+    steps:
+      - name: Require actual full-suite proof from this ready PR run
+        run: |
+          if [ "$EG_RESULT" = success ] && [ "$EG_MODE" = full ] && [ "$EG_CANDIDATE" = true ] && [ "$EG_FULL_PROOF" = success ]; then
+            echo "Full API 35 candidate evidence PASS."
+          else
+            echo "::error::Not release-eligible: a ready PR must pass the complete native suite and actual restart proof."
+            exit 1
+          fi
   api26-core:
     # Explicit compatibility smoke on the older Android/SQLite runtime.
     if: ${{ github.event_name == 'workflow_dispatch' && !inputs.backup_reinstall && (inputs.api_level == '26' || inputs.api_level == 'both') }}

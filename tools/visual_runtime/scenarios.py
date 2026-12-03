@@ -215,7 +215,16 @@ UNIDENTIFIED_MEAL = Scenario(
     ).split()),
     ("neutral_gaps_scroll_begin",),
 )
+RECIPE_PAGINATION = Scenario(
+    "recipe-pagination", "de.ernaehrung.demo.VisualRecipePaginationOnDeviceTest",
+    "openTheLastRecipeFromTheFirstPage",
+    tuple("recipe_paging_" + suffix for suffix in (
+        "launch home more_tap more_ready open ready "
+        "count_seek count_ready library_seek library_button library_tap library_row"
+    ).split()),
+    ("recipe_paging_library_seek",),
+)
 SCENARIOS = {scenario.name: scenario for scenario in (
     CATALOG, BACKUP, FITNESS, CATALOG_IME_SCROLL, BODY_CORRECTION, BODY_RAW_SOURCE, WORKOUT_HISTORY,
-    PLANNING_SHOPPING, RECEIPT_REVIEW, RECIPE_CHECKPOINT, NUTRITION_DIARY, SHOPPING_BUDGET_UNRESOLVED, DATA_QUALITY_HANDOFF, RECIPE_PIECE_REVIEW, TIMED_FEFO_MEAL, HOME_TASKS, BARCODE_HISTORY, UNIDENTIFIED_MEAL,
+    PLANNING_SHOPPING, RECEIPT_REVIEW, RECIPE_CHECKPOINT, RECIPE_PAGINATION, NUTRITION_DIARY, SHOPPING_BUDGET_UNRESOLVED, DATA_QUALITY_HANDOFF, RECIPE_PIECE_REVIEW, TIMED_FEFO_MEAL, HOME_TASKS, BARCODE_HISTORY, UNIDENTIFIED_MEAL,
 )}
