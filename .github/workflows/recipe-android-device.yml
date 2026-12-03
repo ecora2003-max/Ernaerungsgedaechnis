@@ -360,3 +360,5 @@ jobs:
             app/build/outputs/device-diagnostics/
           if-no-files-found: ignore
           retention-days: 7
+
+# Frozen Beta 7 combination: exercise the unchanged full API-35 gate on the exact candidate.
