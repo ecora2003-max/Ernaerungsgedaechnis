@@ -24,6 +24,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.flowWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.withStarted
+import de.ernaehrung.demo.data.ai.DirectRecipeMode
 import de.ernaehrung.demo.ui.DirectRecipeAiViewModel
 import de.ernaehrung.demo.data.integration.RecipeAiDocuments
 import de.ernaehrung.demo.data.integration.RecipeAiExchange
@@ -233,13 +234,19 @@ internal fun RecipeAiExchangePanel(
         if (wish.isNotBlank() && inputResult.isFailure) Text(inputResult.exceptionOrNull()?.message ?: "Vorgaben prüfen.",
             Modifier.testTag("recipe_ai_request_error"))
         prepared?.let { request ->
-            Text("Genau dieser Text wird bei direkter Generierung oder beim Teilen übergeben. Rezeptwunsch und Ausschlüsse können persönliche Angaben enthalten. Für Cloud und Teilen gelten jeweils eigene ausdrückliche Freigaben. Keine Freigabe ist eine Rezept- oder Kaufbestätigung.")
-            OutlinedTextField(request.prompt, {}, readOnly = true,
-                modifier = Modifier.fillMaxWidth().testTag("recipe_ai_prompt"), label = { Text("Vorbereitete KI-Anfrage prüfen") },
-                minLines = 4, maxLines = 10)
+            val localNano = directState.mode != DirectRecipeMode.CLOUD
+            if (localNano) {
+                Text("Diesen Auftrag verarbeitet die gewählte Nano-Variante auf dem Gerät.")
+                OutlinedTextField(request.nanoPrompt, {}, readOnly = true,
+                    modifier = Modifier.fillMaxWidth().testTag("recipe_ai_nano_prompt"),
+                    label = { Text("Vorbereitete Nano-Anfrage prüfen") }, minLines = 4, maxLines = 10)
+            } else {
+                ExternalRecipeAiPrompt(request.prompt, includesCloud = true)
+            }
             DirectRecipeGenerationControls(directModel, directState, request, inputKey, editingEnabled && !busy) {
                 directDestination = latestResponse
             }
+            if (localNano) ExternalRecipeAiPrompt(request.prompt, includesCloud = false)
             Row {
                 Checkbox(approved, { approved = it }, enabled = editingEnabled && !busy,
                     modifier = Modifier.testTag("recipe_ai_export_approval"))
@@ -284,4 +291,13 @@ internal fun RecipeAiExchangePanel(
         if (busy) Text("KI-Antwort wird lokal geprüft.")
         error?.let { Text(it, Modifier.testTag("recipe_ai_result")) }
     }
+}
+@Composable
+private fun ExternalRecipeAiPrompt(prompt: String, includesCloud: Boolean) {
+    val handoff = if (includesCloud) "Genau dieser Text wird bei direkter Generierung oder beim Teilen übergeben."
+        else "Genau dieser Text wird beim Teilen an die gewählte Android-App übergeben."
+    Text("$handoff Rezeptwunsch und Ausschlüsse können persönliche Angaben enthalten. Für Cloud und Teilen gelten jeweils eigene ausdrückliche Freigaben. Keine Freigabe ist eine Rezept- oder Kaufbestätigung.")
+    OutlinedTextField(prompt, {}, readOnly = true,
+        modifier = Modifier.fillMaxWidth().testTag("recipe_ai_prompt"), label = { Text("Vorbereitete KI-Anfrage prüfen") },
+        minLines = 4, maxLines = 10)
 }

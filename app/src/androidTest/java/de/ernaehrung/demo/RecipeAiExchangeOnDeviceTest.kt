@@ -75,6 +75,13 @@ class RecipeAiExchangeOnDeviceTest {
             compose.onNodeWithText("Rezept mit ChatGPT oder anderer KI entwerfen").performScrollTo().performClick()
             compose.onNodeWithTag("recipe_ai_wish").performScrollTo().performTextReplacement("synthetic-device: ein neues Zitronengericht")
             tap("recipe_ai_prepare")
+            val expectedExport = compose.onNodeWithTag("recipe_ai_prompt").fetchSemanticsNode()
+                .config[SemanticsProperties.EditableText].text
+            val localPrompt = compose.onNodeWithTag("recipe_ai_nano_prompt").fetchSemanticsNode()
+                .config[SemanticsProperties.EditableText].text
+            assertNotEquals(expectedExport, localPrompt)
+            val localTemplate = RecipeDraftBoundedJson.decode(localPrompt.substringAfter("ANTWORTVORLAGE:\n"))
+            assertEquals(setOf("requestId", "title", "ingredients", "steps", "warnings"), localTemplate.keys)
             compose.onNodeWithTag("recipe_ai_share").assertIsNotEnabled()
             assertNull(resolver.call(capture, "peek", null, null)?.getString("prompt"))
             tap("recipe_ai_export_approval"); tap("recipe_ai_share")
@@ -85,7 +92,13 @@ class RecipeAiExchangeOnDeviceTest {
                 prompt = resolver.call(capture, "peek", null, null)?.getString("prompt")
                 prompt != null && device.currentPackageName == target.packageName
             }
+            assertEquals(expectedExport, prompt)
             val template = RecipeDraftBoundedJson.decode(requireNotNull(prompt).substringAfter("ANTWORTVORLAGE:\n"))
+            assertEquals(localTemplate["requestId"], (template["meta"] as Map<*, *>)["traceId"])
+            fun disclosedData(message: String) = RecipeDraftBoundedJson.decode(
+                message.substringAfter("ANFRAGE:\n").substringBefore("\n\nANTWORTVORLAGE:")
+            ) - "format"
+            assertEquals(disclosedData(expectedExport), disclosedData(localPrompt))
             val payload = template["payload"] as Map<*, *>
             val raw = JsonOutput.encode(template + mapOf("payload" to payload + mapOf(
                 "title" to "Synthetische neue Zitronenpfanne", "ingredients" to listOf(mapOf(
