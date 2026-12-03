@@ -1,6 +1,8 @@
 package de.ernaehrung.demo
 
 import android.graphics.Bitmap
+import android.os.SystemClock
+import android.view.View
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.imePadding
@@ -15,6 +17,8 @@ import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.viewModelScope
 import androidx.room.Room
 import androidx.test.core.app.ActivityScenario
@@ -57,15 +61,29 @@ class RecognitionOnDeviceTest {
         val rice = "REIS 500 g 1,99 A"
         var focus: FocusManager? = null
         var keyboard: SoftwareKeyboardController? = null
+        lateinit var receiptView: View
         fun tap(label: String) {
             compose.onNodeWithText(label).performScrollTo().assertIsDisplayed().performClick()
         }
-        fun openLine(number: Int) {
+        fun openLine(number: Int, afterEditing: Boolean = false) {
             val picker = "Produktvorschlag der Bonposition $number"
             compose.onNodeWithTag(picker).assertDoesNotExist()
-            // Activate the actual fold action while IME insets can still move its touch coordinates.
-            compose.onNodeWithText("Bonposition $number prüfen").performScrollTo().assertIsDisplayed()
-                .assertHasClickAction().performSemanticsAction(SemanticsActions.OnClick)
+            val fold = compose.onNodeWithText("Bonposition $number prüfen")
+            if (afterEditing) {
+                // A late platform show can follow the first hide. Use the same quiet window as the recipe editor.
+                var hiddenSince: Long? = null
+                compose.waitUntil(10_000) {
+                    val settled = compose.runOnUiThread {
+                        !receiptView.isLayoutRequested && ViewCompat.getRootWindowInsets(receiptView)
+                            ?.isVisible(WindowInsetsCompat.Type.ime()) == false
+                    }
+                    val now = SystemClock.uptimeMillis()
+                    hiddenSince = if (settled) hiddenSince ?: now else null
+                    hiddenSince?.let { now - it >= 500L } == true
+                }
+            }
+            fold.performScrollTo().assertIsDisplayed().assertHasClickAction()
+                .performSemanticsAction(SemanticsActions.OnClick)
             compose.waitUntil(5_000) { compose.onAllNodesWithTag(picker).fetchSemanticsNodes().size == 1 }
         }
         fun edit(label: String, value: String) {
@@ -82,13 +100,18 @@ class RecognitionOnDeviceTest {
             val firstPicker = "Produktvorschlag der Bonposition 1"
             val before = db.foodDao().operationCount()
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-                scenario.onActivity { activity -> activity.setContent { DemoTheme {
-                    focus = LocalFocusManager.current
-                    keyboard = LocalSoftwareKeyboardController.current
-                    Column(Modifier.systemBarsPadding().imePadding().verticalScroll(rememberScrollState())) {
-                        LocalDataContent(model, "Erkennung", "Bon & OCR")
+                scenario.onActivity { activity ->
+                    receiptView = activity.window.decorView
+                    activity.setContent {
+                        DemoTheme {
+                            focus = LocalFocusManager.current
+                            keyboard = LocalSoftwareKeyboardController.current
+                            Column(Modifier.systemBarsPadding().imePadding().verticalScroll(rememberScrollState())) {
+                                LocalDataContent(model, "Erkennung", "Bon & OCR")
+                            }
+                        }
                     }
-                } } }
+                }
                 compose.waitUntil(25_000) { model.recognition.value.data?.scans?.any { it.scan.operationId == scan } == true }
                 tap("Bonentwurf prüfen $scan")
                 compose.waitUntil(25_000) { model.receiptReview.value.review?.matches?.getOrNull(1)?.reusableVersionId == oats }
@@ -101,7 +124,7 @@ class RecognitionOnDeviceTest {
                 edit("Geprüfte Positionsbezeichnung 1", "Reis")
                 compose.onNodeWithTag(firstPicker).assertTextContains("Produktversion ungeklärt")
                 compose.onNodeWithText("Gedruckte Mengenangabe: 200 g · Lagerbasis bleibt ungeklärt").assertDoesNotExist()
-                openLine(2)
+                openLine(2, afterEditing = true)
                 compose.onNodeWithTag("Produktvorschlag der Bonposition 2")
                     .assertTextContains("Testhafer · v1 · ${oats.take(8)}")
                 assertEquals(before, db.foodDao().operationCount())
