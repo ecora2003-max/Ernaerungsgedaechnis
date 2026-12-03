@@ -190,6 +190,15 @@ class BodyRawHistoryOnDeviceTest {
             compose.onNodeWithText("$first bis ${first.plusDays(6)} · Median 63,5 kg · 8 Messungen · beobachtete Spanne 60 bis 66 kg")
                 .performScrollTo().assertIsDisplayed()
             compose.onNode(hasText("Frühere Medianwerte", substring = true) and hasText("Waage B", substring = true)).assertDoesNotExist()
+
+            val gaps = compose.onNodeWithTag("body_raw_gaps_WEIGHT_")
+            gaps.assertTextContains("12 Kalendertage", substring = true)
+            tap("body_plot_sources_WEIGHT__kg")
+            tap("body_plot_source_1_WEIGHT__kg")
+            gaps.performScrollTo().assertTextContains("27 Kalendertage ohne erfassten bekannten Wert in dieser Messgruppe", substring = true)
+            tap("body_plot_sources_WEIGHT__kg")
+            tap("body_plot_source_all_WEIGHT__kg")
+            gaps.assertTextContains("12 Kalendertage", substring = true)
             assertEquals(versions, db.bodyDao().versions())
             assertEquals(food, store.operations().first())
         } finally {

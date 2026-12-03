@@ -56,7 +56,13 @@ class BodyRawHistoryUiTest {
             waitTag("body_raw_value_${groupA.first()}")
             compose.onNodeWithTag("body_raw_value_$groupB").assertDoesNotExist()
 
+            compose.onNodeWithTag("body_raw_gaps_WEIGHT_").assertTextContains("5 Kalendertage", substring = true)
             select("1")
+            compose.onNodeWithTag("body_raw_gaps_WEIGHT_")
+                .assertTextContains("27 Kalendertage ohne erfassten bekannten Wert in dieser Messgruppe", substring = true)
+            val missingForB = (27 downTo 0).filter { it != 24 }
+                .joinToString(", ") { today.minusDays(it.toLong()).toString() }
+            compose.onNodeWithText(missingForB).assertExists()
             compose.onNodeWithTag("body_plot_count_$suffix")
                 .assertTextEquals("Rohmesspunkte · 1 darstellbar · 1 unbekannt")
             compose.onNodeWithTag("body_raw_value_$groupB").performScrollTo()
@@ -66,6 +72,7 @@ class BodyRawHistoryUiTest {
             compose.onNodeWithText(more).assertDoesNotExist()
 
             select("0")
+            compose.onNodeWithTag("body_raw_gaps_WEIGHT_").assertTextContains("6 Kalendertage", substring = true)
             compose.onNodeWithTag("body_plot_count_$suffix")
                 .assertTextEquals("Rohmesspunkte · 22 darstellbar · 0 unbekannt")
             compose.onNodeWithTag("body_raw_value_$groupB").assertDoesNotExist()
@@ -77,6 +84,7 @@ class BodyRawHistoryUiTest {
             select("0")
             compose.onNodeWithTag("body_raw_value_${groupA.last()}").assertDoesNotExist()
             select("all")
+            compose.onNodeWithTag("body_raw_gaps_WEIGHT_").assertTextContains("5 Kalendertage", substring = true)
             compose.onNodeWithTag("body_plot_count_$suffix")
                 .assertTextEquals("Rohmesspunkte · 23 darstellbar · 1 unbekannt")
             compose.onNodeWithTag("body_raw_value_$groupB").assertDoesNotExist()

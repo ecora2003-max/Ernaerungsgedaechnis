@@ -95,8 +95,12 @@ internal fun BodyRawHistoryScreen(onOpenEditor: () -> Unit, onOpenHealthExtra: (
                         }
                     }
                     BodyTrendSection(series, window.start, window.end)
-                    series.daysWithoutKnownValue?.let { missing ->
-                        val scope = if (source == null) "" else " über alle Messgruppen"
+                    val missingDays = remember(series, source, firstDay, referenceDate) {
+                        if (source == null) series.daysWithoutKnownValue
+                        else BodyRawHistory.daysWithoutKnownValue(points, firstDay, referenceDate)
+                    }
+                    missingDays?.let { missing ->
+                        val scope = if (source == null) "" else " in dieser Messgruppe"
                         Text("${missing.size} Kalendertage ohne erfassten bekannten Wert$scope. Dies ist keine Bewertung der Messqualität.",
                             Modifier.testTag("body_raw_gaps_${series.measure.metric.name}_${series.measure.name.orEmpty()}"))
                         if (missing.isNotEmpty()) {

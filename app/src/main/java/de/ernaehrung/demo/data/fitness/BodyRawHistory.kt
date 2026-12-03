@@ -36,7 +36,6 @@ internal object BodyRawHistory {
             start == null || (date >= start && date <= referenceDate)
         }.sortedWith(compareByDescending<BodyRawObservation> { it.input.localDate }
             .thenByDescending { it.input.localTime }.thenBy { it.id })
-        val dates = if (start == null) null else List(ChronoUnit.DAYS.between(start, referenceDate).toInt() + 1) { start.plusDays(it.toLong()) }
         // Known measures remain visible even when the selected window is empty.
         // Different custom names/units never become a single measure.
         val measures = current.map { row -> BodyRawMeasure(row.input.metric, row.input.name,
@@ -45,9 +44,17 @@ internal object BodyRawHistory {
         val series = measures.map { measure ->
             val points = selected.filter { it.input.metric == measure.metric && it.input.name == measure.name &&
                 (it.input.customUnit ?: it.input.metric.unit) == measure.unit }
-            val knownDates = points.filter { it.input.rawValue != null }.map { LocalDate.parse(it.input.localDate) }.toSet()
-            BodyRawSeries(measure, points, dates?.filterNot { it in knownDates })
+            BodyRawSeries(measure, points, daysWithoutKnownValue(points, start, referenceDate))
         }
         return BodyRawWindow(start, referenceDate.takeIf { start != null }, series, current.size - selected.size)
+    }
+
+    fun daysWithoutKnownValue(points: List<BodyRawObservation>, start: LocalDate?, end: LocalDate): List<LocalDate>? {
+        if (start == null) return null
+        val knownDates = points.asSequence().filter { it.input.rawValue != null }
+            .map { LocalDate.parse(it.input.localDate) }.toSet()
+        return (0L..ChronoUnit.DAYS.between(start, end)).mapNotNull { offset ->
+            start.plusDays(offset).takeUnless { it in knownDates }
+        }
     }
 }
