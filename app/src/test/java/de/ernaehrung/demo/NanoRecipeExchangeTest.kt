@@ -33,6 +33,11 @@ class NanoRecipeExchangeTest {
     }
 
     @Test fun compactReplyProjectsOnlyContentIntoTheCurrentPinnedDraft() {
+        val template = RecipeDraftBoundedJson.decode(prepared.nanoPrompt.substringAfter("ANTWORTVORLAGE:\n"))
+        val placeholder = (template["ingredients"] as List<*>).single() as Map<*, *>
+        assertTrue(placeholder.containsKey("amount"))
+        assertNull(placeholder["amount"])
+        assertEquals("UNKNOWN", placeholder["basis"])
         val rawV1 = NanoRecipeExchange.response(prepared, valid, now)
         val v1 = RecipeDraftBoundedJson.decode(rawV1)
         val meta = v1["meta"] as Map<*, *>

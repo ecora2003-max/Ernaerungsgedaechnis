@@ -356,8 +356,13 @@ class RecipeAiExchangePanelTest {
             prepare()
             val localPrompt = rule.onNodeWithTag("recipe_ai_nano_prompt").fetchSemanticsNode()
                 .config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text
-            val raw = localPrompt.substringAfter("ANTWORTVORLAGE:\n")
-            val localRequestId = RecipeDraftBoundedJson.decode(raw).getValue("requestId")
+            val localTemplate = RecipeDraftBoundedJson.decode(localPrompt.substringAfter("ANTWORTVORLAGE:\n"))
+            val localRequestId = localTemplate.getValue("requestId")
+            val raw = JsonOutput.encode(localTemplate + mapOf(
+                "title" to "Synthetische Nano-Linsenpfanne",
+                "ingredients" to listOf(mapOf("label" to "Linsen", "amount" to 75, "unit" to "g", "basis" to "NET")),
+                "steps" to listOf("Linsen garen.")
+            ))
             assertNotEquals(prompt(), localPrompt)
             tap("direct_ai_generate")
             rule.waitUntil(5_000) { DelayedPanelNanoRuntime.calls.get() == 1 }
@@ -391,7 +396,9 @@ class RecipeAiExchangePanelTest {
             val v1 = RecipeDraftBoundedJson.decode(projected)
             assertEquals("recipe.draft", v1["messageType"])
             assertEquals(localRequestId, (v1["meta"] as Map<*, *>)["traceId"])
-            assertEquals(localRequestId, (v1["payload"] as Map<*, *>)["draftId"])
+            val payload = v1["payload"] as Map<*, *>
+            assertEquals(localRequestId, payload["draftId"])
+            assertEquals("Synthetische Nano-Linsenpfanne", payload["title"])
             rule.onNodeWithTag("recipe_draft_manual_review_checkbox").assertIsOff()
             assertNull(checkpoint.load())
         } finally {
