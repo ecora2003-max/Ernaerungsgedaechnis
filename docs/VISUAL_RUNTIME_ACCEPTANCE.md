@@ -4,6 +4,8 @@ Diese Prüfung gilt für die tatsächlich installierte App, die aufgezeichneten 
 
 **Offene Benennung in Kapitel 03.** Der zweite Hauptbereich heißt im Plan §3.2 **Bestände**, in der App **Lager**. Beide Bezeichnungen meinen denselben Navigationseinstieg. Über den endgültigen Wortlaut ist gesondert zu entscheiden.
 
+Der folgende Ablauf beschreibt die reproduzierbare AVD-Aufzeichnung. Am priorisierten Pixel 9 Pro XL/API 37 nur die ausdrücklich isolierte App-Ansicht und erlaubte Bedienung verwenden. Bei einer Layout- oder Zeitbehauptung die betreffende Szene auf dem angegebenen Ziel tatsächlich ansehen. Eine fehlende Pixel-Sichtprüfung bleibt im PR offen. [Prüf- und Auslieferungsablauf](BETA_DELIVERY.md)
+
 ## Referenzablauf
 
 Auf einem isolierten Emulator den normalen Startbildschirm öffnen. Nur synthetische Eingaben verwenden. Für jede Zeile sind sichtbarer Anfang, Bedienhandlung und Ergebnis einander zuzuordnen.
