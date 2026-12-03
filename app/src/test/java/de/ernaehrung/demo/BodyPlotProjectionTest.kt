@@ -54,4 +54,32 @@ class BodyPlotProjectionTest {
         assertNull(plot.minimum); assertNull(plot.maximum)
         assertEquals(rows.map { it.id }.toSet(), window.series.single().points.map { it.id }.toSet())
     }
+    @Test fun unknownAndNonNumericSourcesStaySelectableAfterTheirLastPlottableValueIsCorrected() {
+        val date = LocalDate.parse("2026-10-25")
+        val scale = BodyMeasurementInput(BodyMetric.WEIGHT, "0,00", date.toString(), method = BodyMethod.SCALE,
+            device = "B", conditions = "morgens")
+        val known = BodyRawObservation("known", scale)
+        val missing = BodyRawObservation("corrected", scale.copy(device = "A", rawValue = null))
+        val text = BodyRawObservation("legacy", scale.copy(device = "C", rawValue = "Originaltext"))
+        val window = BodyRawHistory.select(listOf(text, known, missing), BodyHistoryPeriod.DAYS_7, date)
+        val series = window.series.single()
+        val all = BodyPlotProjection.project(series, window.start, window.end)
+        assertEquals(listOf("A", "B", "C"), all.sources.map { it.device })
+        assertEquals(1, all.unknownCount)
+        assertEquals(1, all.unplottableCount)
+        val point = all.points.single()
+        assertEquals("known", point.id)
+        assertEquals("B", all.sources[point.sourceIndex].device)
+        for (row in listOf(missing, text)) {
+            val source = row.input.plotSource()
+            val filtered = series.copy(points = series.points.filter { it.input.plotSource() == source })
+            val plot = BodyPlotProjection.project(filtered, all.first, all.last)
+            assertEquals(listOf(source), plot.sources)
+            assertTrue(plot.points.isEmpty())
+            assertNull(plot.minimum)
+            assertNull(plot.maximum)
+            assertEquals(if (row == missing) 1 else 0, plot.unknownCount)
+            assertEquals(if (row == text) 1 else 0, plot.unplottableCount)
+        }
+    }
 }

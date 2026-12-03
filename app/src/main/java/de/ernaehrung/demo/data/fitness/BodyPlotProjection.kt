@@ -27,7 +27,8 @@ internal object BodyPlotProjection {
             raw.trim().replace(',', '.').toBigDecimalOrNull()?.let { point to it }
         }
         val minimum = known.minOfOrNull { it.second }; val maximum = known.maxOfOrNull { it.second }
-        val sources = known.map { (point, _) -> point.input.plotSource() }.distinct().sortedWith(compareBy<BodyPlotSource> { it.method.ordinal }.thenBy { it.methodDetail }
+        // A correction may leave a recorded source with only unknown or nonnumeric readings.
+        val sources = series.points.map { it.input.plotSource() }.distinct().sortedWith(compareBy<BodyPlotSource> { it.method.ordinal }.thenBy { it.methodDetail }
             .thenBy { it.device }.thenBy { it.model }.thenBy { it.conditions }.thenBy { it.quality.ordinal })
         val range = if (minimum != null && maximum != null) maximum - minimum else null
         val sourceIndices = sources.withIndex().associate { it.value to it.index }
