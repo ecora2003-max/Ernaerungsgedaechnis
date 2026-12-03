@@ -152,8 +152,21 @@ internal class DirectRecipeAiViewModel(context: Context,
                 if (config.revision != current.revision || config.model != current.selectedCloudModel) throw DirectModelFailure("CLOUD_CONFIGURATION_CHANGED")
                 withTimeout(120_000) { cloud.generate(requireNotNull(config.key), request, inputBinding, config.revision,
                     requireNotNull(config.model), consent ?: throw DirectModelFailure("CLOUD_CONSENT_REQUIRED")) }
-            } else nano.generate(current.mode, request) {
-                inputBinding.takeIf { generation == expected && mutable.value.binding == current.binding }
+            } else {
+                try {
+                    nano.generate(current.mode, request) {
+                        inputBinding.takeIf { generation == expected && mutable.value.binding == current.binding }
+                    }
+                } catch (failure: DirectModelFailure) {
+                    if (!failure.code.startsWith("NANO_REPLY_")) throw failure
+                    val state = mutable.value
+                    if (generation == expected && state.binding == current.binding) {
+                        mutable.value = state.copy(
+                            message = "Die Nano-Antwort wurde nicht übernommen. Du kannst einen neuen Versuch starten. Fehlercode ${failure.code}."
+                        )
+                    }
+                    return@action
+                }
             }
             if (generation == expected && mutable.value.binding == current.binding) mutable.value = mutable.value.copy(
                 completed = DirectRecipeCompletion(UUID.randomUUID().toString(), request.requestId, inputBinding, current.binding, reply),
