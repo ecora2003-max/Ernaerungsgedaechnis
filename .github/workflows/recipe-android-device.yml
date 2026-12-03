@@ -52,7 +52,7 @@ jobs:
   recipe-device:
     if: ${{ inputs.backup_reinstall || inputs.api_level != '26' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[backup-reinstall]') && 55 || 40 }}
+    timeout-minutes: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[backup-reinstall]') && 55 || 45 }}
     env:
       EG_RESOURCE_WORKLOAD: device-api35
       EG_RESOURCE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -100,9 +100,9 @@ jobs:
           EG_ANDROID_TEST_CLASS: ${{ inputs.test_class }}
           EG_FOCUSED_TEST: ${{ inputs.test_class }}
           EG_EXPECTED_SDK: 35
-          # #326 executed 61 cases in 942 s. The additional required
-          # recording/stock regressions must not fail at the old fixed budget.
-          EG_ANDROID_TEST_TIMEOUT: 24m
+          # Exact #366 ran 78/83 cases without test failures before the 24m cutoff.
+          # Preserve the full suite and restart proof with a bounded 30m test budget.
+          EG_ANDROID_TEST_TIMEOUT: 30m
         with:
           api-level: 35
           target: google_apis
