@@ -43,7 +43,7 @@ internal class VisualCatalogScrollDiagnostics(private val captureId: String) {
                 output.appendLine(listOf(call.direction, call.attempt, call.operation, call.start,
                     call.end, call.result ?: "-").joinToString("\t"))
             }
-            output.appendLine("scroll-input-v1")
+            output.appendLine("scroll-input-v2")
             heading?.let { (label, bounds) -> output.appendLine("heading\t$label\t${bounds.columns()}") }
             for (direction in listOf("down", "up")) {
                 for (swipe in swipes.filter { it.direction == direction }) {

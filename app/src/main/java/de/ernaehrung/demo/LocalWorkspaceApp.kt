@@ -261,10 +261,10 @@ fun LocalWorkspaceApp() {
 private enum class WorkspaceMenuGroup(val title: String, val icon: ImageVector, vararg val pages: WorkspacePage) {
     MOVEMENT("Körper & Training", Icons.Outlined.FitnessCenter,
         WorkspacePage.TRAINING, WorkspacePage.BODY, WorkspacePage.BODY_RAW, WorkspacePage.FITNESS, WorkspacePage.HEALTH_EXTRA),
-    FOOD("Ernährung & Rezepte", Icons.Outlined.Restaurant,
-        WorkspacePage.KITCHEN, WorkspacePage.NUTRITION, WorkspacePage.NUTRITION_GOALS, WorkspacePage.PERSONAL_RESTRICTIONS),
     SHOPPING("Einkauf & Vorräte", Icons.Outlined.ShoppingCart,
         WorkspacePage.CATALOG, WorkspacePage.SHOPPING, WorkspacePage.OFFERS, WorkspacePage.PURCHASES, WorkspacePage.STORAGE_CAPACITY),
+    FOOD("Ernährung & Rezepte", Icons.Outlined.Restaurant,
+        WorkspacePage.KITCHEN, WorkspacePage.NUTRITION, WorkspacePage.NUTRITION_GOALS, WorkspacePage.PERSONAL_RESTRICTIONS),
     DATA("Daten & Verwaltung", Icons.Outlined.FolderOpen,
         WorkspacePage.HISTORY, WorkspacePage.QUALITY, WorkspacePage.BACKUP)
 }

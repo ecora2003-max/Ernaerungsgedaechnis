@@ -2,7 +2,7 @@
 import re
 
 
-def read_scroll_inputs(lines, directions, display_size=None):
+def read_scroll_inputs(lines, directions, display_size, bottom_anchor):
     rows = iter(line.split("\t") for line in lines)
     screen = None
     if display_size is not None:
@@ -40,7 +40,7 @@ def read_scroll_inputs(lines, directions, display_size=None):
         return {"label": label, "bounds": rect}
 
     start_anchor = anchor(["heading"], "Deine Arbeitsbereiche")
-    for direction, target_label in (("down", "Trainingsjournal"), ("up", "Katalog")):
+    for direction, target_label in (("down", bottom_anchor), ("up", "Katalog")):
         observed = directions[direction]
         swipes = []
         for attempt in range(1, observed["gestures"] + 1):
