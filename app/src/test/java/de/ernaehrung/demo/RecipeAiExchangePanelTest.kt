@@ -23,6 +23,8 @@ import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.room.Room
 import de.eg.recipe.JsonOutput
+import de.ernaehrung.demo.data.ai.DirectRecipeMode
+import de.ernaehrung.demo.data.ai.PrivateGeminiSettings
 import de.ernaehrung.demo.data.integration.RecipeDraftBoundedJson
 import de.ernaehrung.demo.data.local.AppCalendar
 import de.ernaehrung.demo.data.local.BatchInput
@@ -95,6 +97,13 @@ internal class PausedRecipeDecoder {
             if (tracking) finished.countDown()
         }
     }
+}
+
+/** A saved Fast selection, with no platform keystore required in this host-only panel case. */
+@Implements(PrivateGeminiSettings::class, isInAndroidSdk = false)
+internal class SavedFastPanelSettings {
+    @Implementation fun read() = PrivateGeminiSettings.Settings(mode = DirectRecipeMode.NANO4_FAST,
+        revision = "synthetic-fast-panel")
 }
 
 /** Replace the SDK boundary only. The normal generation, decoding and destination callbacks still run. */
@@ -481,14 +490,11 @@ class RecipeAiExchangePanelTest {
     }
 
     @Test
-    @Config(shadows = [DelayedPanelNanoRuntime::class, PausedRecipeDecoder::class])
+    @Config(shadows = [DelayedPanelNanoRuntime::class, PausedRecipeDecoder::class, SavedFastPanelSettings::class])
     fun fastModelUsesOnlyTheDisplayedRecipeContentAndLeavesTheReturnedDraftUnconfirmed() {
         DelayedPanelNanoRuntime.reset()
         DelayedPanelNanoRuntime.reportedModelName = "nano-4-fast"
         mount()
-        waitFor(hasTestTag("direct_ai_check") and isEnabled())
-        tap("Direktes Rezeptmodell")
-        tap("choose_NANO4_FAST")
         waitFor(hasTestTag("direct_ai_check") and isEnabled())
         tap("direct_ai_check")
         waitFor(hasText("Status: Gewähltes Modell bereit"))
