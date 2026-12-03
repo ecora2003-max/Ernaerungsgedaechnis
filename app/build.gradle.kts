@@ -4,7 +4,12 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
     id("com.google.devtools.ksp")
 }
+val pixelNanoProbe = providers.gradleProperty("egPixelNanoProbe").orNull == "true"
 val pixelUiSmoke = providers.gradleProperty("egPixelUiSmoke").orNull == "true"
+
+check(!pixelNanoProbe || (!pixelUiSmoke && providers.gradleProperty("egWatchSpike").orNull != "true")) {
+    "Select one isolated hardware profile"
+}
 
 android {
     namespace="de.ernaehrung.demo"
@@ -16,7 +21,7 @@ android {
         versionCode=14
         versionName="0.14.0"
         manifestPlaceholders["appLabel"] = "Ernährung · Demo"
-        testInstrumentationRunner = if (pixelUiSmoke) "androidx.test.runner.AndroidJUnitRunner"
+        testInstrumentationRunner = if (pixelUiSmoke || pixelNanoProbe) "androidx.test.runner.AndroidJUnitRunner"
             else "de.ernaehrung.demo.SyntheticPersistenceInstrumentation"
     }
     compileOptions { sourceCompatibility=JavaVersion.VERSION_17;targetCompatibility=JavaVersion.VERSION_17 }
@@ -26,7 +31,10 @@ android {
         getByName("debug") {
             // Explicit isolated hardware-test build; never replaces the user's
             // installed sandbox or its signing identity/data. Default unchanged.
-            if (pixelUiSmoke) {
+            if (pixelNanoProbe) {
+                applicationIdSuffix = ".localrunner.nano"
+                manifestPlaceholders["appLabel"] = "EG · Pixel Nano-Test"
+            } else if (pixelUiSmoke) {
                 check(providers.gradleProperty("egWatchSpike").orNull != "true") { "Select one isolated test package" }
                 applicationIdSuffix = ".localrunner.ui"
                 manifestPlaceholders["appLabel"] = "EG · Pixel UI-Test"
@@ -46,10 +54,11 @@ android {
     sourceSets["test"].java.srcDir("src/sharedTest/java")
     sourceSets["androidTest"].java.srcDir("src/sharedTest/java")
     sourceSets["androidTest"].assets.srcDir("schemas")
-    if (pixelUiSmoke) {
-        sourceSets["debug"].manifest.srcFile("src/pixelUiTest/subject/AndroidManifest.xml")
+    if (pixelUiSmoke || pixelNanoProbe) {
+        val profile = if (pixelNanoProbe) "pixelNanoTest" else "pixelUiTest"
+        sourceSets["debug"].manifest.srcFile("src/$profile/subject/AndroidManifest.xml")
         sourceSets["androidTest"].apply {
-            java.setSrcDirs(listOf("src/pixelUiTest/java"))
+            java.setSrcDirs(listOf("src/$profile/java"))
             assets.setSrcDirs(emptyList<String>())
             manifest.srcFile("src/pixelUiTest/AndroidManifest.xml")
         }

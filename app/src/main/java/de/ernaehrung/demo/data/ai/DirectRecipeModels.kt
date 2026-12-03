@@ -22,13 +22,14 @@ internal data class DirectModelReply(val text: String, val verifiedModel: String
 internal class DirectModelFailure(val code: String) : Exception(code)
 
 internal object NanoModelIdentity {
-    /** Configuration alone never pins a version. Only explicit version-family
-     * names are accepted; an unknown future identifier remains unverified. */
-    fun matches(mode: DirectRecipeMode, raw: String): Boolean {
-        if (mode == DirectRecipeMode.CLOUD || raw.length !in 1..160 || raw.any(Char::isISOControl)) return false
-        val version = if (mode == DirectRecipeMode.NANO4_FAST) 4 else 3
-        return Regex("(?i)^(?:models/)?(?:gemini[- _])?nano[- _]?(?:v(?:ersion)?[- _]?)?$version(?:$|[-._ /].*)").matches(raw) &&
-            (mode != DirectRecipeMode.NANO4_FAST || !raw.contains("full", ignoreCase = true))
+    // getBaseModelName() is the evidence. PREVIEW/FAST alone can resolve to a different model.
+    private val nano3 = Regex("(?i)(?:models/)?(?:gemini[- _])?nano[- _]?v?3")
+    private val nano4Fast = Regex("(?i)(?:models/)?(?:gemini[- _])?nano[- _]?v?4[- _]fast")
+
+    fun matches(mode: DirectRecipeMode, raw: String): Boolean = when (mode) {
+        DirectRecipeMode.NANO3 -> nano3.matches(raw)
+        DirectRecipeMode.NANO4_FAST -> nano4Fast.matches(raw)
+        DirectRecipeMode.CLOUD -> false
     }
 }
 internal suspend fun <T> CompletableFuture<T>.awaitDirect(): T = suspendCancellableCoroutine { continuation ->
