@@ -23,6 +23,9 @@ test "$(adb devices | awk 'NR > 1 && NF {print $1, $2}')" = "$serial device"
 test "$(property ro.kernel.qemu)" = 1 || test "$(property ro.boot.qemu)" = 1
 test "$(property ro.build.version.sdk)" = 37
 device shell df -k /data
+if page_size="$(device shell getconf PAGE_SIZE | tr -d '\r')" && [[ "$page_size" =~ ^[0-9]+$ ]]; then
+    printf 'API37_AVD_PAGE_SIZE=%s\n' "$page_size"
+fi
 
 phase=identity
 manufacturer="$(property ro.product.manufacturer)"
@@ -114,13 +117,23 @@ device shell am compat enable USE_NEW_MESSAGEQUEUE "$subject" > "$scratch/compat
 sed -n '1,40p' "$scratch/compat.txt"
 grep -Eq '^Enabled change [0-9]+ for de\.ernaehrung\.demo\.localrunner\.ui\.?[[:space:]]*$' "$scratch/compat.txt"
 
+print_instrumentation_failure() {
+    sed -n '1,160p' "$scratch/instrumentation.txt" >&2
+    if grep -Fq 'INSTRUMENTATION_ABORTED: System has crashed.' "$scratch/instrumentation.txt"; then
+        printf 'API37_AVD_CRASH_BUFFER\n' >&2
+        timeout 10 adb -s "$serial" logcat -b crash -d -t 120 >&2 || true
+        printf 'API37_AVD_SYSTEM_ERRORS\n' >&2
+        timeout 10 adb -s "$serial" logcat -b system -d -t 120 'SystemServer:E' 'Watchdog:E' 'AndroidRuntime:E' '*:S' >&2 || true
+    fi
+}
+
 run_instrumentation() {
     local klass=$1 method=$2 expected=$3 status=0
     printf 'API37_INSTRUMENTATION_START class=%s method=%s\n' "$klass" "$method"
     timeout 75 adb -s "$serial" shell am instrument -w -r -e class "$klass#$method" "$runner" \
         > "$scratch/instrumentation.txt" 2>&1 || status=$?
     if (( status != 0 )); then
-        sed -n '1,160p' "$scratch/instrumentation.txt" >&2
+        print_instrumentation_failure
         die "Instrumentation process exited with status $status."
     fi
     if ! python3 - "$scratch/instrumentation.txt" "$klass" "$method" "$expected" "$fence_line" <<'PY'
@@ -147,7 +160,7 @@ else:
     print("API37_COMPOSE_STARTED_PHYSICAL_FENCE_REFUSED")
 PY
     then
-        sed -n '1,160p' "$scratch/instrumentation.txt" >&2
+        print_instrumentation_failure
         die 'Instrumentation did not produce the expected result.'
     fi
 }

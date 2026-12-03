@@ -35,14 +35,14 @@ jobs:
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
         with:
           packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
-      - name: Preflight the stable API 37 x86_64 image and KVM
+      - name: Preflight the standard stable API 37 x86_64 image and KVM
         run: |
           set -euo pipefail
           test "$(uname -m)" = x86_64
           test -c /dev/kvm
           sudo chmod 666 /dev/kvm
           sdkmanager --list --channel=0 > "$RUNNER_TEMP/eg-api37-packages.txt"
-          grep -E '^ *system-images;android-37\.0;google_apis_ps16k;x86_64[[:space:]]*\|' "$RUNNER_TEMP/eg-api37-packages.txt"
+          grep -E '^ *system-images;android-37\.0;google_apis;x86_64[[:space:]]*\|' "$RUNNER_TEMP/eg-api37-packages.txt"
       - name: Build the upgraded UI profile and its temporary Espresso diagnostic
         shell: bash
         run: |
@@ -60,12 +60,12 @@ jobs:
         with:
           api-level: '36'
           system-image-api-level: '37.0'
-          target: google_apis_ps16k
+          target: google_apis
           arch: x86_64
           channel: stable
           ram-size: 4096M
           disk-size: 8G
-          avd-name: eg_pixel_ui_api37_compose
+          avd-name: eg_pixel_ui_api37_standard_compose
           force-avd-creation: true
           emulator-boot-timeout: 360
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
