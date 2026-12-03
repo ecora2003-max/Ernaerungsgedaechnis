@@ -8,10 +8,19 @@ Die Kapitel des [Produktplans](product/Gesamtplanung-2026-10-30.txt) sind Anford
 | --- | --- | --- |
 | Produktidentität, Einheiten und Chargen (§§4–8, 22–23, 26) | Historische Artikelversion, Mengenbasis, Quelle und bestätigte FoodStore-Aktion | Geprüfte Artikelzuordnung und sichere Bestandsdaten für Einkauf, Rezept und Ernährung. Erhaltende Migrationen, Korrektur und Neustart am selben Bestand prüfen. |
 | Acht stationäre Händler und Einkauf (§§8–9, 13–15) | Zulässiges öffentliches Quellenprofil, reale Filiale oder Region, Abrufzeit und Artikelprüfung. Bedarf benötigt zusätzlich bestätigte Mengen im Plan und nutzbaren Bestand. | Pro Profil Datum, Geltung und echten Android-Abruf belegen. Abgerufenes Angebot über geprüfte Gebinde in den Preisvergleich und die Einkaufsliste führen. Kauf und Lagerzugang jeweils eigens bestätigen. |
-| Rezept-KI und tatsächliche Ernährung (§§10–13, 16, 21, 27) | Verfügbarer aktueller lokaler Kontext und gepinnter v1-Vertrag. Cloud zusätzlich mit Freigabe der konkreten Vorschau. | Nano 4 Fast, Nano 3 und Cloud einzeln bis zur tatsächlichen Modellantwort prüfen. Entwurf validieren. Rezeptspeichern, Kochen und Verzehr sind getrennte Aktionen. |
+| Rezept-KI und tatsächliche Ernährung (§§10–13, 16, 21, 27) | Verfügbarer aktueller lokaler Kontext und gepinnter v1-Vertrag. Cloud zusätzlich mit Freigabe der konkreten Vorschau. | Zunächst Nano 4 Fast bis zur tatsächlich validierten und speicherbaren Rezeptantwort prüfen (Nano 3 zurückgestellt; Cloud später separat). Entwurf und aktuelle Kontextbindung validieren. Rezeptspeichern, Kochen und Verzehr sind getrennte Aktionen. |
 | Körperverlauf und Energieanalyse (§§16–20, Fitness K01–K04) | Für K03 aktuelle Korrekturfassungen mit vergleichbaren Quellen, Methoden und Bedingungen. Für K04 zusätzlich bestätigte vollständige Aufnahme und eindeutig zugeordnete Aktivität. | Zuerst reproduzierbare Trendpunkte mit Stichprobe und sichtbaren Lücken auf Android prüfen. Erst mit hinreichender Datenlage das spätere Energiebedarfsmodell prüfen. Keine automatische Zieländerung. |
 | Backup, Import und Datenqualität (§§21–26) | Versioniertes Schema, Bestandsinvarianten, getrennte Zustimmungen und anonymisierte Beispieldaten | Wiederherstellung und kontrollierte Importvorschau samt Wiederholungs- und Konfliktfällen. Persönliche Migration erfordert eigene Bestätigung. |
 | Domänenübergreifende Abnahme (§§1–3, 27–33) | Nachgewiesene Teilketten mit gleichem Code-/Teststand | Normalen UI-Einstieg, Prozessneustart, Offlinezustand und Nicht-Buchung ungeprüfter Vorschläge testen. Realgerät, Emulator, Quelle und Modell getrennt ausweisen. |
+
+## Aktueller Nutzermeilenstein: nutzbare Pixel-Beta
+
+1. Automatische Angebote und vergleichbare Preise im erreichbaren Berliner Einzugsgebiet (zunächst zwei reale, belegte Märkte; keine vorgetäuschten Quellen).
+2. Eine lokale Nano-4-Fast-Option mit echtem Rezeptentwurf und normalem Speichern/Kochen. Nano 3 auf Nutzerwunsch pausieren, zusätzliche Modellvarianten später.
+3. Planbedarf, Einkauf, getrennt bestätigte Zahlung/Einlagerung, Rezept/Herstellung und Verzehr mit richtigen Mengen und stabiler Bedienung als zusammenhängende Kette.
+4. Körpermessung und Trainingsverlauf im Alltag nachvollziehbar und korrigierbar.
+
+Diese vertikalen Pakete parallel beschleunigen. Keine isolierte Infrastrukturarbeit, sofern sie nicht einen konkreten blockierten Nutzerweg unmittelbar ermöglicht. Gezielte Entwurfsregression und zusammengefasste vollständige Kandidatenabnahme behalten ihren jeweils notwendigen Umfang.
 
 ## Belegte Ausgangspunkte und Reihenfolge
 
@@ -22,7 +31,7 @@ Die Kapitel des [Produktplans](product/Gesamtplanung-2026-10-30.txt) sind Anford
 
 ## Nächstes Paket bestimmen
 
-1. Die betroffene Matrix-ID und die kleinste offene Nutzerfunktion oder Abnahme benennen. Zuerst P0 intern ausschöpfen, dann P1 und weitere unabhängige Aufgaben. Bei einer externen Sperre Voraussetzung, Scope und bisheriges Original festhalten und an einem ausführbaren Pfad weiterarbeiten.
+1. Die betroffene Matrix-ID und die kleinste offene Nutzerfunktion oder Abnahme benennen. Die vier aktuellen Produktprioritäten beachten; abweichende Pakete nur bei tatsächlich unabhängigem Nutzen oder konkreter Blockade. Bei einer externen Sperre Voraussetzung, Scope und bisheriges Original festhalten und an einem ausführbaren Pfad weiterarbeiten.
 2. Bei unabhängigem Nutzen ein Ultra-Paket mit Ziel, Besitzer, disjunkten Dateien, Basis und beobachtbarem Ergebnis vergeben. Der Hauptagent koordiniert Schnittstellen und unabhängiges Review. Freie Kapazität nach Fortschritt auf dem Weg zur nutzbaren Beta einsetzen.
 3. Für die betroffene Funktion die notwendigen Prüfungen wählen. Den normalen Bedienweg samt Fehler- und Abbruchfall prüfen. Für UI-Änderungen die [animierte Android-Aufzeichnung](VISUAL_RUNTIME_ACCEPTANCE.md) einschließlich Übergängen und Zeitmarken bewerten. Für Buchungen, Import oder Migration historische Daten, Transaktionen, Wiederholbarkeit und Rücknahme prüfen. Bei Schnittstellenänderungen Vertrags-Pin, Produzent/Verbraucher, Schreibgrenze und Einwilligung prüfen. Zum Beleg Ausführungsstufe, SHA, Ergebnis und verbleibende Lücke angeben. Hosttest, real ausgeführter Emulatorfall, physische Hardware, Anbieter und Modellantwort haben jeweils eigenen Prüfumfang.
 4. Nach Abschluss oder Fehlschlag den nächsten Schritt anhand des Originals auswählen. Ein Infrastrukturfehler vor dem Start lässt den Gerätetest offen. Ein reproduzierter Funktionsfehler führt zur gezielten Korrektur und erneuten Prüfung. Für unveränderte Pfade vorhandene Belege nach geprüftem Git-Baum oder abgegrenztem Diff nutzen. Entwurfsnachweise, gemeinsame Kandidaten und Beta-Artefakt gemäß [Prüf- und Auslieferungsablauf](BETA_DELIVERY.md) abnehmen.
