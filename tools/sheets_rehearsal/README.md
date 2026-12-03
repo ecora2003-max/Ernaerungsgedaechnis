@@ -10,6 +10,7 @@ python3 tools/sheets_rehearsal/rehearse.py --source-stock-links
 python3 tools/sheets_rehearsal/rehearse.py --source-budget
 python3 tools/sheets_rehearsal/source_shopping_prices.py
 python3 tools/sheets_rehearsal/source_ingredient_versions.py
+python3 tools/sheets_rehearsal/source_alias_versions.py
 python3 -m unittest discover -s tools/sheets_rehearsal
 ```
 
@@ -46,3 +47,5 @@ Der bisherige Probelauf mit Format 1 bleibt für ältere synthetische Eingaben v
 `source_shopping_prices.py` prüft ein eigenständiges synthetisches Beispiel mit den belegten Kopfzeilen von `Einkauf` und `Preise`. Verweist eine Position auf eine `Preis_ID`, müssen Preiszeile und Position dieselbe `Artikel_Version_ID` haben. Im Gegenbeispiel gehört der gewählte Preis zur Fassung `01`, die Einkaufsposition aber zur Fassung `1`. Beide Fassungen kommen vor. Eine leere Preisreferenz wird gesondert gezählt, auch wenn es einen Preis zur gleichen Fassung gibt. Die Probe vergleicht Textschlüssel, zählt die übrigen belegten Felder und gibt ausschließlich Anzahlen aus. Die tatsächlichen Schlüsselregeln der Quelle bleiben offen. Die Prüfung liest weder Quelldaten noch Preise aus einer Datenbank und erzeugt keine Einkaufs- oder Budgetbuchung.
 
 `source_ingredient_versions.py` prüft synthetische Zutatenzeilen mit den belegten Kopfzeilen von `Zutaten`, `Rezepte` und `Artikel`. Jede `Rezept_Version_ID` muss im Rezeptblatt, jede `Artikel_Version_ID` im Artikelblatt vorkommen. Derselbe Textschlüssel darf in beiden Blättern stehen. Mehrere Zutatenzeilen dürfen dasselbe Paar referenzieren. Gleichlautende Namen, die Zeilenreihenfolge und eine geplante Menge liefern keine Versionsidentität. Der Bericht enthält nur Anzahlen. Die Probe ordnet keine Room-Zutatenpositionen zu und erzeugt keine Rezept-, Bestands- oder Verzehrbuchungen.
+
+`source_alias_versions.py` prüft synthetische Zeilen unter den belegten Kopfzeilen von `Produktalias` und `Artikel`. Jede Aliaszeile braucht eine bekannte `Produkt_ID`. Ist auch die `Artikel_Version_ID` belegt, muss genau diese Fassung zum angegebenen Produkt gehören. Das gilt auch bei mehreren Fassungen desselben Produkts. Leere Versionsverweise werden separat gezählt. Gleichnamige Produkte mit den Textschlüsseln `01` und `1` bleiben unterscheidbar. Doppelte Alias- oder Versionsschlüssel brechen die Probe ab, auch wenn ein Versionsschlüssel bei verschiedenen Produkten vorkommt. Der Bericht zählt die übrigen belegten Zellen, einschließlich `Zuordnung_Status`, `Konflikt` und `Stand`. Die Zeitbedeutung von `Stand` ist offen; `product_aliases.recordedAt` ist in Room 20 und 21 ein Pflichtwert. Die Prüfung bleibt deshalb auf die Quellbezüge beschränkt.
