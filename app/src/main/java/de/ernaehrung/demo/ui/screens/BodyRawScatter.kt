@@ -79,10 +79,11 @@ internal fun BodyRawScatter(series: BodyRawSeries, start: LocalDate?, end: Local
                 } else drawCircle(color, radius, center)
             }
         }
-        plot.sources.take(colors.size).forEachIndexed { index, group ->
-            Text("● ${group.label()}", color = colors[(sourceIndex ?: index) % colors.size], style = MaterialTheme.typography.bodySmall)
+        val drawnSources = remember(plot) { plot.points.map { it.sourceIndex }.distinct().sorted() }
+        drawnSources.take(colors.size).forEach { index ->
+            Text("● ${plot.sources[index].label()}", color = colors[(sourceIndex ?: index) % colors.size], style = MaterialTheme.typography.bodySmall)
         }
-        if (plot.sources.size > colors.size) Text("Die Farben wiederholen sich. Über „Messgruppe wählen“ kannst du jede Gruppe einzeln anzeigen.", style = MaterialTheme.typography.bodySmall)
+        if (plot.sources.size > colors.size) Text("Für die Messgruppen stehen sechs Farben zur Verfügung. Über „Messgruppe wählen“ kannst du jede Gruppe einzeln anzeigen.", style = MaterialTheme.typography.bodySmall)
         Text("Einzelne Punkte sind Messungen, Kreuze bleiben als ausgeschlossene Rohwerte sichtbar. Gleiche Tage werden nicht gemittelt; überlagerte Punkte behalten ihre Originalzeilen. Lücken bleiben leer. Methoden, Geräte und Bedingungen sind pro Originalzeile angegeben; Messwerte werden durch die Darstellung nicht vergleichbar erklärt.", style = MaterialTheme.typography.bodySmall)
     } else Text("Ohne bekannten darstellbaren Wert wird keine Nullkurve gezeichnet.")
     Text("Darstellung ${BodyPlotProjection.VERSION}; die exakten Werte und Bedingungen stehen darunter.", style = MaterialTheme.typography.labelSmall)
