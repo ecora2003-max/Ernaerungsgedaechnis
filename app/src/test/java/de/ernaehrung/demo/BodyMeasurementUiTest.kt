@@ -128,61 +128,67 @@ class BodyMeasurementUiTest {
     @Test fun currentMeasurementsAndLegacyOriginalsPageIndependently() = runBlocking {
         val db = FoodDatabase.localSandbox(rule.activity.applicationContext)
         val store = FoodStore(db)
-        val firstDay = LocalDate.of(2026, 1, 1)
-        repeat(21) { index ->
-            val day = firstDay.plusDays(index.toLong())
-            store.saveBodyMeasurement(
-                "body-page-current-$index",
-                BodyMeasurementInput(BodyMetric.WEIGHT, "${70 + index},0400", day.toString()),
-                null,
-                true,
-            )
-            val time = day.atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli()
-            db.openHelper.writableDatabase.execSQL(
-                """INSERT INTO body_measurements
-                    (id, measuredAt, weightKg, method, source, quality, excludedFromTrend, recordedAt)
-                    VALUES (?, ?, ?, 'Frühere Methode', 'USER', 'UNKNOWN', 0, ?)""",
-                arrayOf("body-page-legacy-$index", time, 74.0 + index, time),
-            )
+        assertTrue(db.bodyDao().versions().isEmpty())
+        assertTrue(db.bodyDao().legacy().isEmpty())
+        try {
+            val firstDay = LocalDate.of(2026, 1, 1)
+            repeat(21) { index ->
+                val day = firstDay.plusDays(index.toLong())
+                store.saveBodyMeasurement(
+                    "body-page-current-$index",
+                    BodyMeasurementInput(BodyMetric.WEIGHT, "${70 + index},0400", day.toString()),
+                    null,
+                    true,
+                )
+                val time = day.atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli()
+                db.openHelper.writableDatabase.execSQL(
+                    """INSERT INTO body_measurements
+                        (id, measuredAt, weightKg, method, source, quality, excludedFromTrend, recordedAt)
+                        VALUES (?, ?, ?, 'Frühere Methode', 'USER', 'UNKNOWN', 0, ?)""",
+                    arrayOf("body-page-legacy-$index", time, 74.0 + index, time),
+                )
+            }
+            val originalHistory = store.bodyMeasurementHistory().first()
+            assertEquals(21, originalHistory.latest.size)
+            assertEquals(21, originalHistory.legacy.size)
+            val foodOperations = db.foodDao().operationCount()
+            val current = originalHistory.latest.last()
+            val legacy = originalHistory.legacy.last()
+            val currentRow = "body_row_${current.id}"
+            val legacyRow = "body_legacy_${legacy.id}"
+            val moreCurrent = rule.onNodeWithText("Weitere Messungen")
+            val moreLegacy = rule.onNodeWithText("Weitere frühere Messungen")
+
+            tap("workspace_tab_MORE")
+            tap("workspace_go_BODY")
+            waitTag("body_row_${originalHistory.latest[19].id}")
+            waitTag("body_legacy_${originalHistory.legacy[19].id}")
+            tag(currentRow).assertDoesNotExist()
+            tag(legacyRow).assertDoesNotExist()
+            moreCurrent.performScrollTo().performClick()
+            waitTag(currentRow)
+            tag("body_value_${current.id}").performScrollTo()
+                .assertTextEquals("Gewicht: ${current.rawValue} kg · Version 1")
+            tag(legacyRow).assertDoesNotExist()
+            moreLegacy.assertIsEnabled()
+
+            rule.activityRule.scenario.recreate()
+            waitTag("body_legacy_${originalHistory.legacy[19].id}")
+            tag(currentRow).assertDoesNotExist()
+            tag(legacyRow).assertDoesNotExist()
+            moreLegacy.performScrollTo().performClick()
+            waitTag(legacyRow)
+            tag(legacyRow).performScrollTo().assertIsDisplayed()
+            tag(currentRow).assertDoesNotExist()
+            moreCurrent.assertIsEnabled()
+
+            val finalHistory = store.bodyMeasurementHistory().first()
+            assertEquals(originalHistory.versions, finalHistory.versions)
+            assertEquals(originalHistory.legacy, finalHistory.legacy)
+            assertEquals(foodOperations, db.foodDao().operationCount())
+        } finally {
+            store.purgeBodyMeasurements("body-page-cleanup", true)
         }
-        val originalHistory = store.bodyMeasurementHistory().first()
-        assertEquals(21, originalHistory.latest.size)
-        assertEquals(21, originalHistory.legacy.size)
-        val foodOperations = db.foodDao().operationCount()
-        val current = originalHistory.latest.last()
-        val legacy = originalHistory.legacy.last()
-        val currentRow = "body_row_${current.id}"
-        val legacyRow = "body_legacy_${legacy.id}"
-        val moreCurrent = rule.onNodeWithText("Weitere Messungen")
-        val moreLegacy = rule.onNodeWithText("Weitere frühere Messungen")
-
-        tap("workspace_tab_MORE")
-        tap("workspace_go_BODY")
-        waitTag("body_row_${originalHistory.latest[19].id}")
-        waitTag("body_legacy_${originalHistory.legacy[19].id}")
-        tag(currentRow).assertDoesNotExist()
-        tag(legacyRow).assertDoesNotExist()
-        moreCurrent.performScrollTo().performClick()
-        waitTag(currentRow)
-        tag("body_value_${current.id}").performScrollTo()
-            .assertTextEquals("Gewicht: ${current.rawValue} kg · Version 1")
-        tag(legacyRow).assertDoesNotExist()
-        moreLegacy.assertIsEnabled()
-
-        rule.activityRule.scenario.recreate()
-        waitTag("body_legacy_${originalHistory.legacy[19].id}")
-        tag(currentRow).assertDoesNotExist()
-        tag(legacyRow).assertDoesNotExist()
-        moreLegacy.performScrollTo().performClick()
-        waitTag(legacyRow)
-        tag(legacyRow).performScrollTo().assertIsDisplayed()
-        tag(currentRow).assertDoesNotExist()
-        moreCurrent.assertIsEnabled()
-
-        val finalHistory = store.bodyMeasurementHistory().first()
-        assertEquals(originalHistory.versions, finalHistory.versions)
-        assertEquals(originalHistory.legacy, finalHistory.legacy)
-        assertEquals(foodOperations, db.foodDao().operationCount())
     }
 }
 
