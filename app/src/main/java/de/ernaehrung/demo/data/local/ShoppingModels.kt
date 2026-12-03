@@ -51,11 +51,12 @@ enum class ShoppingIssue(val label: String) {
 }
 data class ShoppingQuote(val offer: PriceObservationEntity?, val packsForKnownNeed: Long?, val exactPackCount: Long?,
     val purchasedAmount: Long?, val surplus: Long?, val costCents: Long?, val issues: Set<ShoppingIssue>)
+data class ShoppingDemand(val date: String, val label: String, val required: Long?, val covered: Long, val missing: Long?)
 data class ShoppingLine(val need: ShoppingNeed, val offer: PriceObservationEntity?, val alternatives: List<PriceObservationEntity>,
     val firstNeededOn: String?, val lastNeededOn: String?, val packsForKnownNeed: Long?, val exactPackCount: Long?,
     val purchasedAmount: Long?, val surplus: Long?, val calculatedCostCents: Long?, val issues: Set<ShoppingIssue>,
     val checked: Boolean, val staleCheck: Boolean, val snapshot: String, val contentToken: String,
-    val quotes: List<ShoppingQuote> = emptyList())
+    val quotes: List<ShoppingQuote> = emptyList(), val demands: List<ShoppingDemand> = emptyList())
 data class ShoppingBudget(val record: BudgetEntity?, val usableLimitCents: Long?, val knownCostsOverLimitCents: Long?,
     val issue: String?, val remainingBudgetCents: Long? = null, val knownPaidCents: Long? = null,
     val paidTotalCents: Long? = null, val expensesThroughOn: String? = null, val afterPlannedCents: Long? = null)

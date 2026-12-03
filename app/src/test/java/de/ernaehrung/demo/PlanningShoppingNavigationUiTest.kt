@@ -91,9 +91,13 @@ class PlanningShoppingNavigationUiTest {
         val token = UUID.randomUUID().toString()
         val first = AppCalendar.today().plusDays(1)
         val last = first.plusDays(55)
+        val latePurchase = first.plusDays(2)
         val version = store.rememberProduct("$token-product",ProductInput("Zeitraumzutat $token"))
+        val location = store.addLocation("$token-location", "Bestätigter Vorrat", true)
+        store.receive("$token-stock", BatchInput(version, location, 50_000L, AppCalendar.today().toString(),
+            useBy = last.toString(), release = ReleaseStatus.RELEASED), true)
         store.savePlan("$token-plan",PlanInput("Acht Wochen $token",first.toString(),last.toString(),listOf(
-            PlanEntryInput("first",first.toString(),PlanKind.DIRECT_CONSUMPTION,version,amount = 100_000L,unit = BaseUnit.GRAM),
+            PlanEntryInput("first",first.toString(),PlanKind.DIRECT_CONSUMPTION,version,amount = 100_000L,unit = BaseUnit.GRAM,label = "Frühes Essen"),
             PlanEntryInput("later",first.plusDays(30).toString(),PlanKind.DIRECT_CONSUMPTION,version,amount = 300_000L,unit = BaseUnit.GRAM)),"Eigene belegte Planung"))
         val budget = store.saveBudget("$token-budget",BudgetInput("Zeitraumbudget $token",first.toString(),last.toString(),1234L,true,"Eigene Budgetgrenze"))
         val before = db.foodDao().operationCount()
@@ -101,25 +105,40 @@ class PlanningShoppingNavigationUiTest {
         val meals = db.foodDao().activeConsumptionCount()
         compose.onNodeWithTag("workspace_tab_MORE").performClick(); tag("workspace_go_SHOPPING")
         waitTag("shopping_start_input")
-        input("shopping_start_input",first.toString()); input("shopping_purchase_input",first.toString())
+        input("shopping_start_input",first.toString()); input("shopping_purchase_input",latePurchase.toString())
         waitTag("Budget für Einkaufsvergleich"); tag("Budget für Einkaufsvergleich"); waitTag("choose_$budget"); tag("choose_$budget")
         compose.onNodeWithTag("Einkaufsliste anzeigen").performScrollTo().performClick()
-        compose.waitUntil(25_000) { compose.onAllNodes(hasTestTag("shopping_need_$version") and hasText("100 g",substring = true)).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(25_000) { compose.onAllNodes(hasTestTag("shopping_need_$version") and hasText("50 g",substring = true)).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("workspace_tab_PLAN").performClick()
         waitTag("planning_start_input"); input("planning_start_input",first.toString()); tag("plan_horizon_56 Tage")
         tag("Planungszeitraum anzeigen")
         compose.waitUntil(25_000) { compose.onAllNodes(hasTestTag("planning_applied_scope") and hasText(last.toString(),substring = true)).fetchSemanticsNodes().isNotEmpty() }
-        compose.waitUntil(25_000) { compose.onAllNodes(hasTestTag("shopping_$version") and hasText("400 g",substring = true)).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(25_000) { compose.onAllNodes(hasTestTag("shopping_$version") and hasText("350 g",substring = true)).fetchSemanticsNodes().isNotEmpty() }
         // Unapplied editing must not silently replace the displayed scope.
         input("planning_start_input",first.plusDays(90).toString())
         tag("plan_open_shopping"); waitTag("workspace_page_SHOPPING")
         compose.waitUntil(25_000) { compose.onAllNodes(hasTestTag("shopping_applied_scope") and hasText(last.toString(),substring = true)).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("shopping_horizon_56 Tage").assertIsSelected()
         compose.onNodeWithTag("shopping_start_input",useUnmergedTree = true).assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText,AnnotatedString(first.toString())))
-        compose.onNodeWithTag("shopping_purchase_input",useUnmergedTree = true).assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText,AnnotatedString(first.toString())))
+        compose.onNodeWithTag("shopping_purchase_input",useUnmergedTree = true).assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText,AnnotatedString(latePurchase.toString())))
         compose.onNodeWithTag("Budget für Einkaufsvergleich").assertTextContains("Zeitraumbudget $token",substring = true)
-        compose.onNodeWithTag("shopping_need_$version").assertTextContains("400 g",substring = true)
+        compose.onNodeWithTag("shopping_need_$version").assertTextContains("350 g",substring = true)
         compose.onNodeWithTag("shopping_total").assertTextContains("Ungeklärt",substring = true)
+        compose.onNodeWithTag("shopping_early_need").assertTextContains(first.toString(), substring = true)
+        tag("shopping_demand_dates_$version")
+        compose.onNodeWithText("$first · Frühes Essen").assertExists()
+        compose.onNodeWithText("Bedarf 100 g · aus Vorrat 50 g · fehlen 50 g").assertExists()
+        compose.onNodeWithText("Bedarf 300 g · aus Vorrat 0 g · fehlen 300 g").assertExists()
+        compose.onNodeWithText("Vor dem geplanten Einkauf fällig").assertExists()
+        tag("shopping_use_first_need")
+        compose.waitUntil(25_000) {
+            compose.onAllNodes(hasTestTag("shopping_applied_scope") and
+                hasText("Bedarf $first–$last, Einkauf $first,", substring = true)).fetchSemanticsNodes().size == 1
+        }
+        compose.onNodeWithTag("shopping_early_need").assertDoesNotExist()
+        compose.onNodeWithTag("shopping_purchase_input", useUnmergedTree = true)
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString(first.toString())))
+        compose.onNodeWithTag("Budget für Einkaufsvergleich").assertTextContains("Zeitraumbudget $token", substring = true)
         assertEquals(before,db.foodDao().operationCount()); assertEquals(batches,db.foodDao().planningBatches())
         assertEquals(meals,db.foodDao().activeConsumptionCount())
     }
