@@ -15,7 +15,16 @@ den Sperrzustand. Ein Screen-off-Ereignis beendet die Freigabe auch während ein
 Clientanmeldung. Ebenso endet sie bei Fokusverlust, erkannter Sperre, verschwundenem
 Display oder nach 30 Minuten. Die Instrumentierung schließt ihren eigenen Task.
 
-Ein Tipp kann die fünf Navigationstabs, den Katalog oder die Zurück-Schaltfläche betätigen.
+Die fünf Navigationstabs und die Zurück-Schaltfläche bleiben bedienbar. Unter Start sind
+Katalog und Küche freigegeben. Unter Mehr lassen sich zusätzlich Körperverlauf und Trainingsjournal
+öffnen. In der Küche ist die Rezeptbibliothek durch Scrollen erreichbar. Eine neue Sitzung
+zeigt ihren Leerzustand. Für private Rezeptdateien verwendet das Testprofil ein frisches
+Verzeichnis pro Prozess.
+
+Die Fitnessübersicht prüft beim Öffnen die Health-Connect-Rechte. Die Eingabeseite für
+Körpermessungen erzeugt beim Öffnen einen Datenbankvorgang. Diese beiden Seiten sind gesperrt.
+Die Freigabe umfasst ausschließlich die ausdrücklich genannten Navigationsziele im
+richtigen Menü. Erfassung, Bearbeitung, externe Dienste und Modellaktionen sind gesperrt.
 Ein vertikaler Wisch scrollt ausschließlich die sichtbare App-Seite. Der Empfänger vergleicht
 für jede Eingabe den höchstens zwei Sekunden alten Bildbeleg mit der aktuellen
 Compose-Geometrie. Andere Bedienelemente reagieren im Browser nicht. Animationsübergänge
