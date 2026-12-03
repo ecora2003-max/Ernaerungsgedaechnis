@@ -178,8 +178,9 @@ def scroll_summary(raw, capture_id, ticks, *, require_inputs=False, display_size
     if (len(raw) > 16_384 or not lines or lines[0] != capture_id
             or not re.fullmatch("[0-9a-f]{32}", capture_id)):
         raise ValueError("Invalid catalog scroll evidence size or capture identity")
-    header = "scroll-input-v1"
-    timing_end = lines.index(header) if header in lines else len(lines)
+    # The grouped menu moved the journal to the top. Keep older recordings replayable.
+    bottom_anchors = {"scroll-input-v1": "Trainingsjournal", "scroll-input-v2": "Daten & Sicherungen"}
+    timing_end = next((i for i, line in enumerate(lines) if line in bottom_anchors), len(lines))
     rows = iter(line.split("\t") for line in lines[1:timing_end])
     events = dict(zip(SCENARIOS["catalog"].events, ticks, strict=True))
     operations = ("scrollable", "swipe", "idle", "target")
@@ -217,7 +218,7 @@ def scroll_summary(raw, capture_id, ticks, *, require_inputs=False, display_size
     if next(rows, None) is not None:
         raise ValueError("Unexpected trailing catalog scroll operations")
     if timing_end < len(lines):
-        read_scroll_inputs(lines[timing_end + 1:], summary, display_size)
+        read_scroll_inputs(lines[timing_end + 1:], summary, display_size, bottom_anchors[lines[timing_end]])
     elif require_inputs:
         raise ValueError("Missing catalog scroll input geometry")
     return {"file": "catalog-scroll.tsv", "sha256": hashlib.sha256(raw).hexdigest(),

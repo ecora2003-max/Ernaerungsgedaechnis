@@ -51,13 +51,26 @@ class VisualBackupPreviewOnDeviceTest {
     private fun visible(selector: BySelector, timeout: Long = 10_000L): UiObject2 =
         device.awaitVisualNode(selector, timeout)
 
-    private fun scrollTo(label: String): UiObject2 {
+    private fun scrollTo(label: String, forward: Boolean = true): UiObject2 {
         val selector = appText(label)
-        val list = UiScrollable(UiSelector().packageName(target.packageName).scrollable(true))
-        repeat(16) {
-            val item = device.findObject(selector)
-            if (item != null && !item.visibleBounds.isEmpty) return item
-            if (!list.scrollForward(36)) return visible(selector)
+        val page = By.pkg(target.packageName).scrollable(true)
+        for (attempt in 0..16) {
+            val viewport = device.awaitVisualNode(page, 5_000) {
+                val area = it.visibleBounds
+                area.width() > device.displayWidth / 2 && area.height() > device.displayHeight / 3
+            }.visibleBounds
+            val row = device.findObjects(selector).firstOrNull {
+                val bounds = it.visibleBounds
+                !bounds.isEmpty && viewport.contains(bounds) && bounds.top > viewport.top && bounds.bottom < viewport.bottom
+            }
+            if (row != null) return row
+            if (attempt == 16) break
+            // A newly appended preview can extend the page after UiScrollable reported its old boundary.
+            val upper = viewport.centerY() - viewport.height() / 6
+            val lower = viewport.centerY() + viewport.height() / 6
+            assertTrue(device.swipe(viewport.centerX(), if (forward) lower else upper,
+                viewport.centerX(), if (forward) upper else lower, 40))
+            device.waitForIdle(300)
         }
         error("Unable to reach $label by scrolling")
     }
@@ -203,7 +216,7 @@ class VisualBackupPreviewOnDeviceTest {
                     tap(visible(By.pkg(target.packageName).desc("Zurück")), "backup_back")
                     device.awaitVisualMenuAction(appText("Daten & Sicherungen"), 10_000L)
                     // This sibling action belongs only to the More menu, never the backup preview.
-                    scrollTo("Chronik")
+                    scrollTo("Chronik", forward = false)
                     assertTrue(device.wait(Until.gone(appText("Bestätigte Sicherung übernehmen")), 10_000L))
                     assertEquals(0, targetDao.operationCount())
                     assertTrue(targetDao.allVersions().isEmpty())
