@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission tools:node="removeAll" />
+    <uses-permission-sdk-23 tools:node="removeAll" />
+    <application android:name="de.ernaehrung.demo.VisualSandboxApplication" tools:replace="android:name">
+        <activity android:name="de.ernaehrung.demo.MainActivity" android:exported="false"
+            android:windowSoftInputMode="adjustResize" tools:node="replace" />
+        <activity android:name="com.google.android.gms.common.api.GoogleApiActivity" tools:node="remove" />
+        <activity android:name="androidx.compose.ui.tooling.PreviewActivity" tools:node="remove" />
+        <activity android:name="androidx.activity.ComponentActivity" tools:node="remove" />
+        <activity android:name="de.ernaehrung.demo.KnusprOAuthActivity" tools:node="remove" />
+        <activity android:name="de.ernaehrung.demo.FitnessPrivacyActivity" tools:node="remove" />
+        <activity-alias tools:node="removeAll" />
+        <receiver tools:node="removeAll" />
+        <service tools:node="removeAll" />
+    </application>
+</manifest>

@@ -40,6 +40,30 @@ android {
     sourceSets["androidTest"].java.srcDir("src/sharedTest/java")
     sourceSets["androidTest"].assets.srcDir("schemas")
 }
+
+// Explicit, debug-only human-operated visual QA profile. Only its test APK serves frames.
+if (providers.gradleProperty("egPixelVisual").orNull == "true") {
+    check(listOf("egWatchSpike", "egPixelUiSmoke", "egPixelNanoRecipeUi").none {
+        providers.gradleProperty(it).orNull == "true"
+    }) { "Select one isolated QA profile" }
+    android {
+        defaultConfig.testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildTypes.getByName("debug") {
+            applicationIdSuffix = ".localrunner.visual"
+            manifestPlaceholders["appLabel"] = "EG · Visueller Test"
+        }
+        sourceSets["debug"].apply {
+            manifest.srcFile("src/pixelVisual/subject/AndroidManifest.xml")
+            java.srcDir("src/pixelVisual/subject/java")
+        }
+        sourceSets["androidTest"].apply {
+            java.setSrcDirs(listOf("src/pixelVisual/java"))
+            assets.setSrcDirs(emptyList<String>())
+            manifest.srcFile("src/pixelVisual/AndroidManifest.xml")
+        }
+    }
+}
+
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }
 dependencies {
     implementation(project(":nano-runtime"))
