@@ -120,13 +120,14 @@ class PublicRetailerLiveOnDeviceTest {
             assertEquals("4030085", proof.marketId); assertTrue(proof.sourceRegionId?.isNotBlank() == true)
             compose.onNodeWithTag("live_canonical_market").assertTextEquals("Markt: ${proof.marketName} · ${proof.address}")
             compose.onNodeWithText(batch.offers.first().title).assertExists()
-            assertEquals(before, dao.operationCount()); assertEquals(stock, dao.stockMovementSnapshotRows())
-            assertEquals(paid, dao.allPaidPrices()); assertEquals(health, db.healthDao().history("com.sec.android.app.shealth"))
-            assertEquals(body, db.bodyDao().versions())
             val rxDelta = TrafficStats.getUidRxBytes(context.applicationInfo.uid) - rxBefore
             val txDelta = TrafficStats.getUidTxBytes(context.applicationInfo.uid) - txBefore
             assertTrue("A real live read must receive actual app-UID traffic", rxDelta > 0)
             assertTrue("A real live read must send actual app-UID traffic", txDelta > 0)
+            val berlinComparison = checkBerlinComparison(model, batch, context.applicationInfo.uid)
+            assertEquals(before, dao.operationCount()); assertEquals(stock, dao.stockMovementSnapshotRows())
+            assertEquals(paid, dao.allPaidPrices()); assertEquals(health, db.healthDao().history("com.sec.android.app.shealth"))
+            assertEquals(body, db.bodyDao().versions())
             val digest = MessageDigest.getInstance("SHA-256").digest(batch.offers.joinToString("\n") {
                 "${it.id}|${it.merchandiseCents}|${it.sourceUrl}|${it.fetchedAt}"
             }.toByteArray()).joinToString("") { "%02x".format(it.toInt() and 255) }
@@ -138,6 +139,7 @@ class PublicRetailerLiveOnDeviceTest {
                 .put("offerFingerprint", digest).put("sourceHost", "www.penny.de").put("actualNetworkValidated", true)
                 .put("uidRxDelta", rxDelta).put("uidTxDelta", txDelta)
                 .put("defaultProductionHttp", true).put("sourceRepliesInjected", false).put("actualFactsUnchanged", true)
+                .put("berlinComparison", berlinComparison)
             // connectedAndroidTest uninstalls its disposable subject before the
             // workflow can pull app-owned files. Use the shell-owned RW pipe
             // exercised by the existing device diagnostic harness, metadata
@@ -159,4 +161,49 @@ class PublicRetailerLiveOnDeviceTest {
         } catch (failure: Throwable) { captureDeviceFailureEvidence("live-offers-flow"); throw failure }
         finally { compose.runOnUiThread { compose.activity.setContent {}; models.clear() }; settings.clearSelection() }
     }
+
+    private fun checkBerlinComparison(model: LiveOffersViewModel, penny: LiveOfferBatch, uid: Int): JSONObject {
+        fun tap(tag: String) = compose.onNodeWithTag(tag).performScrollTo().performClick()
+        fun ready() = compose.waitUntil(25_000) { !model.state.value.busy }
+        val primary = requireNotNull(model.state.value.result)
+        tap("live_automatic_toggle"); ready()
+        assertTrue(model.state.value.automatic)
+        tap("Zweiter Händler und Markt")
+        tap("choose_kaufland-de1850-public")
+        val rx = TrafficStats.getUidRxBytes(uid)
+        val tx = TrafficStats.getUidTxBytes(uid)
+        assertTrue(rx >= 0 && tx >= 0)
+        tap("live_load_comparison")
+        compose.waitUntil(90_000) { !model.state.value.busy && model.state.value.comparisonSource?.result != null }
+        assertSame(primary, model.state.value.result)
+        val result = requireNotNull(model.state.value.comparisonSource?.result)
+        assertEquals("Berlin comparison: ${result.code}/${result.transportDiagnostic}", LiveRefreshStatus.LOADED, result.status)
+        assertFalse(result.fromCache); assertFalse(result.cachePermitted)
+        val second = requireNotNull(result.batch)
+        assertEquals(LiveRetailer.KAUFLAND, second.scope.retailer)
+        assertEquals("DE1850", second.scope.storeId); assertEquals(penny.scope.purchaseOn, second.scope.purchaseOn)
+        assertEquals("kaufland-de1850-public", second.sourceId)
+        assertTrue(second.offers.isNotEmpty() && second.offers.size <= 256)
+        assertTrue(second.offers.all { row ->
+            val market = row.storeEvidence
+            market != null && market.marketId == "DE1850" && market.address.endsWith("12103 Berlin") && row.storeId == "DE1850" &&
+            row.sourceUrl == "https://filiale.kaufland.de/service/filiale/berlin-schoeneberg-1850.html" &&
+            row.validFrom != null && row.validUntil != null && row.applicable(second.scope) })
+        val left = penny.offers.first { it.isComparisonCandidate(penny.scope) }
+        val right = second.offers.first { it.isComparisonCandidate(second.scope) }
+        tap("Referenz aus PENNY"); tap("choose_${left.id}")
+        tap("Alternative aus Kaufland"); tap("choose_${right.id}")
+        compose.onNodeWithTag("live_comparison_price_reference").assertTextContains(Money.format(requireNotNull(left.merchandiseCents)), substring = true)
+        compose.onNodeWithTag("live_comparison_price_alternative").assertTextContains(Money.format(requireNotNull(right.merchandiseCents)), substring = true)
+        compose.onNodeWithTag("live_compare_markets").assertIsNotEnabled()
+        val received = TrafficStats.getUidRxBytes(uid) - rx
+        val sent = TrafficStats.getUidTxBytes(uid) - tx
+        assertTrue(received > 0 && sent > 0)
+        return JSONObject().put("sourceId", second.sourceId).put("primaryStoreId", penny.scope.storeId)
+            .put("storeId", second.scope.storeId).put("purchaseOn", second.scope.purchaseOn.toString())
+            .put("offerCount", second.offers.size).put("observedAt", second.fetchedAt.toString())
+            .put("uidRxDelta", received).put("uidTxDelta", sent).put("bothGoodsPricesShown", true)
+            .put("requiresArticleReview", true).put("primaryAutomaticEnabled", model.state.value.automatic)
+    }
+
 }
