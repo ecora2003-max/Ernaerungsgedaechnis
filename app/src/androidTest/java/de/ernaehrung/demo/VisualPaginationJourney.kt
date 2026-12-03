@@ -1,6 +1,7 @@
 package de.ernaehrung.demo
 
 import android.app.Activity
+import android.graphics.Point
 import android.net.ConnectivityManager
 import android.os.Build
 import android.os.SystemClock
@@ -10,7 +11,6 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.Configurator
-import androidx.test.uiautomator.Direction
 import androidx.test.uiautomator.StaleObjectException
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
@@ -56,7 +56,6 @@ internal class VisualPaginationJourney(private val prefix: String) {
 
     fun visible(label: String) = device.awaitVisualNode(text(label), 8_000)
 
-    // UiObject2.scroll ends the gesture at rest. Each finite step overlaps the previous viewport.
     private fun reveal(label: String): UiObject2 {
         val selector = text(label)
         val deadline = SystemClock.uptimeMillis() + 40_000L
@@ -71,7 +70,14 @@ internal class VisualPaginationJourney(private val prefix: String) {
                     !bounds.isEmpty && area.contains(bounds.centerX(), bounds.centerY())
                 }
                 if (match != null) return match
-                if (!viewport.scroll(Direction.DOWN, 0.8f)) return visible(label)
+                // Scroll availability can be reported false while Compose still has offscreen rows.
+                val top = area.top + area.height() / 4
+                val bottom = area.bottom - area.height() / 5
+                val start = Point(area.centerX(), bottom)
+                val end = Point(area.centerX(), top)
+                // Hold at the end before lifting, so a fling cannot skip a short label.
+                assertTrue(device.swipe(arrayOf(start, end, end), 30))
+                device.waitForIdle(200)
             } catch (_: StaleObjectException) {
                 // Relocate after recomposition. Never repeat a tap.
             }
