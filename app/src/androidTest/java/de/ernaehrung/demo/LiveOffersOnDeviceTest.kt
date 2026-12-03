@@ -372,6 +372,7 @@ class LiveOffersOnDeviceTest {
             tap("live_offers_refresh"); ready()
             val current = requireNotNull(model.state.value.result?.batch).offers.single()
             assertEquals("DE789", current.storeId)
+            compose.onNodeWithTag("live_session_reference").assertTextContains("Filiale DE456", substring = true)
             tap("live_reference_compare_${current.id}"); ready()
             assertEquals(oldOffer to current.id, model.state.value.comparedOfferIds)
             compose.onNodeWithText("Vergleichsreferenz verwerfen").performScrollTo().performClick()

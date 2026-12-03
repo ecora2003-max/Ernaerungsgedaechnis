@@ -205,7 +205,18 @@ internal fun LiveOffersScreen(providedModel: LiveOffersViewModel? = null, onOpen
         if (state.busy) { LinearProgressIndicator(Modifier.fillMaxWidth()); OutlinedButton(model::cancel) { Text("Abbrechen") } }
         state.message?.let { Hint(it) }
         state.reference?.let { reference ->
-            Text("Sitzungsreferenz: ${reference.offer.title} · ${reference.scope.retailer.title} · ${reference.scope.purchaseOn}", Modifier.testTag("live_session_reference"))
+            val offer = reference.offer
+            val location = when (offer.applicability) {
+                LiveOfferApplicability.STORE_CONFIRMED -> offer.storeId?.let { id ->
+                    listOfNotNull("Filiale $id", offer.storeEvidence?.address).joinToString(" · ")
+                }
+                LiveOfferApplicability.REGION_CONFIRMED -> offer.regionId?.let { "Region $it" }
+                LiveOfferApplicability.DELIVERY_CONFIRMED -> offer.deliveryAreaId?.let { "Liefergebiet $it" }
+                LiveOfferApplicability.CHAIN_REPORTED -> "Kettenweite Angabe"
+                LiveOfferApplicability.UNKNOWN -> null
+            }
+            Text("Sitzungsreferenz: ${offer.title} · ${offer.retailer.title} · ${location ?: "Geltungsbereich ungeklärt"} · ${reference.scope.purchaseOn}",
+                Modifier.testTag("live_session_reference"))
             OutlinedButton(model::forgetReference) { Text("Vergleichsreferenz verwerfen") }
         }
         state.result?.let { result ->
