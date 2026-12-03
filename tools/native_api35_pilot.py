@@ -10,6 +10,7 @@ import subprocess
 import time
 import urllib.request
 
+import native_api35_inventory as inventory
 from android_device_suite_evidence import REQUIRED_API35_CASES, read_cases
 from visual_apk_provenance import APK_ROOT, APKS, digest, positive_id, require, write_json
 
@@ -216,6 +217,34 @@ def verify_union(control, shards, required=REQUIRED_API35_CASES):
             f"unexpected: {sorted(union - control.keys())}")
 
 
+def current_inventory(directory, suite):
+    allocation = {cls for shard in read(PLAN)["shards"].values() for cls in shard}
+    cases = inventory.verify(directory, suite, allocation, REQUIRED_API35_CASES)
+    selected = suite["testSelection"]
+    selected_classes = set(selected.split(","))
+    expected = {case for case in cases if case.split("#", 1)[0] in selected_classes}
+    require((cases if selected == "default" else expected) == set(suite["caseOutcomes"]),
+            "Original test execution differs from the exact selected APK inventory")
+    return cases
+
+
+def verify_graph(directory, suite):
+    record = read(directory / "prebuilt-task-graph.json")
+    skipped = record["skipped"]
+    require(record["format"] == "native-prebuilt-task-graph-v1" and
+            record["connected"] == ":app:connectedDebugAndroidTest" and
+            all(record[key] == suite[key] for key in ("sourceCommit", "runId", "runAttempt")) and
+            record["artifactId"] == os.environ["EG_PILOT_ARTIFACT_ID"] and
+            record["manifestSha256"] == os.environ["EG_PILOT_MANIFEST_SHA"] and
+            isinstance(skipped, list) and len(skipped) == len(set(skipped)) and
+            all(":app:" + task + variant in skipped
+                for variant in ("Debug", "DebugAndroidTest")
+                for task in ("package", "dexBuilder")) and
+            all(":app:" + task + variant + "Kotlin" in skipped
+                for variant in ("Debug", "DebugAndroidTest") for task in ("compile", "ksp")),
+            "Missing proof that the original UTP graph skipped the APK compiler and DEX tasks")
+
+
 def artifact_index(artifacts, source, producer_id):
     build_name = f"native-api35-pilot-apks-{source['runId']}-{source['runAttempt']}"
     lane_prefix = f"native-api35-pilot-evidence-{source['runId']}-{source['runAttempt']}-"
@@ -257,14 +286,18 @@ def seal(bundle, guard, evidence, lane):
     hashes = pair_hashes(manifest)
     result, reports, _ = verify_suite(DEVICE / "instrumentation-suite.json", JUNIT,
                                        context(), lane_selection(lane), hashes, original=True)
+    verify_graph(DEVICE, result)
     if lane in RESTART_LANES:
         verify_restart(DEVICE, result, hashes)
+    if lane in (PREFLIGHT, "shard-1"):
+        current_inventory(DEVICE, result)
     evidence.mkdir(exist_ok=False, parents=True)
     for report in reports:
         target = evidence / "junit" / report["file"]
         target.parent.mkdir(exist_ok=True, parents=True)
         shutil.copyfile(JUNIT / report["file"], target)
-    for name in ("instrumentation-suite.json", "fingerprint.txt", "runner-resource/device-suite.json",
+    for name in ("instrumentation-suite.json", "prebuilt-task-graph.json", "fingerprint.txt", "runner-resource/device-suite.json",
+                 *((inventory.TRANSCRIPT, inventory.PROOF) if lane in (PREFLIGHT, "shard-1") else ()),
                  *(RESTART_FILES if lane in RESTART_LANES else ()),
                  *(("watch-apk/proof.json",) if lane in RESTART_LANES else ())):
         dest = evidence / Path(name).name
@@ -296,6 +329,9 @@ def aggregate(bundle, evidence, archive_index, summary):
         directory = evidence / lane
         verified, _, cases[lane] = verify_suite(directory / "instrumentation-suite.json",
                                                  directory / "junit", source, selection, hashes)
+        verify_graph(directory, verified)
+        if lane == "shard-1":
+            listed = current_inventory(directory, verified)
         record = read(directory / "lane.json")
         require(record["lane"] == lane and record["artifactId"] == artifact_id and
                 record["manifestSha256"] == os.environ["EG_PILOT_MANIFEST_SHA"] and
@@ -326,6 +362,7 @@ def aggregate(bundle, evidence, archive_index, summary):
     require(len(fingerprints) == 1 and all(fingerprints), "Consumer emulator fingerprints differ")
     require(watch_smoke["control"]["status"] == watch_smoke["shard-1"]["status"],
             "Serial and sharded signed-milestone applicability disagree")
+    require(listed == set(cases["control"]), "The full control differs from the current APK inventory")
     verify_union(cases["control"], {name: cases[name] for name in SHARDS})
     result = {"status": "PILOT_EQUIVALENCE_PASS", **source, **hashes,
               "apkArtifactId": artifact_id, "artifacts": archives, "emulatorFingerprint": fingerprints.pop(),

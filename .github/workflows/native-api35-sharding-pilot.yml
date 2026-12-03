@@ -2,10 +2,11 @@ name: Experimental native API 35 sharding comparison
 on:
   pull_request:
     types: [opened, synchronize]
-    branches: [main]
+    branches: [main, codex/native-api35-sharding-pilot]
     paths:
       - '.github/workflows/native-api35-sharding-pilot.yml'
       - 'tools/native_api35_pilot.*'
+      - 'tools/native_api35_inventory.py'
       - 'tools/native_api35_shards.json'
       - 'tools/run_native_api35_pilot.sh'
       - 'tools/test_native_api35_pilot.py'
@@ -26,7 +27,9 @@ jobs:
     if: >-
       github.event.pull_request.draft &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.head.ref == 'codex/native-api35-sharding-pilot' &&
+      ((github.base_ref == 'main' && github.head_ref == 'codex/native-api35-sharding-pilot') ||
+       (github.base_ref == 'codex/native-api35-sharding-pilot' && github.head_ref == 'codex/native-api35-prebuilt-preflight' &&
+        contains(github.event.pull_request.body, '[native-api35-preflight-only]'))) &&
       contains(github.event.pull_request.body, '[native-api35-sharding-pilot]')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -158,6 +161,8 @@ jobs:
           path: |
             app/build/outputs/androidTest-results/connected/**/TEST-*.xml
             app/build/outputs/device-diagnostics/instrumentation-suite.json
+            app/build/outputs/device-diagnostics/prebuilt-task-graph.json
+            app/build/outputs/device-diagnostics/apk-inventory.*
             app/build/outputs/device-diagnostics/runner-resource/*.json
           if-no-files-found: ignore
           retention-days: 3
