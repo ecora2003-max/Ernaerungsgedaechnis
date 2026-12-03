@@ -10,8 +10,10 @@ Die Windows-Sitzung prüft die APKs und das neu angelegte virtuelle scrcpy-Displ
 Instrumentierung startet. Die Test-App verlangt ein entsperrtes Pixel 9 Pro XL mit API 37,
 den aktiven Eigentümer, das benannte Präsentationsdisplay und ihr fokussiertes Fenster.
 PixelCopy erfasst die Inhaltsfläche genau dieses Fensters. Bilder bleiben im Arbeitsspeicher.
-Ein Fokusverlust, eine Bildschirmsperre, ein verschwundenes Display oder der Ablauf von
-30 Minuten beendet die Freigabe. Die Instrumentierung schließt ihren eigenen Task.
+Vor Bild und Eingabe prüft die Sitzung das eingeschaltete physische Standarddisplay und
+den Sperrzustand. Ein Screen-off-Ereignis beendet die Freigabe auch während einer
+Clientanmeldung. Ebenso endet sie bei Fokusverlust, erkannter Sperre, verschwundenem
+Display oder nach 30 Minuten. Die Instrumentierung schließt ihren eigenen Task.
 
 Ein Tipp kann die fünf Navigationstabs, den Katalog oder die Zurück-Schaltfläche betätigen.
 Ein vertikaler Wisch scrollt ausschließlich die sichtbare App-Seite. Der Empfänger vergleicht

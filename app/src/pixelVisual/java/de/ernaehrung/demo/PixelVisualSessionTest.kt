@@ -4,8 +4,10 @@ import android.app.ActivityManager
 import android.app.ActivityOptions
 import android.app.Instrumentation
 import android.app.KeyguardManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.hardware.display.DisplayManager
 import android.os.Build
@@ -102,12 +104,22 @@ class PixelVisualSessionTest {
         val options = ActivityOptions.makeBasic().setLaunchDisplayId(id)
         scope.checkDevice()
         val activity = instrumentation.startActivitySync(launch, options.toBundle()) as MainActivity
-        val focusLost = AtomicBoolean(false)
-        val onFocus = ViewTreeObserver.OnWindowFocusChangeListener { focus -> if (!focus) focusLost.set(true) }
+        val scopeLost = AtomicBoolean(false)
+        // The virtual display can keep its own focus while the physical device locks.
+        // Latch the protected screen-off broadcast even while a client handshake is stalled.
+        val screenOff = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action == Intent.ACTION_SCREEN_OFF) scopeLost.set(true)
+            }
+        }
+        var observingScreen = false
+        val onFocus = ViewTreeObserver.OnWindowFocusChangeListener { focus -> if (!focus) scopeLost.set(true) }
         val onState = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_DESTROY) focusLost.set(true)
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_DESTROY) scopeLost.set(true)
         }
         try {
+            target.registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), Context.RECEIVER_NOT_EXPORTED)
+            observingScreen = true
             val start = SystemClock.elapsedRealtime()
             while (!instrumentation.ui { activity.hasWindowFocus() }) {
                 scope.checkDevice()
@@ -120,7 +132,7 @@ class PixelVisualSessionTest {
                 activity.lifecycle.addObserver(onState)
             }
             val window = VisualWindow(instrumentation, activity) {
-                check(!focusLost.get())
+                check(!scopeLost.get())
                 scope.checkActivity(activity)
             }
             serveVisual(socket, key, window) {
@@ -128,6 +140,7 @@ class PixelVisualSessionTest {
             }
         } finally {
             key.fill(0)
+            if (observingScreen) target.unregisterReceiver(screenOff)
             instrumentation.ui {
                 activity.lifecycle.removeObserver(onState)
                 val observer = activity.window.decorView.viewTreeObserver
