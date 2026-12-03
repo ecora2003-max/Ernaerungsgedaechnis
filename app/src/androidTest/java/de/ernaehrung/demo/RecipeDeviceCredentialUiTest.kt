@@ -1,11 +1,13 @@
 package de.ernaehrung.demo
 
 import android.app.KeyguardManager
-import android.os.Build
-import androidx.activity.compose.setContent
 import android.content.Context
+import android.os.Build
+import android.os.SystemClock
+import android.util.Log
 import android.view.WindowInsets
 import android.view.inputmethod.InputMethodManager
+import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -22,6 +24,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -316,25 +319,74 @@ class RecipeDeviceCredentialUiTest {
         var database = open()
         var models = ViewModelStore()
         var appFocus: FocusManager? = null
-        fun finishEditing() = finishDeviceTextEditing(compose) { appFocus?.clearFocus(force = true) }
-        fun tap(label: String) {
-            finishEditing()
+        var textCleanupPending = true
+        var idleChecks = 0
+        var idleCheckMs = 0L
+        var idleSamples = 0
+        var idleFastTaps = 0
+        var idleFastMs = 0L
+        var idleControlTaps = 0
+        var idleControlMs = 0L
+        var cleanups = 0
+        var cleanupMs = 0L
+        fun finishEditing(allowIdleTap: Boolean = false) {
+            val start = SystemClock.elapsedRealtime()
+            val confirmedIdle = if (allowIdleTap && !textCleanupPending && Build.VERSION.SDK_INT >= 30) {
+                idleChecks++
+                val alreadyIdle = compose.runOnIdle {
+                    val window = compose.activity.window
+                    window.decorView.hasWindowFocus() &&
+                        window.decorView.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == false &&
+                        window.currentFocus?.onCheckIsTextEditor() != true
+                }
+                idleCheckMs += SystemClock.elapsedRealtime() - start
+                alreadyIdle
+            } else false
+            if (confirmedIdle) {
+                // Alternate only after an idle tap meets the same admission checks.
+                // Keep an in-run control for the cost of the existing cleanup.
+                idleSamples++
+                if (idleSamples % 2 == 0) {
+                    idleFastTaps++
+                    idleFastMs += SystemClock.elapsedRealtime() - start
+                    return
+                }
+            }
+            val cleanupStart = SystemClock.elapsedRealtime()
+            cleanups++
+            try {
+                finishDeviceTextEditing(compose) { appFocus?.clearFocus(force = true) }
+                textCleanupPending = false
+            } finally {
+                val finish = SystemClock.elapsedRealtime()
+                cleanupMs += finish - cleanupStart
+                if (confirmedIdle) {
+                    idleControlTaps++
+                    idleControlMs += finish - start
+                }
+            }
+        }
+        fun tap(label: String, allowIdleTap: Boolean = false) {
+            finishEditing(allowIdleTap)
             compose.waitUntil(25_000) {
                 compose.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty()
             }
             compose.onNodeWithText(label).performScrollTo().performClick()
         }
-        fun tag(label: String, endEditing: Boolean = true) {
-            if (endEditing) finishEditing()
+        fun tag(label: String, endEditing: Boolean = true, allowIdleTap: Boolean = false) {
+            if (endEditing) finishEditing(allowIdleTap)
             compose.waitUntil(25_000) {
                 compose.onAllNodesWithTag(label).fetchSemanticsNodes().size == 1
             }
             compose.onNodeWithTag(label).performScrollTo().performClick()
         }
-        fun field(label: String, value: String) = compose.onNodeWithText(label)
-            .performScrollTo().performTextReplacement(value)
+        fun replaceText(control: SemanticsNodeInteraction, value: String) {
+            textCleanupPending = true
+            control.performScrollTo().performTextReplacement(value)
+        }
+        fun field(label: String, value: String) = replaceText(compose.onNodeWithText(label), value)
         fun choose(label: String, id: String) {
-            tag(label)
+            tag(label, allowIdleTap = true)
             // Ending main-window focus after opening a popup can dismiss it.
             // Keep that live popup focused until its actual option is selected.
             // Select only an actually visible popup option. If the native IME
@@ -392,30 +444,29 @@ class RecipeDeviceCredentialUiTest {
             }
             var model = mount(store)
             val baseline = database.foodDao().operationCount()
-            tap("Rezeptvorschläge und JSON-Import")
-            tap("Vorgaben für den Rezeptvorschlag")
-            tag("recipe_pref_meal_Hauptmahlzeit")
-            compose.onNodeWithTag("recipe_pref_minutes").performScrollTo().performTextReplacement("35")
+            tap("Rezeptvorschläge und JSON-Import", allowIdleTap = true)
+            tap("Vorgaben für den Rezeptvorschlag", allowIdleTap = true)
+            tag("recipe_pref_meal_Hauptmahlzeit", allowIdleTap = true)
+            replaceText(compose.onNodeWithTag("recipe_pref_minutes"), "35")
             tap("Verfügbare Küchengeräte ausdrücklich angeben")
-            tap("Kochstelle verfügbar"); tap("Kochtopf verfügbar")
-            compose.onNodeWithTag("recipe_pref_budget").performScrollTo().performTextReplacement("0")
-            compose.onNodeWithTag("recipe_pref_freeze").performScrollTo().performTextReplacement("1")
-            compose.onNodeWithTag("recipe_pref_capacity").performScrollTo().performTextReplacement("2")
-            tap("Eigene Nährwertbereiche je Portion")
-            compose.onNodeWithTag("recipe_pref_min_energyKcal").performScrollTo().performTextReplacement("400")
-            compose.onNodeWithTag("recipe_pref_max_energyKcal").performScrollTo().performTextReplacement("450")
-            compose.onNodeWithTag("recipe_pref_min_proteinG").performScrollTo().performTextReplacement("0")
-            tap("Eigene Nährwertbereiche je Portion")
-            tap("Vorgaben für den Rezeptvorschlag")
-            compose.onNodeWithTag("recipe_offline_restrictions").performScrollTo()
-                .performTextReplacement("ALLERGEN:SOY, DIET:VEGAN")
+            tap("Kochstelle verfügbar", allowIdleTap = true); tap("Kochtopf verfügbar", allowIdleTap = true)
+            replaceText(compose.onNodeWithTag("recipe_pref_budget"), "0")
+            replaceText(compose.onNodeWithTag("recipe_pref_freeze"), "1")
+            replaceText(compose.onNodeWithTag("recipe_pref_capacity"), "2")
+            tap("Eigene Nährwertbereiche je Portion", allowIdleTap = true)
+            replaceText(compose.onNodeWithTag("recipe_pref_min_energyKcal"), "400")
+            replaceText(compose.onNodeWithTag("recipe_pref_max_energyKcal"), "450")
+            replaceText(compose.onNodeWithTag("recipe_pref_min_proteinG"), "0")
+            tap("Eigene Nährwertbereiche je Portion", allowIdleTap = true)
+            tap("Vorgaben für den Rezeptvorschlag", allowIdleTap = true)
+            replaceText(compose.onNodeWithTag("recipe_offline_restrictions"), "ALLERGEN:SOY, DIET:VEGAN")
             tag("recipe_offline_generate")
             compose.onNodeWithTag("recipe_draft_import_error").assertExists()
             assertEquals(baseline, database.foodDao().operationCount())
-            tap("Allergennachweise für Offline-Vorschläge")
+            tap("Allergennachweise für Offline-Vorschläge", allowIdleTap = true)
             ingredients.forEachIndexed { index, ingredient ->
                 val selector = "Produktversion für Allergen-Vorprüfung: ${ingredient.label} (${ingredient.foodTypeId})"
-                tap(selector)
+                tap(selector, allowIdleTap = true)
                 compose.onNode(hasText(labels[index]) and hasAnyAncestor(isPopup())).performClick()
                 tag("recipe_offline_allergen_absent_${ingredient.foodTypeId}_SOY")
             }
@@ -560,10 +611,17 @@ class RecipeDeviceCredentialUiTest {
             assertEquals(1, database.foodDao().observeRecipes().first().size)
             assertEquals(1, database.foodDao().activeConsumptionCount())
             assertEquals(1_000L, database.foodDao().balance(output.id))
+            if (Build.VERSION.SDK_INT >= 30) {
+                assertTrue("Confirmed idle navigation needs control and fast-path observations",
+                    idleControlTaps > 0 && idleFastTaps > 0)
+            }
         } catch (failure: Throwable) {
             captureDeviceFailureEvidence("recipe-flow")
             throw failure
         } finally {
+            Log.i("EG_DEVICE_TEST_TIMING", "recipeCredential idleChecks=$idleChecks idleCheckMs=$idleCheckMs " +
+                "idleFastTaps=$idleFastTaps idleFastMs=$idleFastMs idleControlTaps=$idleControlTaps " +
+                "idleControlMs=$idleControlMs imeCleanups=$cleanups imeCleanupMs=$cleanupMs")
             compose.runOnUiThread { compose.activity.setContent {}; models.clear() }
             database.close()
             target.deleteDatabase(databaseName)
