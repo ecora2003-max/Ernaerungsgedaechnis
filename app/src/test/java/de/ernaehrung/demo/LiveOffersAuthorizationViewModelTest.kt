@@ -358,7 +358,7 @@ class LiveOffersAuthorizationViewModelTest {
     }
 
     @Test fun noStorePricesCanBeComparedOnTheSamePageWithIndependentGrants(): Unit = runBlocking {
-        firstGrant = firstGrant.copy(cachePermitted = false)
+        firstGrant = firstGrant.copy(cachePermitted = false, minimumRefreshSeconds = 600)
         secondGrant = secondGrant.copy(cachePermitted = false)
         val vm = model(); idle(vm); load(vm, first)
         vm.setAutomatic(true); idle(vm)
@@ -376,9 +376,16 @@ class LiveOffersAuthorizationViewModelTest {
         vm.compareSources("synthetic-lidl:a", "synthetic-kaufland:b")
         assertTrue(vm.state.value.comparison!!.rateOrder!! > 0)
         assertEquals("synthetic-lidl:a" to "synthetic-kaufland:b", vm.state.value.comparedOfferIds)
+        val comparison = vm.state.value.comparison
+        vm.refresh(first); idle(vm)
+        assertSame(state.result, vm.state.value.result)
+        assertSame(state.comparisonSource, vm.state.value.comparisonSource)
+        assertSame(comparison, vm.state.value.comparison)
+        assertEquals(2, reads.get())
+
         val checkedArticles = articleReads.get()
         secondGrant = secondGrant.copy(evidenceRef = "synthetic-kaufland-replacement")
-        vm.compareSources("synthetic-lidl:a", "synthetic-kaufland:b")
+        vm.refresh(first); idle(vm)
         assertNull(vm.state.value.comparisonSource)
         assertNull(vm.state.value.comparison)
         assertEquals(state.result, vm.state.value.result)
