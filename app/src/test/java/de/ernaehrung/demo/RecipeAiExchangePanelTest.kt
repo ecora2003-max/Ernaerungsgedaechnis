@@ -102,8 +102,19 @@ internal class PausedRecipeDecoder {
 internal class DelayedPanelNanoRuntime {
     companion object {
         var response = CompletableFuture<NanoRuntime.Reply>()
+        @Volatile var reportedModelName = "nano-3"
         val calls = AtomicInteger()
+        val statusChecks = AtomicInteger()
         val sdkPrompts = CopyOnWriteArrayList<String>()
+
+        fun reset() {
+            response = CompletableFuture()
+            reportedModelName = "nano-3"
+            calls.set(0)
+            statusChecks.set(0)
+            sdkPrompts.clear()
+        }
+
         fun complete(text: String) {
             val constructor = NanoRuntime.Reply::class.java.getDeclaredConstructor(String::class.java, Int::class.javaObjectType)
             constructor.isAccessible = true
@@ -111,8 +122,11 @@ internal class DelayedPanelNanoRuntime {
         }
     }
     @Implementation fun __constructor__(previewFast: Boolean) { check(!previewFast) }
-    @Implementation fun checkStatus() = CompletableFuture.completedFuture(NanoRuntime.AVAILABLE)
-    @Implementation fun modelName() = CompletableFuture.completedFuture("nano-3")
+    @Implementation fun checkStatus(): CompletableFuture<Int> {
+        statusChecks.incrementAndGet()
+        return CompletableFuture.completedFuture(NanoRuntime.AVAILABLE)
+    }
+    @Implementation fun modelName() = CompletableFuture.completedFuture(reportedModelName)
     @Implementation fun tokenLimit() = CompletableFuture.completedFuture(4096)
     @Implementation fun countTokens(prompt: String, outputTokens: Int): CompletableFuture<Int> {
         sdkPrompts += prompt
@@ -345,9 +359,7 @@ class RecipeAiExchangePanelTest {
         val key = KeyGenerator.getInstance("AES").generateKey()
         val checkpoint = PrivateRecipeDraftEncryptedImportCheckpoint(rule.activity, System::currentTimeMillis,
             { key }, "synthetic-nano-draft-${UUID.randomUUID()}")
-        DelayedPanelNanoRuntime.response = CompletableFuture()
-        DelayedPanelNanoRuntime.calls.set(0)
-        DelayedPanelNanoRuntime.sdkPrompts.clear()
+        DelayedPanelNanoRuntime.reset()
         try {
             mount(checkpoint = checkpoint)
             waitFor(hasTestTag("direct_ai_check") and isEnabled())
@@ -404,6 +416,61 @@ class RecipeAiExchangePanelTest {
         } finally {
             checkpoint.discard()
         }
+    }
+
+    @Test
+    @Config(shadows = [DelayedPanelNanoRuntime::class, PausedRecipeDecoder::class])
+    fun rejectedNanoContentKeepsReadinessUntilAnExplicitRetryOrModelChange() {
+        DelayedPanelNanoRuntime.reset()
+        mount()
+        waitFor(hasTestTag("direct_ai_check") and isEnabled())
+        tap("direct_ai_check")
+        waitFor(hasText("Status: Gewähltes Modell bereit"))
+        val manual = """{"note":"Bestehender manueller Entwurf"}"""
+        type("recipe_draft_json", manual)
+        prepare()
+        val localPrompt = rule.onNodeWithTag("recipe_ai_nano_prompt").fetchSemanticsNode()
+            .config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text
+        val localTemplate = RecipeDraftBoundedJson.decode(localPrompt.substringAfter("ANTWORTVORLAGE:\n"))
+        val valid = JsonOutput.encode(localTemplate + mapOf(
+            "title" to "Nano-Linsenpfanne nach erneutem Versuch",
+            "ingredients" to listOf(mapOf("label" to "Linsen", "amount" to 75, "unit" to "g", "basis" to "NET")),
+            "steps" to listOf("Linsen garen.")
+        ))
+
+        tap("direct_ai_generate")
+        rule.waitUntil(5_000) { DelayedPanelNanoRuntime.calls.get() == 1 }
+        DelayedPanelNanoRuntime.complete("{")
+        waitFor(hasTestTag("direct_ai_message") and hasText("NANO_REPLY_JSON_FORMAT_OR_LIMIT", substring = true))
+        rule.onNodeWithTag("recipe_draft_json").assertTextContains(manual)
+        rule.onNodeWithTag("recipe_draft_manual_review").assertDoesNotExist()
+        rule.onNodeWithTag("recipe_draft_save_confirmed").assertDoesNotExist()
+        assertEquals(1, DelayedPanelNanoRuntime.calls.get())
+        assertEquals(2, DelayedPanelNanoRuntime.statusChecks.get())
+        rule.onNodeWithTag("direct_ai_status").assertTextContains("Status: Gewähltes Modell bereit")
+        rule.onNodeWithTag("direct_ai_model_name").assertTextContains("Von SDK/API gemeldeter Modellname: nano-3")
+        rule.onNodeWithTag("direct_ai_message").assertTextContains("Die Nano-Antwort wurde nicht übernommen.", substring = true)
+        rule.onNodeWithTag("direct_ai_generate").assertIsEnabled()
+
+        DelayedPanelNanoRuntime.response = CompletableFuture()
+        tap("direct_ai_generate")
+        rule.waitUntil(5_000) { DelayedPanelNanoRuntime.calls.get() == 2 }
+        DelayedPanelNanoRuntime.complete(valid)
+        waitFor(hasText("Entwurf: Nano-Linsenpfanne nach erneutem Versuch · 2 Soll-Portionen"))
+        rule.onNodeWithTag("recipe_draft_manual_review_checkbox").assertIsOff()
+        rule.onNodeWithTag("recipe_draft_save_confirmed").assertDoesNotExist()
+        assertEquals(3, DelayedPanelNanoRuntime.statusChecks.get())
+
+        DelayedPanelNanoRuntime.response = CompletableFuture()
+        tap("direct_ai_generate")
+        rule.waitUntil(5_000) { DelayedPanelNanoRuntime.calls.get() == 3 }
+        DelayedPanelNanoRuntime.reportedModelName = "nano-4-fast"
+        DelayedPanelNanoRuntime.complete(valid)
+        waitFor(hasTestTag("direct_ai_message") and hasText("MODEL_CHANGED", substring = true))
+        rule.onNodeWithTag("direct_ai_status").assertTextContains("Status: Derzeit nicht verfügbar")
+        rule.onNodeWithTag("direct_ai_model_name").assertDoesNotExist()
+        rule.onNodeWithTag("direct_ai_generate").assertIsNotEnabled()
+        rule.onNodeWithText("Entwurf: Nano-Linsenpfanne nach erneutem Versuch · 2 Soll-Portionen").assertExists()
     }
 
     @Test fun validatedReplyWaitsForStartedOwnerBeforeChangingTheDraft() {
