@@ -145,6 +145,36 @@ class TrainingJournalUiTest {
         assertEquals(foodBefore, db.foodDao().operationCount())
     }
 
+    @Test fun correctionFromScrolledJournalRevealsTheEditorWithoutAnotherGesture() = runBlocking {
+        val db = FoodDatabase.localSandbox(compose.activity.applicationContext)
+        val store = FoodStore(db)
+        val manual = (1..8).map { day ->
+            val key = "correction-reveal-$day"
+            store.beginManualWorkout(key)
+            val date = "2020-01-${day.toString().padStart(2, '0')}"
+            store.saveManualWorkout(key, ManualWorkoutInput("Synthetisches Krafttraining", FitnessTimestampInput(date)),
+                null, null, true)
+        }
+        db.openHelper.writableDatabase.execSQL("""INSERT INTO training_events (id,occurredAt,sport,durationMinutes,
+            intensity,perceivedExertion,estimatedKcal,energySource,note,source,quality,recordedAt)
+            VALUES ('correction-reveal-legacy',0,'Früheres Training',NULL,NULL,NULL,NULL,NULL,NULL,'USER','ESTIMATED',0)""")
+
+        tap("workspace_tab_MORE")
+        tap("workspace_go_TRAINING")
+        for (row in listOf("workout_correct_${manual.first()}", "workout_correct_legacy_correction-reveal-legacy")) {
+            tap(row)
+            waitTag("workout_editor_title")
+            val closeEditor = hasText("Formular schließen") and isEnabled()
+            compose.waitUntil(25_000) {
+                compose.waitForIdle()
+                compose.onAllNodes(closeEditor).fetchSemanticsNodes().size == 1
+            }
+            compose.onNodeWithTag("workout_editor_title").assertIsDisplayed()
+                .assertTextEquals("Trainingskorrektur · Original bleibt erhalten")
+            compose.onNode(closeEditor).performScrollTo().performClick()
+        }
+    }
+
     @Test fun moreTrainingsOnlyAppearsWhenAnotherVisibleRowExistsAfterALegacyCorrection() = runBlocking {
         val db = FoodDatabase.localSandbox(compose.activity.applicationContext)
         val store = FoodStore(db)

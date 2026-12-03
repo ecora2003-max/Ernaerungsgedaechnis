@@ -1,10 +1,14 @@
 package de.ernaehrung.demo.ui.screens
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -31,6 +35,7 @@ private fun rememberTrainingJournalModel(): TrainingJournalViewModel {
 }
 
 /** Reader of published legacy tables and the latest private HC cache. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun TrainingJournalScreen(onOpenFitness: () -> Unit,
     model: TrainingJournalViewModel = rememberTrainingJournalModel(), onOpenExtra: (() -> Unit)? = null,
@@ -45,6 +50,7 @@ internal fun TrainingJournalScreen(onOpenFitness: () -> Unit,
     var correctionOperation by rememberSaveable { mutableStateOf(false) }
     var correcting by remember { mutableStateOf<ManualWorkoutVersionEntity?>(null) }
     var legacyCorrection by remember { mutableStateOf<TrainingEventEntity?>(null) }
+    var correctionToReveal by remember { mutableStateOf<String?>(null) }
     var expanded by remember { mutableStateOf<String?>(null) }
     val initialPurgeRevision = remember(writer) { write.purgeRevision }
     fun closeEditor() {
@@ -52,6 +58,7 @@ internal fun TrainingJournalScreen(onOpenFitness: () -> Unit,
         correctionOperation = false
         correcting = null
         legacyCorrection = null
+        correctionToReveal = null
     }
     LaunchedEffect(operation) { operation?.let(writer::openOperation) }
     LaunchedEffect(write.purgeRevision) {
@@ -64,7 +71,9 @@ internal fun TrainingJournalScreen(onOpenFitness: () -> Unit,
         correcting = row
         legacyCorrection = legacy
         correctionOperation = row != null || legacy != null
-        operation = "workout-${UUID.randomUUID()}"
+        val nextOperation = "workout-${UUID.randomUUID()}"
+        correctionToReveal = nextOperation.takeIf { correctionOperation }
+        operation = nextOperation
     }
     var shown by remember { mutableIntStateOf(20) }
     val current = snapshot?.imported.orEmpty().filter { it.visible }
@@ -94,6 +103,15 @@ internal fun TrainingJournalScreen(onOpenFitness: () -> Unit,
                         Modifier.testTag("workout_correction_interrupted"))
                 }
             } else key(opKey) {
+                val titleRequester = remember { BringIntoViewRequester() }
+                var titlePlaced by remember { mutableStateOf(false) }
+                val readyToReveal = titlePlaced && correctionToReveal == opKey && write.key == opKey && !write.busy
+                LaunchedEffect(readyToReveal) {
+                    if (readyToReveal) {
+                        titleRequester.bringIntoView()
+                        correctionToReveal = null
+                    }
+                }
                 val predecessorCurrent = (correcting == null || manual.any { it.id == correcting?.id }) &&
                     (legacyCorrection == null || snapshot?.let { s -> s.legacy.any { it.id == legacyCorrection?.id } && legacyCorrection?.id !in s.correctedLegacyIds } == true)
                 if (!predecessorCurrent) Text("Dieses Training wurde inzwischen korrigiert. Aktuelle Version im Verlauf neu öffnen.")
@@ -106,7 +124,9 @@ internal fun TrainingJournalScreen(onOpenFitness: () -> Unit,
                 }
                 ManualWorkoutEditor(original, correcting != null || legacyCorrection != null, legacyCorrection != null,
                     !dataReady || !predecessorCurrent || write.busy || !write.keyChecked || write.key != opKey,
-                    intervals, correcting?.let { WorkoutIntervalKey("MANUAL", it.id) }) { input, confirmed ->
+                    intervals, correcting?.let { WorkoutIntervalKey("MANUAL", it.id) },
+                    titleModifier = Modifier.bringIntoViewRequester(titleRequester)
+                        .onGloballyPositioned { titlePlaced = true }) { input, confirmed ->
                     writer.save(opKey, input, correcting?.id, legacyCorrection?.id, confirmed)
                 }
             }
