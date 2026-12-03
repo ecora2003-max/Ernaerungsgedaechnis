@@ -1,0 +1,29 @@
+// The pilot stages complete AGP APK outputs from the immutable producer bundle.
+// Connected instrumentation may consume them, but no task may recreate them.
+if (System.getenv('EG_NATIVE_PILOT_PREBUILT') == 'true') {
+    def connected = ':app:connectedDebugAndroidTest'
+    if (gradle.startParameter.taskNames != [connected]) {
+        throw new GradleException('Prebuilt APK mode accepts only the connected debug test task')
+    }
+    def packaging = [':app:packageDebug', ':app:packageDebugAndroidTest']
+    gradle.startParameter.setExcludedTaskNames(gradle.startParameter.excludedTaskNames + packaging)
+    gradle.startParameter.offline = true
+    gradle.taskGraph.whenReady { graph ->
+        if (!graph.hasTask(connected) || packaging.any { graph.hasTask(it) }) {
+            throw new GradleException('The connected task graph would rebuild the producer APK pair')
+        }
+        def app = gradle.rootProject.project(':app')
+        def protectedOutputs = ['debug', 'androidTest/debug'].collect { variant ->
+            app.file("build/outputs/apk/${variant}").canonicalFile.toPath()
+        }
+        graph.allTasks.each { task ->
+            task.outputs.files.files.each { output ->
+                def path = output.canonicalFile.toPath()
+                if (protectedOutputs.any { root -> path.startsWith(root) || root.startsWith(path) }) {
+                    throw new GradleException("Task ${task.path} declares an output in the staged APK pair")
+                }
+            }
+        }
+        logger.lifecycle('Native pilot: connected UTP using the immutable prebuilt APK pair')
+    }
+}

@@ -1,0 +1,229 @@
+name: Experimental native API 35 sharding comparison
+on:
+  pull_request:
+    types: [opened, synchronize]
+    branches: [main]
+    paths:
+      - '.github/workflows/native-api35-sharding-pilot.yml'
+      - 'tools/native_api35_pilot.*'
+      - 'tools/native_api35_shards.json'
+      - 'tools/run_native_api35_pilot.sh'
+      - 'tools/test_native_api35_pilot.py'
+
+permissions:
+  contents: read
+concurrency:
+  group: native-api35-pilot-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  EG_NATIVE_PILOT_HEAD: ${{ github.event.pull_request.head.sha }}
+  EG_RESOURCE_HEAD: ${{ github.event.pull_request.head.sha }}
+  EG_RESOURCE_WORKLOAD: device-api35
+
+jobs:
+  build-apks:
+    name: Build one signed debug APK pair (experimental)
+    if: >-
+      github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'codex/native-api35-sharding-pilot' &&
+      contains(github.event.pull_request.body, '[native-api35-sharding-pilot]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      manifest-sha256: ${{ steps.manifest.outputs.manifest-sha256 }}
+      producer-ready: ${{ steps.ready.outputs.ready-ns }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.EG_NATIVE_PILOT_HEAD }}
+          persist-credentials: false
+      - name: Verify the partition and negative provenance cases
+        run: |
+          python3 -m unittest discover -s tools -p 'test_native_api35_pilot.py'
+          python3 tools/check_acceptance_source_inventory.py --target-schema 21
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+          cache-dependency-path: |
+            **/*.gradle.kts
+            gradle.properties
+            gradle/wrapper/gradle-wrapper.properties
+            tools/prepare_android_test_runtime.gradle
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
+      - name: Assemble the standard app and instrumentation APKs
+        run: >-
+          python3 tools/runner_resource_observation.py build
+          app/build/outputs/device-diagnostics/runner-resource/build.json --
+          ./gradlew --no-daemon --max-workers=2 --init-script tools/prepare_android_test_runtime.gradle
+          :app:prepareAndroidTestRuntime :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Verify the signed pair and archive its AGP APK metadata
+        id: manifest
+        run: python3 tools/native_api35_pilot.py build "$RUNNER_TEMP/native-pilot-apks"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: native-api35-pilot-apks-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-pilot-apks/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
+      - id: ready
+        run: printf 'ready-ns=%s\n' "$(date +%s%N)" >> "$GITHUB_OUTPUT"
+
+  lanes:
+    name: Experimental UTP API 35 (${{ matrix.lane }})
+    needs: build-apks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 44
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [control, shard-1, shard-2, shard-3]
+    env:
+      EG_PILOT_LANE: ${{ matrix.lane }}
+      EG_PILOT_ARTIFACT_ID: ${{ needs.build-apks.outputs.artifact-id }}
+      EG_PILOT_MANIFEST_SHA: ${{ needs.build-apks.outputs.manifest-sha256 }}
+      EG_APK_ARTIFACT_ID: ${{ needs.build-apks.outputs.artifact-id }}
+      EG_APK_MANIFEST_SHA: ${{ needs.build-apks.outputs.manifest-sha256 }}
+      EG_APK_BUILD_ATTEMPT: ${{ github.run_attempt }}
+      EG_EXPECTED_SDK: 35
+      EG_ANDROID_TEST_TIMEOUT: 30m
+    steps:
+      - name: Record lane start
+        run: printf 'EG_PILOT_LANE_START=%s\n' "$(date +%s%N)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.EG_NATIVE_PILOT_HEAD }}
+          persist-credentials: false
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+          cache-dependency-path: |
+            **/*.gradle.kts
+            gradle.properties
+            gradle/wrapper/gradle-wrapper.properties
+            tools/prepare_android_test_runtime.gradle
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
+      - name: Require this attempt's producer artifact
+        run: '[[ "$EG_PILOT_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build-apks.outputs.artifact-id }}
+          path: ${{ runner.temp }}/native-pilot-apks
+          digest-mismatch: error
+      - name: Stage immutable APKs and resolve UTP before emulator startup
+        run: |
+          python3 tools/native_api35_pilot.py stage "$RUNNER_TEMP/native-pilot-apks" "$RUNNER_TEMP/native-pilot-stage.json"
+          ./gradlew --no-daemon --max-workers=2 --init-script tools/prepare_android_test_runtime.gradle :app:prepareAndroidTestRuntime
+          init_dir="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          mkdir -p "$init_dir"
+          cp tools/native_api35_pilot.gradle "$init_dir/native-api35-pilot.gradle"
+          test -e /dev/kvm
+          sudo chmod 666 /dev/kvm
+      - name: Execute original instrumentation on a fresh API 35 emulator
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back emulated -camera-front none
+          script: bash tools/run_native_api35_pilot.sh
+      - name: Seal original UTP reports, package and restart proofs
+        run: >-
+          python3 tools/native_api35_pilot.py seal "$RUNNER_TEMP/native-pilot-apks"
+          "$RUNNER_TEMP/native-pilot-stage.json" "$RUNNER_TEMP/native-pilot-evidence" "$EG_PILOT_LANE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-api35-pilot-evidence-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.lane }}
+          path: ${{ runner.temp }}/native-pilot-evidence/
+          if-no-files-found: error
+          retention-days: 3
+      - name: Preserve failed pilot diagnostics separately
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-api35-pilot-failed-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.lane }}
+          path: |
+            app/build/outputs/androidTest-results/connected/**/TEST-*.xml
+            app/build/outputs/device-diagnostics/instrumentation-suite.json
+            app/build/outputs/device-diagnostics/runner-resource/*.json
+          if-no-files-found: ignore
+          retention-days: 3
+
+  compare:
+    name: Verify pilot equivalence and report measured time (experimental)
+    needs: [build-apks, lanes]
+    if: ${{ always() && needs.build-apks.result != 'skipped' }}
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      EG_PILOT_ARTIFACT_ID: ${{ needs.build-apks.outputs.artifact-id }}
+      EG_PILOT_MANIFEST_SHA: ${{ needs.build-apks.outputs.manifest-sha256 }}
+      EG_PILOT_PRODUCER_READY: ${{ needs.build-apks.outputs.producer-ready }}
+    steps:
+      - name: Fail closed if any required producer or lane did not finish
+        env:
+          PRODUCER_RESULT: ${{ needs.build-apks.result }}
+          LANES_RESULT: ${{ needs.lanes.result }}
+        run: test "$PRODUCER_RESULT" = success && test "$LANES_RESULT" = success
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.EG_NATIVE_PILOT_HEAD }}
+          persist-credentials: false
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Pin and record every original archive's ID and digest
+        id: index
+        env:
+          EG_PILOT_READ_TOKEN: ${{ github.token }}
+        run: python3 tools/native_api35_pilot.py index "$RUNNER_TEMP/native-pilot-index.json"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build-apks.outputs.artifact-id }}
+          path: ${{ runner.temp }}/native-pilot-apks
+          digest-mismatch: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.index.outputs.lane-artifact-ids }}
+          path: ${{ runner.temp }}/native-pilot-results
+          digest-mismatch: error
+      - name: Compare original cases exactly once and verify times
+        run: |
+          for lane in control shard-1 shard-2 shard-3; do
+            mv "$RUNNER_TEMP/native-pilot-results/native-api35-pilot-evidence-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$lane" "$RUNNER_TEMP/native-pilot-results/$lane"
+          done
+          python3 tools/native_api35_pilot.py aggregate "$RUNNER_TEMP/native-pilot-apks" \
+            "$RUNNER_TEMP/native-pilot-results" "$RUNNER_TEMP/native-pilot-index.json" "$RUNNER_TEMP/native-pilot-comparison.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: summary
+        with:
+          name: native-api35-pilot-comparison-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/native-pilot-comparison.json
+            ${{ runner.temp }}/native-pilot-comparison.sha256
+          if-no-files-found: error
+          retention-days: 3
+      - name: Record the aggregate archive digest
+        env:
+          AGGREGATE_ID: ${{ steps.summary.outputs.artifact-id }}
+          AGGREGATE_DIGEST: ${{ steps.summary.outputs.artifact-digest }}
+        run: |
+          [[ "$AGGREGATE_ID" =~ ^[1-9][0-9]*$ && "$AGGREGATE_DIGEST" =~ ^[a-f0-9]{64}$ ]]
+          printf 'Aggregate archive %s SHA-256 %s\n' "$AGGREGATE_ID" "$AGGREGATE_DIGEST"
