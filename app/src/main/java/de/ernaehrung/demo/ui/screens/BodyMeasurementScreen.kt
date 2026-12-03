@@ -1,10 +1,14 @@
 package de.ernaehrung.demo.ui.screens
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -67,6 +71,7 @@ internal fun BodyMeasurementSummary(onOpen: () -> Unit, onOpenHistory: (() -> Un
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun BodyMeasurementScreen(model: BodyMeasurementViewModel = rememberBodyMeasurementModel()) {
     val state by model.state.collectAsStateWithLifecycle()
@@ -76,6 +81,7 @@ internal fun BodyMeasurementScreen(model: BodyMeasurementViewModel = rememberBod
     var correctionOperation by rememberSaveable { mutableStateOf(false) }
     var correcting by remember { mutableStateOf<BodyMeasurementVersionEntity?>(null) }
     var legacyCorrection by remember { mutableStateOf<Pair<BodyMeasurementEntity, LegacyBodyField>?>(null) }
+    var correctionToReveal by remember { mutableStateOf<String?>(null) }
     var choosingLegacy by remember { mutableStateOf<String?>(null) }
     var showHistory by remember { mutableStateOf<String?>(null) }
     var shownCurrent by remember { mutableIntStateOf(20) }
@@ -85,7 +91,9 @@ internal fun BodyMeasurementScreen(model: BodyMeasurementViewModel = rememberBod
         correcting = previous
         legacyCorrection = legacy
         correctionOperation = previous != null || legacy != null
-        operation = "body-${UUID.randomUUID()}"
+        val nextOperation = "body-${UUID.randomUUID()}"
+        correctionToReveal = nextOperation.takeIf { correctionOperation }
+        operation = nextOperation
     }
     LaunchedEffect(operation) { model.openOperation(operation) }
     LaunchedEffect(state.purgeRevision) {
@@ -113,6 +121,16 @@ internal fun BodyMeasurementScreen(model: BodyMeasurementViewModel = rememberBod
                     Modifier.testTag("body_correction_interrupted"))
             }
         } else key(operation) {
+            val editorOperation = operation
+            val titleRequester = remember { BringIntoViewRequester() }
+            var titlePlaced by remember { mutableStateOf(false) }
+            val readyToReveal = titlePlaced && correctionToReveal == editorOperation && keyReady && !state.busy
+            LaunchedEffect(readyToReveal) {
+                if (readyToReveal) {
+                    titleRequester.bringIntoView()
+                    if (correctionToReveal == editorOperation) correctionToReveal = null
+                }
+            }
             val predecessorCurrent = (correcting == null || state.history?.latest?.any { it.id == correcting?.id } == true) &&
                 (legacyCorrection == null || state.history?.let { h ->
                     h.legacy.any { it.id == legacyCorrection?.first?.id } && h.legacy.none { it.correctsId == legacyCorrection?.first?.id } &&
@@ -120,7 +138,13 @@ internal fun BodyMeasurementScreen(model: BodyMeasurementViewModel = rememberBod
                 } == true)
             if (!predecessorCurrent) Text("Diese Messung wurde inzwischen korrigiert. Öffne die aktuelle Version in der Historie.")
             val legacyInput = legacyCorrection?.let { legacyBodyInput(it.first, it.second) }
-            BodyMeasurementEditor(correcting, state.busy || !keyReady || !predecessorCurrent || state.readError || state.history == null, legacyInput) { input, confirmed ->
+            BodyMeasurementEditor(
+                correcting,
+                state.busy || !keyReady || !predecessorCurrent || state.readError || state.history == null,
+                legacyInput,
+                titleModifier = Modifier.bringIntoViewRequester(titleRequester)
+                    .onGloballyPositioned { titlePlaced = true },
+            ) { input, confirmed ->
                 model.save(operation, input, correcting?.id, confirmed, legacyCorrection?.first?.id, legacyCorrection?.second)
             }
         }
@@ -211,7 +235,7 @@ private fun <T> rememberBodyDraftField(useWaterPreset: Boolean, initial: () -> T
 
 @Composable
 private fun BodyMeasurementEditor(previous: BodyMeasurementVersionEntity?, blocked: Boolean, legacyInput: BodyMeasurementInput? = null,
-    save: (BodyMeasurementInput, Boolean) -> Unit) {
+    titleModifier: Modifier, save: (BodyMeasurementInput, Boolean) -> Unit) {
     val original = previous?.input() ?: legacyInput
     val correcting = previous != null || legacyInput != null
     var metric by remember { mutableStateOf(original?.metric ?: BodyMetric.WEIGHT) }
@@ -241,7 +265,7 @@ private fun BodyMeasurementEditor(previous: BodyMeasurementVersionEntity?, block
         if (method == BodyMethod.BIA) BodyQuality.DEVICE_ESTIMATE else quality, excluded,
         optional(reason).takeIf { correcting })
     Text(if (previous != null) "Korrektur zu Version ${previous.revision}" else if (legacyInput != null) "Korrektur eines früheren Messfeldes" else "Neue manuelle Messung",
-        Modifier.testTag("body_editor_title"), style = MaterialTheme.typography.titleMedium)
+        titleModifier.testTag("body_editor_title"), style = MaterialTheme.typography.titleMedium)
     if (!correcting) {
         BodyMetric.entries.forEach { candidate ->
             FilterChip(!useWaterPreset && metric == candidate, { metric = candidate; useWaterPreset = false },

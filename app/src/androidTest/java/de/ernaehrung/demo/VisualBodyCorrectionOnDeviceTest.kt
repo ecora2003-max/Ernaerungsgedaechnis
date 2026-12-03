@@ -70,6 +70,15 @@ class VisualBodyCorrectionOnDeviceTest {
         throw AssertionError("Unable to reveal $selector while scrolling down=$down")
     }
 
+    private fun correctionField(): Rect {
+        val area = device.awaitVisualNode(By.pkg(pkg).scrollable(true), 5_000) {
+            it.visibleBounds.width() > device.displayWidth / 2
+        }.visibleBounds
+        fun inside(bounds: Rect) = !bounds.isEmpty && bounds.centerY() in area.top + 6 until area.bottom - 6
+        device.awaitVisualNode(text("Korrektur zu Version 1"), 8_000) { inside(it.visibleBounds) }
+        return device.awaitVisualNode(editor.textContains(originalValue), 8_000) { inside(it.visibleBounds) }.visibleBounds
+    }
+
     private fun tap(r: Rect) = assertTrue(device.click(r.centerX(), r.centerY()))
 
     private fun ime(scenario: ActivityScenario<Activity>, expected: Boolean) {
@@ -150,7 +159,8 @@ class VisualBodyCorrectionOnDeviceTest {
                     mark("body_history_ready")
                     mark("body_correction_tap")
                     tap(choose)
-                    val field = reveal(editor.textContains(originalValue), down = false)
+                    val field = correctionField()
+                    ime(scenario, false)
                     mark("body_original_ready")
                     mark("body_edit_begin")
                     editAt(scenario, field, updatedValue)
@@ -175,7 +185,8 @@ class VisualBodyCorrectionOnDeviceTest {
                     mark("body_interrupted_ready")
                     mark("body_reselect_begin")
                     tap(reveal(text(correction), down = true))
-                    reveal(editor.textContains(originalValue), down = false)
+                    correctionField()
+                    ime(scenario, false)
                     mark("body_original_restored")
                     mark("body_approval_check_begin")
                     checkbox(checked = false)

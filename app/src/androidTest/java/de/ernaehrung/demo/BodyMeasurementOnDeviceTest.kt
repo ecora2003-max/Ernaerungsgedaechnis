@@ -38,6 +38,11 @@ class BodyMeasurementOnDeviceTest {
         val node = compose.onNodeWithTag(tag)
         if (tag.startsWith("workspace_tab_")) node.performClick() else node.performScrollTo().performClick()
     }
+    private fun assertCorrectionHeadingVisible(expected: String) {
+        val heading = compose.onNodeWithTag("body_editor_title")
+        compose.waitUntil(25_000) { runCatching { heading.assertIsDisplayed(); true }.getOrDefault(false) }
+        heading.assertTextEquals(expected)
+    }
     private fun field(tag: String, value: String) {
         waitTag(tag); compose.onNodeWithTag(tag).performScrollTo().performTextReplacement(value)
         finishEditing()
@@ -181,6 +186,7 @@ class BodyMeasurementOnDeviceTest {
             compose.onNodeWithTag("body_confirm").performScrollTo().assertIsOff()
             compose.onNodeWithTag("body_save").assertIsNotEnabled()
             tap("body_correct_${first.id}")
+            assertCorrectionHeadingVisible("Korrektur zu Version 1")
             field("body_input_value", "71,999")
             field("body_input_reason", "Privater Korrekturentwurf")
             interruptCorrection()
@@ -209,6 +215,7 @@ class BodyMeasurementOnDeviceTest {
             } finally { reopened.close() }
             compose.activityRule.scenario.recreate(); waitTag("body_saved")
             tap("body_legacy_choose_$token-legacy"); tap("body_legacy_field_${token}-legacy_WEIGHT")
+            assertCorrectionHeadingVisible("Korrektur eines früheren Messfeldes")
             compose.onNodeWithTag("body_input_date").performScrollTo().assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
             field("body_input_date", "2026-10-24")
             field("body_input_reason", "Privater Entwurf zum Alteintrag")

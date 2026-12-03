@@ -34,6 +34,11 @@ class BodyMeasurementUiTest {
         rule.waitUntil(25_000) { rule.waitForIdle(); runCatching { tag(id).assertIsEnabled(); true }.getOrDefault(false) }
         if (id.startsWith("workspace_tab_")) tag(id).performClick() else tag(id).performScrollTo().performClick()
     }
+    private fun assertCorrectionHeadingVisible(expected: String) {
+        val heading = tag("body_editor_title")
+        rule.waitUntil(25_000) { runCatching { heading.assertIsDisplayed(); true }.getOrDefault(false) }
+        heading.assertTextEquals(expected)
+    }
     private fun field(id: String, value: String) {
         waitTag(id); tag(id).performScrollTo().performTextReplacement(value)
         rule.runOnUiThread {
@@ -79,6 +84,7 @@ class BodyMeasurementUiTest {
         tag("body_input_value").performScrollTo().assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
         tag("body_confirm").performScrollTo().assertIsOff(); tag("body_save").assertIsNotEnabled()
         tap("body_correct_${first.id}")
+        assertCorrectionHeadingVisible("Korrektur zu Version 1")
         field("body_input_value", "73,24")
         field("body_input_reason", "Übertragungsfehler im Test")
         tag("body_save").performScrollTo().assertIsNotEnabled()
@@ -92,6 +98,7 @@ class BodyMeasurementUiTest {
         assertEquals(first.id, store.saveBodyMeasurement(first.runId, first.input(), null, true))
         assertEquals(2, db.bodyDao().versions().size); assertEquals(before, db.foodDao().operationCount())
         tap("body_legacy_choose_body-legacy-ui"); tap("body_legacy_field_body-legacy-ui_WEIGHT")
+        assertCorrectionHeadingVisible("Korrektur eines früheren Messfeldes")
         tag("body_input_date").performScrollTo().assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
         field("body_input_date", "2026-10-25"); field("body_input_value", "75,5000")
         field("body_input_reason", "Eigenes Messdatum und Gewicht geprüft")
