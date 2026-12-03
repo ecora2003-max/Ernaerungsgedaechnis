@@ -29,8 +29,8 @@ def scroll_fixture(capture_id, ticks, attempts=2):
 
 
 def measured_scroll_fixture(capture_id, ticks, attempts=2):
-    rows = ["scroll-input-v1", "heading\tDeine Arbeitsbereiche\t10\t20\t100\t90"]
-    for direction, start, end, label in (("down", 440, 160, "Trainingsjournal"), ("up", 160, 440, "Katalog")):
+    rows = ["scroll-input-v2", "heading\tDeine Arbeitsbereiche\t10\t20\t100\t90"]
+    for direction, start, end, label in (("down", 440, 160, "Daten & Sicherungen"), ("up", 160, 440, "Katalog")):
         for index in range(1, attempts + 1):
             rows.append(f"swipe\t{direction}\t{index}\t0\t20\t200\t580\t100\t{start}\t100\t{end}\t32")
         rows.append(f"reached\t{direction}\t{label}\t10\t250\t110\t320")
@@ -265,12 +265,17 @@ class RenderControlTest(unittest.TestCase):
         raw = measured_scroll_fixture(ident, ticks)
         recorded = capture.scroll_summary(raw, ident, ticks, require_inputs=True)
         self.assertEqual(recorded["directions"]["down"]["reachedTarget"], recorded["directions"]["up"]["startAnchor"])
+        legacy = raw.replace(b"scroll-input-v2", b"scroll-input-v1").replace(b"Daten & Sicherungen", b"Trainingsjournal")
+        old = capture.scroll_summary(legacy, ident, ticks, require_inputs=True)
+        self.assertEqual("Trainingsjournal", old["directions"]["down"]["reachedTarget"]["label"])
+        with self.assertRaises(ValueError):
+            capture.scroll_summary(raw.replace(b"scroll-input-v2", b"scroll-input-v1"), ident, ticks, require_inputs=True)
         altered_ticks = ticks.copy()
         altered_ticks[CATALOG.events.index("scroll_down_ready")] += 20
         cases = [
             (raw, [], []),
             (raw.replace(b"Deine Arbeitsbereiche\t10", b"Deine Arbeitsbereiche\t11"), ["startAnchor"], []),
-            (raw.replace(b"Trainingsjournal\t10", b"Trainingsjournal\t11"), [], ["startAnchor"]),
+            (raw.replace(b"Daten & Sicherungen\t10", b"Daten & Sicherungen\t11"), [], ["startAnchor"]),
             (raw.replace(b"Katalog\t10", b"Katalog\t11"), [], []),  # final outcome, not an input
             (raw.replace(b"\t200\t580", b"\t201\t580", 1), ["viewport"], []),
             (raw.replace(b"\t440\t100", b"\t441\t100", 1), ["coordinates"], []),
@@ -286,10 +291,10 @@ class RenderControlTest(unittest.TestCase):
                                  compared[direction]["status"])
             self.assertEqual((1000, 1020), (compared["down"]["recordedIntervalNs"], compared["down"]["controlIntervalNs"]))
         for invalid in (raw.replace(b"\t32\n", b"\t0\n", 1), raw.replace(b"\t200\t580", b"\t0\t580", 1),
-                        raw.replace(b"\t440\t100", b"\t581\t100", 1), raw.replace(b"Trainingsjournal", b"Katalog"),
+                        raw.replace(b"\t440\t100", b"\t581\t100", 1), raw.replace(b"Daten & Sicherungen", b"Katalog"),
                         raw.replace(b"swipe\tup\t1", b"swipe\tup\t2"), raw + b"extra\n",
                         raw.replace(b"10\t20\t100\t90", b"10\t50000\t100\t50100"),
-                        raw.replace(b"Trainingsjournal\t10\t250\t110\t320", b"Trainingsjournal\t210\t250\t240\t320"),
+                        raw.replace(b"Daten & Sicherungen\t10\t250\t110\t320", b"Daten & Sicherungen\t210\t250\t240\t320"),
                         raw.replace(b"Katalog\t10\t250\t110\t320", b"Katalog\t0\t580\t100\t600"),
                         raw[:raw.index(b"reached\tup")], raw.replace(b"\t160\t32", b"\t450\t32", 1)):
             with self.assertRaises(ValueError):

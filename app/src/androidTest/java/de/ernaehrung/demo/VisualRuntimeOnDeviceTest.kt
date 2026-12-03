@@ -222,7 +222,7 @@ class VisualRuntimeOnDeviceTest {
                 mark("more_ready")
 
                 mark("scroll_down_begin")
-                scrollUntil("Trainingsjournal", forwards = true)
+                scrollUntil("Daten & Sicherungen", forwards = true)
                 mark("scroll_down_ready")
                 mark("scroll_up_begin")
                 scrollUntil("Katalog", forwards = false)
