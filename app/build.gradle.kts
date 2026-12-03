@@ -57,6 +57,7 @@ android {
         sourceSets["androidTest"].apply {
             java.setSrcDirs(listOf("src/pixelNativeAcceptance/java"))
             assets.setSrcDirs(emptyList<String>())
+            manifest.srcFile("src/pixelNativeAcceptance/test/AndroidManifest.xml")
         }
     }
 }
