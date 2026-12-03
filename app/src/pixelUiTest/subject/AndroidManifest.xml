@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+    <!-- The isolated UI-only debug APK requires no platform permissions. -->
+    <uses-permission tools:node="removeAll" />
+    <uses-permission-sdk-23 tools:node="removeAll" />
+    <application>
+        <activity android:name="de.ernaehrung.demo.KnusprOAuthActivity" tools:node="remove" />
+        <activity android:name="de.ernaehrung.demo.FitnessPrivacyActivity" tools:node="remove" />
+        <activity-alias android:name="de.ernaehrung.demo.FitnessPermissionUsage" tools:node="remove" />
+    </application>
+</manifest>
