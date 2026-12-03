@@ -54,19 +54,22 @@ class BodyRawHistoryOnDeviceTest {
         val base = BodyMeasurementInput(BodyMetric.WEIGHT, "70", day, method = BodyMethod.SCALE,
             quality = BodyQuality.MEASURED, conditions = "morgens")
         try {
-            for (group in 1..6) {
+            val otherGroups = (1..6).map { group ->
                 store.saveBodyMeasurement("$token-$group", base.copy(device = "Testwaage $group",
                     rawValue = if (group == 1) "70" else (60 + group).toString()), null, true)
             }
             val seventh = base.copy(device = "Testwaage 7")
             val original = store.saveBodyMeasurement("$token-7", seventh, null, true)
-            store.saveBodyMeasurement("$token-unknown", seventh.copy(rawValue = null), null, true)
+            val unknown = store.saveBodyMeasurement("$token-unknown", seventh.copy(rawValue = null), null, true)
             tap("workspace_tab_MORE"); tap("workspace_go_BODY_RAW")
             waitTag("body_plot_sources_$suffix")
             select("6")
             compose.onNodeWithTag("body_plot_count_$suffix").assertTextEquals("Rohmesspunkte · 1 darstellbar · 1 unbekannt")
             compose.onNodeWithTag("body_plot_$suffix").performScrollTo()
                 .assertContentDescriptionContains("Testwaage 7", substring = true)
+            compose.onNodeWithTag("body_raw_value_$original").assertExists()
+            compose.onNodeWithTag("body_raw_value_$unknown").assertExists()
+            compose.onNodeWithTag("body_raw_value_${otherGroups.first()}").assertDoesNotExist()
             compose.onNodeWithText("Wertebereich 70 bis 70 kg", substring = true).assertExists()
             val corrected = store.saveBodyMeasurement("$token-correct", seventh.copy(rawValue = "78,00",
                 correctionReason = "Synthetischen Übertragungsfehler korrigiert"), original, true)
@@ -78,17 +81,23 @@ class BodyRawHistoryOnDeviceTest {
             select("0")
             compose.onNodeWithTag("body_plot_count_$suffix").assertTextEquals("Rohmesspunkte · 1 darstellbar · 0 unbekannt")
             compose.onNodeWithTag("body_plot_$suffix").assertContentDescriptionContains("Testwaage 1", substring = true)
+            compose.onNodeWithTag("body_raw_value_${otherGroups.first()}").assertExists()
+            compose.onNodeWithTag("body_raw_value_$corrected").assertDoesNotExist()
             compose.onNodeWithText("Wertebereich 70 bis 70 kg", substring = true).assertExists()
             select("all")
             compose.onNodeWithTag("body_plot_count_$suffix").assertTextEquals("Rohmesspunkte · 7 darstellbar · 1 unbekannt")
+            compose.onNodeWithTag("body_raw_value_${otherGroups.first()}").assertExists()
+            compose.onNodeWithTag("body_raw_value_$corrected").assertExists()
             assertEquals(versions, db.bodyDao().versions())
             select("6")
             val second = versions.single { it.device == "Testwaage 2" }
             val moved = store.saveBodyMeasurement("$token-source", second.input().copy(device = "Testwaage 8",
                 correctionReason = "Geräteangabe korrigiert"), second.id, true)
-            waitTag("body_raw_value_$moved")
             compose.onNodeWithTag("body_plot_$suffix").assertContentDescriptionContains("Testwaage 7", substring = true)
             compose.onNodeWithTag("body_plot_count_$suffix").assertTextEquals("Rohmesspunkte · 1 darstellbar · 1 unbekannt")
+            compose.onNodeWithTag("body_raw_value_$moved").assertDoesNotExist()
+            select("all")
+            waitTag("body_raw_value_$moved")
             assertEquals(foodBefore, store.operations().first())
         } finally {
             store.purgeBodyMeasurements("$token-cleanup", true)
@@ -196,10 +205,12 @@ class BodyRawHistoryOnDeviceTest {
             response = { query ->
                 val dated = syntheticExtraRecord(query, HealthExtraKind.BODY_FAT).copy(
                     externalId = "older-body-fat", startAt = point, startOffsetSeconds = offset.totalSeconds,
-                    scalarBits = 9.125.toRawBits())
+                    model = "Testwaage A", scalarBits = 9.125.toRawBits())
+                val otherModel = dated.copy(externalId = "other-scale-body-fat", model = "Testwaage B",
+                    clientRecordId = "synthetic-other-scale-body-fat", scalarBits = 10.25.toRawBits())
                 val undated = dated.copy(externalId = "unknown-body-fat-day", startOffsetSeconds = null,
                     clientRecordId = "synthetic-undated-body-fat", scalarBits = 13.375.toRawBits())
-                HealthExtraSnapshot(query = query, capturedAt = query.requestedAt, records = listOf(dated, undated))
+                HealthExtraSnapshot(query = query, capturedAt = query.requestedAt, records = listOf(dated, otherModel, undated))
             }
         }
         try {
@@ -258,6 +269,16 @@ class BodyRawHistoryOnDeviceTest {
             compose.onNodeWithTag("body_raw_health_value_older-body-fat").performScrollTo().assertTextEquals("9,125 %")
             compose.onNodeWithTag("body_plot_BODY_FAT_Health Connect_%").performScrollTo().assertIsDisplayed()
             compose.onNodeWithText("Lokale Quellzeit: ${older}T00:15+09:00").performScrollTo().assertIsDisplayed()
+            val importedSuffix = "BODY_FAT_Health Connect_%"
+            tap("body_plot_sources_$importedSuffix")
+            tap("body_plot_source_1_$importedSuffix")
+            compose.onNodeWithTag("body_plot_count_$importedSuffix")
+                .assertTextEquals("Rohmesspunkte · 1 darstellbar · 0 unbekannt")
+            compose.onNodeWithTag("body_raw_health_value_other-scale-body-fat").assertTextEquals("10,25 %")
+            compose.onNodeWithTag("body_raw_health_value_older-body-fat").assertDoesNotExist()
+            compose.onNodeWithTag("body_raw_health_value_unknown-body-fat-day").assertExists()
+            tap("body_plot_sources_$importedSuffix")
+            tap("body_plot_source_all_$importedSuffix")
             compose.activityRule.scenario.recreate()
             waitTag("body_raw_health_value_older-body-fat")
             assertEquals(importedBefore, store.watchImportedBodyFat().first()); assertEquals(1, source.reads)
