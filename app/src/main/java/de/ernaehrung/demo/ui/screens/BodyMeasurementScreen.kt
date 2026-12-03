@@ -78,7 +78,8 @@ internal fun BodyMeasurementScreen(model: BodyMeasurementViewModel = rememberBod
     var legacyCorrection by remember { mutableStateOf<Pair<BodyMeasurementEntity, LegacyBodyField>?>(null) }
     var choosingLegacy by remember { mutableStateOf<String?>(null) }
     var showHistory by remember { mutableStateOf<String?>(null) }
-    var shown by remember { mutableIntStateOf(20) }
+    var shownCurrent by remember { mutableIntStateOf(20) }
+    var shownLegacy by remember { mutableIntStateOf(20) }
     val initialPurgeRevision = remember(model) { state.purgeRevision }
     fun begin(previous: BodyMeasurementVersionEntity? = null, legacy: Pair<BodyMeasurementEntity, LegacyBodyField>? = null) {
         correcting = previous
@@ -130,7 +131,7 @@ internal fun BodyMeasurementScreen(model: BodyMeasurementViewModel = rememberBod
         Text("Messhistorie", style = MaterialTheme.typography.titleMedium)
         if (history != null && history.latest.isEmpty() && history.legacy.isEmpty())
             Text("Noch keine eigenen Körpermessungen.", Modifier.testTag("body_empty"))
-        history?.latest?.take(shown)?.forEach { row ->
+        history?.latest?.take(shownCurrent)?.forEach { row ->
             OutlinedCard(Modifier.fillMaxWidth().testTag("body_row_${row.id}")) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     BodyMeasurementDetails(row)
@@ -150,8 +151,10 @@ internal fun BodyMeasurementScreen(model: BodyMeasurementViewModel = rememberBod
                 }
             }
         }
-        if ((history?.latest?.size ?: 0) > shown) OutlinedButton({ shown += 20 }) { Text("Weitere Messungen") }
-        history?.legacy?.take(shown)?.forEach { row ->
+        if ((history?.latest?.size ?: 0) > shownCurrent) {
+            OutlinedButton({ shownCurrent += 20 }) { Text("Weitere Messungen") }
+        }
+        history?.legacy?.take(shownLegacy)?.forEach { row ->
             OutlinedCard(Modifier.fillMaxWidth().testTag("body_legacy_${row.id}")) { Column(Modifier.padding(12.dp)) {
                 LegacyBodyDetails(row)
                 val fields = history.versions.filter { it.legacyOriginId == row.id }.mapNotNull { it.legacyField }.toSet()
@@ -168,7 +171,9 @@ internal fun BodyMeasurementScreen(model: BodyMeasurementViewModel = rememberBod
                 }
             } }
         }
-        if ((history?.legacy?.size ?: 0) > shown) OutlinedButton({ shown += 20 }) { Text("Weitere frühere Messungen") }
+        if ((history?.legacy?.size ?: 0) > shownLegacy) {
+            OutlinedButton({ shownLegacy += 20 }) { Text("Weitere frühere Messungen") }
+        }
         if (history != null && (history.latest.isNotEmpty() || history.legacy.isNotEmpty())) {
             var deleteApproved by remember(history.versions, history.legacy) { mutableStateOf(false) }
             Row {
