@@ -83,7 +83,12 @@ jobs:
           python3 -m unittest discover -s tools -p 'test_runner_resource_observation.py'
           python3 -m unittest discover -s tools -p 'test_check_runner_resource_observation.py'
           python3 -m unittest discover -s tools -p 'test_check_kvm_capability.py'
-          if ! command -v ffmpeg || ! command -v ffprobe; then sudo apt-get update && sudo apt-get install -y ffmpeg; fi
+          if ! command -v ffmpeg || ! command -v ffprobe; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          ffmpeg -version | sed -n '1p'
+          ffprobe -version | sed -n '1p'
           python3 -m unittest discover -s tools/visual_runtime -p 'test_*.py'
           if ! /usr/bin/python3 -c 'from PIL import Image'; then sudo apt-get update && sudo apt-get install -y python3-pil; fi
           /usr/bin/python3 -m unittest discover -s tools/visual_reference -p 'test_*.py'
@@ -184,7 +189,12 @@ jobs:
       - name: Prepare KVM and visual analysis tools
         run: |
           sudo chmod 666 /dev/kvm
-          if ! command -v ffmpeg || ! command -v ffprobe; then sudo apt-get update && sudo apt-get install -y ffmpeg; fi
+          if ! command -v ffmpeg || ! command -v ffprobe; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          ffmpeg -version | sed -n '1p'
+          ffprobe -version | sed -n '1p'
           if test "$EG_VISUAL_SCENARIO" = catalog && ! /usr/bin/python3 -c 'from PIL import Image'; then sudo apt-get update && sudo apt-get install -y python3-pil; fi
       - name: Record real navigation on the disposable emulator
         id: recording

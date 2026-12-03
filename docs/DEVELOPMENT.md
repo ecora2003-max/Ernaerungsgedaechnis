@@ -1,8 +1,8 @@
 # Historische Übergabe: Phase 5 (30.10.2026)
 
-> **ARCHIV-/REFERENZDOKUMENT – keine aktuelle Arbeitsanweisung.** Die frühere Pausenregel und die alte Acht-Phasen-Planung sind durch den aktuellen Auftrag zur Integration aller vier Zuliefermodule überholt. **Hier nicht beginnen und nicht anhalten.** Verbindlicher Einstieg ist [STATUS.md](STATUS.md), Abnahme [ACCEPTANCE.md](ACCEPTANCE.md), flexible Ziele [INTEGRATION_ROADMAP.md](INTEGRATION_ROADMAP.md). Der nächste Integrationslauf soll nach gültiger manueller Sperrenübernahme konkrete App-Integrationsfunktionen entwickeln und testen.
+> **Historische Übergabe.** Aktueller Einstieg sind [AGENTS](../AGENTS.md), [NOW](NOW.md) und die [Abnahmekriterien](ACCEPTANCE.md). Die damaligen Phasen, Sperren und Statusverweise dokumentieren den Arbeitsstand vom Oktober 2026.
 
-> **Aktueller Integrationsstand (31.10.2026):** Dieses Dokument ist die historische Übergabe der Phase 5 vom 30.10.2026. Die nachfolgenden Angaben zu Room 7, 35 Tabellen und 183 Tests beschreiben den damaligen Stand, nicht den neuesten Host. Die Integration verwendet mittlerweile **Room 8 (36 Tabellen)**; aktueller Code-/Test-/Modulstatus und nächste Schritte stehen verbindlich in [STATUS.md](STATUS.md), Abnahmegrenzen in [ACCEPTANCE.md](ACCEPTANCE.md), Portarchitektur in [INTEGRATION.md](INTEGRATION.md). Keines der vier Fachmodule ist vollständig Android-integriert; Gerätetests bleiben offen.
+> Am 30.10.2026 umfasste Room 7 insgesamt 35 Tabellen und die Prüfung 183 Tests. Der Übergabestand vom 31.10.2026 verzeichnete Room 8 mit 36 Tabellen. Die [Integrationsdokumentation](INTEGRATION.md) beschreibt die damalige Portarchitektur.
 
 Stand 30.10.2026. Ausführliche Wiederaufnahme: [UEBERGABE_2026-10-30_PHASE5.md](UEBERGABE_2026-10-30_PHASE5.md). Zuerst diese Übergabe und `AGENTS.md` lesen. Fachlicher Produktplan: `product/Gesamtplanung-2026-10-30.txt`.
 

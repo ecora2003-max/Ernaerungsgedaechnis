@@ -10,7 +10,8 @@ Die [Qualitätsmatrix](QUALITY_MATRIX.md) ordnet sämtliche 33 Kapitel und 14 Er
 - [ ] Code-/Test-SHA, überprüfte Teststufe und echte Einschränkungen im PR festhalten. Nicht nach jeder kleinen Dokuänderung komplette Android-Gerätesuiten wiederholen; bei Daten-/UI-/Persistenzänderungen relevante Regression ausführen.
 - [ ] Keine unbeabsichtigten FoodStore-Schreibvorgänge, keine verborgene Cloudweitergabe, keine neue Zustimmung/zahlungspflichtige Aktion und keine veröffentlichten Secrets/Bons. Room-Schema, Altdaten und Migrationen bleiben gültig.
 - [ ] Schema v1 `1.0.0-draft`/Blob `bedde4677342817fe6b883962c8dfbbd60100072` und Android-Mindestversion API 26 erhalten. Ein ausdrücklich beschlossener Wechsel erfordert Kompatibilitäts- und gegebenenfalls Migrationstests.
-- [ ] Android-Kompatibilität in der Entwicklung am physischen Pixel 9 Pro XL (API 37) belegen. Die automatische API-35-Suite prüft funktionale Android-Regressionen. `minSdk=26` ist die Installationsuntergrenze. API 26 wird nur manuell mit `api_level=26` oder `both` geprüft. Eine spätere Freigabe für ältere Android-Versionen benötigt eigene Nachweise. Nicht ausgeführte Prüfungen als solche ausweisen.
+- [ ] Im Entwurf den betroffenen Bedienweg fokussiert prüfen. Der [Prüf- und Auslieferungsablauf](BETA_DELIVERY.md) regelt Fokusmarker, vollständige Kandidatensuite und Wiederverwendung exakter Originale.
+- [ ] Physisches Pixel 9 Pro XL/API 37, funktionalen API-35-Emulator, ältere Kompatibilitätsprüfung und signierte APK jeweils mit tatsächlich geprüftem Umfang ausweisen. Bei sichtbaren UI-Änderungen die [visuelle Abnahme](VISUAL_RUNTIME_ACCEPTANCE.md) anwenden.
 
 ## Angebots-/Preisfunktion
 - [ ] Echter Endpoint/Quelle und Anbieter, gültiges Abrufdatum, tatsächliche Markt-/Region-/Kettenzuordnung und Quelle der Preisart sind getrennt dokumentiert. Kein Kettenangebot als bewiesener Filialpreis, keine gezielte Suche als vollständiger Katalog.

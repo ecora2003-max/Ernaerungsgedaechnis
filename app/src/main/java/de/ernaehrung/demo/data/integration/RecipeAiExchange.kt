@@ -31,7 +31,7 @@ internal object RecipeAiExchange {
     data class Prepared(
         val inputBinding: String, val requestId: String, val issuedAt: OffsetDateTime,
         val snapshotAt: Instant?, val portions: Int, val flags: Gate.Flags,
-        val prompt: String, val responseTemplate: Map<String, Any?>
+        val prompt: String, val responseTemplate: Map<String, Any?>, val nanoPrompt: String
     )
 
     private fun safeText(value: String, max: Int, multiline: Boolean = false) {
@@ -165,7 +165,8 @@ internal object RecipeAiExchange {
         require(prompt.length <= MAX_PROMPT_CHARS && prompt.toByteArray(Charsets.UTF_8).size <= 196_608) {
             "Auswahl für die Android-Freigabe zu groß. Weniger Produktversionen auswählen."
         }
-        return Prepared(binding, requestId, issuedAt, snapshotAt, input.portions, input.flags, prompt, template)
+        val nanoPrompt = NanoRecipeExchange.prompt(requestId, request)
+        return Prepared(binding, requestId, issuedAt, snapshotAt, input.portions, input.flags, prompt, template, nanoPrompt)
     }
 
     private fun requireExchangeTimes(issuedAt: Instant, snapshotAt: Instant?, now: Instant) {

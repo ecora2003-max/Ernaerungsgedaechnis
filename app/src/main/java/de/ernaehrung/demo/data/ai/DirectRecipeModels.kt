@@ -1,5 +1,6 @@
 package de.ernaehrung.demo.data.ai
 
+import de.ernaehrung.demo.data.integration.NanoRecipeExchange
 import de.ernaehrung.demo.data.integration.RecipeAiExchange
 import de.ernaehrung.nano.NanoRuntime
 import java.time.OffsetDateTime
@@ -7,8 +8,10 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 
 internal enum class DirectRecipeMode(val title: String) {
@@ -75,14 +78,13 @@ internal class NanoRecipeEngine(private val factory: (Boolean) -> NanoRuntime = 
     }
     suspend fun generate(mode: DirectRecipeMode, request: RecipeAiExchange.Prepared,
                          currentInputBinding: () -> String?): DirectModelReply = withTimeout(120_000) {
-        fun currentPrompt(): String {
+        fun requireCurrentRequest() {
             ensureActive()
             try {
                 RecipeAiExchange.requireSendable(request, currentInputBinding(), now())
             } catch (_: IllegalArgumentException) {
                 throw DirectModelFailure("NANO_REQUEST_STALE")
             }
-            return request.prompt
         }
         use(mode) { client ->
             if (client.checkStatus().awaitDirect() != NanoRuntime.AVAILABLE) throw DirectModelFailure("MODEL_NOT_READY")
@@ -91,12 +93,24 @@ internal class NanoRecipeEngine(private val factory: (Boolean) -> NanoRuntime = 
             val limit = client.tokenLimit().awaitDirect()
             if (limit !in 512..1_000_000) throw DirectModelFailure("UNKNOWN_TOKEN_LIMIT")
             val output = minOf(2048, limit / 2)
-            val input = client.countTokens(currentPrompt(), output).awaitDirect()
+            requireCurrentRequest()
+            val input = client.countTokens(request.nanoPrompt, output).awaitDirect()
             if (input < 0 || input.toLong() + output > limit) throw DirectModelFailure("REQUEST_TOO_LARGE")
-            val reply = client.generate(currentPrompt(), output).awaitDirect()
+            requireCurrentRequest()
+            val reply = client.generate(request.nanoPrompt, output).awaitDirect()
             if (!reply.complete) throw DirectModelFailure("INCOMPLETE_REPLY")
             if (client.modelName().awaitDirect() != name) throw DirectModelFailure("MODEL_CHANGED")
-            DirectModelReply(reply.text, name)
+            requireCurrentRequest()
+            val receivedAt = now()
+            val response = try {
+                withContext(Dispatchers.Default) {
+                    NanoRecipeExchange.response(request, reply.text, receivedAt)
+                }
+            } catch (rejected: NanoRecipeExchange.Rejected) {
+                throw DirectModelFailure("NANO_REPLY_${rejected.reason.name}")
+            }
+            requireCurrentRequest()
+            DirectModelReply(response, name)
         }
     }
 }
