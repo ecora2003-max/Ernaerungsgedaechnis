@@ -55,6 +55,7 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.KeyGenerator
@@ -102,6 +103,7 @@ internal class DelayedPanelNanoRuntime {
     companion object {
         var response = CompletableFuture<NanoRuntime.Reply>()
         val calls = AtomicInteger()
+        val sdkPrompts = CopyOnWriteArrayList<String>()
         fun complete(text: String) {
             val constructor = NanoRuntime.Reply::class.java.getDeclaredConstructor(String::class.java, Int::class.javaObjectType)
             constructor.isAccessible = true
@@ -112,8 +114,12 @@ internal class DelayedPanelNanoRuntime {
     @Implementation fun checkStatus() = CompletableFuture.completedFuture(NanoRuntime.AVAILABLE)
     @Implementation fun modelName() = CompletableFuture.completedFuture("nano-3")
     @Implementation fun tokenLimit() = CompletableFuture.completedFuture(4096)
-    @Implementation fun countTokens(prompt: String, outputTokens: Int) = CompletableFuture.completedFuture(20)
+    @Implementation fun countTokens(prompt: String, outputTokens: Int): CompletableFuture<Int> {
+        sdkPrompts += prompt
+        return CompletableFuture.completedFuture(20)
+    }
     @Implementation fun generate(prompt: String, outputTokens: Int): CompletableFuture<NanoRuntime.Reply> {
+        sdkPrompts += prompt
         calls.incrementAndGet()
         return response
     }
@@ -341,15 +347,21 @@ class RecipeAiExchangePanelTest {
             { key }, "synthetic-nano-draft-${UUID.randomUUID()}")
         DelayedPanelNanoRuntime.response = CompletableFuture()
         DelayedPanelNanoRuntime.calls.set(0)
+        DelayedPanelNanoRuntime.sdkPrompts.clear()
         try {
             mount(checkpoint = checkpoint)
             waitFor(hasTestTag("direct_ai_check") and isEnabled())
             tap("direct_ai_check")
             waitFor(hasText("Status: Gewähltes Modell bereit"))
             prepare()
-            val raw = prompt().substringAfter("ANTWORTVORLAGE:\n")
+            val localPrompt = rule.onNodeWithTag("recipe_ai_nano_prompt").fetchSemanticsNode()
+                .config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text
+            val raw = localPrompt.substringAfter("ANTWORTVORLAGE:\n")
+            val localRequestId = RecipeDraftBoundedJson.decode(raw).getValue("requestId")
+            assertNotEquals(prompt(), localPrompt)
             tap("direct_ai_generate")
             rule.waitUntil(5_000) { DelayedPanelNanoRuntime.calls.get() == 1 }
+            assertEquals(listOf(localPrompt, localPrompt), DelayedPanelNanoRuntime.sdkPrompts.toList())
             val manual = """{"note":"Mein späterer manueller Entwurf"}"""
             type("recipe_draft_json", manual)
             tap("recipe_draft_encrypted_save")
@@ -374,7 +386,12 @@ class RecipeAiExchangePanelTest {
             rule.waitUntil(5_000) { DelayedPanelNanoRuntime.calls.get() == 2 }
             DelayedPanelNanoRuntime.complete(raw)
             waitFor(hasTestTag("recipe_draft_manual_review"))
-            rule.onNodeWithTag("recipe_draft_json").assertTextContains(raw)
+            val projected = rule.onNodeWithTag("recipe_draft_json").fetchSemanticsNode()
+                .config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text
+            val v1 = RecipeDraftBoundedJson.decode(projected)
+            assertEquals("recipe.draft", v1["messageType"])
+            assertEquals(localRequestId, (v1["meta"] as Map<*, *>)["traceId"])
+            assertEquals(localRequestId, (v1["payload"] as Map<*, *>)["draftId"])
             rule.onNodeWithTag("recipe_draft_manual_review_checkbox").assertIsOff()
             assertNull(checkpoint.load())
         } finally {
