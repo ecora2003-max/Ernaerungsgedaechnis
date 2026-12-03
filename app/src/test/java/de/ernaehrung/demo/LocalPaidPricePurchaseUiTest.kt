@@ -166,4 +166,58 @@ class LocalPaidPricePurchaseUiTest {
         // A separately selected catalog version is not retroactively attached to the paid line.
         assertNotNull(version)
     }
+
+    @Test fun receiptPacksUseTheSelectedVersionAndRequireFreshConfirmationBeforeStockChanges() {
+        val database = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext<Context>(), FoodDatabase::class.java).build()
+        val dao = database.foodDao()
+        val store = FoodStore(database) { now }
+        val version = runBlocking { store.rememberProduct("old-pack", ProductInput("Tofu", packageAmount = 125_000L)) }
+        val unpackaged = runBlocking {
+            val product = requireNotNull(dao.version(version)).productId
+            store.rememberProduct("new-pack", ProductInput("Tofu", packageAmount = 300_000L), product, "Größere Packung", version)
+            store.rememberProduct("without-pack", ProductInput("Lose Ware"))
+        }
+        val location = runBlocking { store.addLocation("fridge", "Kühlschrank", true) }
+        val model = mount(database)
+        receipt(model, version)
+        val line = runBlocking { dao.receiptLines(dao.receipts().single().id).single() }
+        val suffix = line.id.take(8)
+        tap("Position ins Lager buchen $suffix")
+        choose("Kauf-Produktversion $suffix", unpackaged)
+        rule.onNodeWithText("Menge in Packungen erfassen $suffix").assertDoesNotExist()
+        choose("Kauf-Produktversion $suffix", version)
+        choose("Kauf-Lagerort $suffix", location)
+        tap("Menge in Packungen erfassen $suffix")
+        field("Anzahl Packungen $suffix", "2")
+        rule.onNodeWithTag("purchase_pack_amount_${line.id}").assertTextContains("2 × 125 g = 250 g", substring = true)
+        val basis = "Nutzbaren Inhalt je Packung und Packungsanzahl geprüft $suffix"
+        val consent = "Diesen tatsächlichen Lagerzugang bestätigen $suffix"
+        tap(basis)
+        field("Grund des Positionszugangs $suffix", "Nutzbaren Inhalt am Gebinde geprüft")
+        tap(consent)
+        field("Anzahl Packungen $suffix", "3")
+        rule.onNodeWithText(basis).assertIsOff()
+        rule.onNodeWithText(consent).assertIsOff()
+        tap("Kaufposition buchen $suffix")
+        saved(model, false)
+        runBlocking {
+            assertNull(dao.receiptBooking(line.id))
+            assertTrue(dao.planningBatches().isEmpty())
+        }
+        tap(basis)
+        tap(consent)
+        tap("Kaufposition buchen $suffix")
+        saved(model, true)
+        runBlocking {
+            val batch = dao.planningBatches().single().batch
+            assertEquals(version, batch.versionId)
+            assertEquals(375_000L, dao.balance(batch.id))
+            assertEquals(ReleaseStatus.UNCHECKED, batch.release)
+            assertEquals("Geprüfte Packungen: 3 × 125 g = 375 g", dao.receiptBooking(line.id)?.basisDescription)
+            assertEquals(1, dao.purchases().size)
+            assertEquals(398L, dao.receipts().single().totalCents)
+            assertEquals(0, dao.consumptionCount())
+        }
+    }
 }

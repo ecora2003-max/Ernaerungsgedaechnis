@@ -43,6 +43,29 @@ class ShoppingDatabaseTest {
         try { action(); fail("Expected rejected write") } catch (_: IllegalArgumentException) { }
     }
 
+    @Test fun shoppingDatesExposeTheRemainingDemandAfterSharedStockAndKeepUnknownAmounts() = runBlocking {
+        val version = product()
+        val location = store.addLocation("pantry", "Vorrat", true)
+        store.receive("stock", BatchInput(version, location, 120_000L, day, useBy = scope.endsOn,
+            release = ReleaseStatus.RELEASED), true)
+        val next = "2026-10-31"
+        fun entry(key: String, date: String, amount: Long?, label: String?) =
+            PlanEntryInput(key, date, PlanKind.DIRECT_CONSUMPTION, version, amount = amount, unit = BaseUnit.GRAM, label = label)
+        store.savePlan("plan", PlanInput("Wochenplan", day, scope.endsOn, listOf(
+            entry("covered", day, 100_000L, "Frühstück"), entry("open", next, 70_000L, "Abendessen"),
+            entry("unquantified", "2026-11-01", null, null)), "Tatsächliche Vorratsdeckung prüfen"))
+        val before = dao.operationCount()
+        val line = report(scope.copy(purchaseOn = "2026-11-01")).items.single()
+        assertEquals(50_000L, line.need.knownMissing)
+        assertEquals(1, line.need.unknownRequirements)
+        assertEquals(next, line.firstNeededOn)
+        assertEquals(listOf(ShoppingDemand(next, "Abendessen", 70_000L, 20_000L, 50_000L),
+            ShoppingDemand("2026-11-01", "Wochenplan", null, 0L, null)), line.demands)
+        assertTrue(ShoppingIssue.PURCHASE_TOO_LATE in line.issues)
+        assertFalse(ShoppingIssue.PURCHASE_TOO_LATE in report(scope.copy(purchaseOn = next)).items.single().issues)
+        assertEquals(before, dao.operationCount())
+    }
+
     @Test fun shoppingReportKeepsItsPurchaseDayDemandAndBudgetWhenBerlinMidnightPasses() = runBlocking {
         val v = product()
         store.savePlan("plan", plan(v))

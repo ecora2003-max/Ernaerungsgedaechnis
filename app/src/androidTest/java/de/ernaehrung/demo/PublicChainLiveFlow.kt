@@ -29,6 +29,7 @@ import java.net.URI
 import java.security.MessageDigest
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.TimeoutCancellationException
 import org.json.JSONObject
 import org.junit.Assert.*
 
@@ -42,19 +43,40 @@ internal suspend fun preparePublicRetailerLiveNetwork(context: Context): UiDevic
     val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
     val network = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     var scanned = false; var joined = false
-    withTimeout(45_000) {
-        while (true) {
-            val cap = network.activeNetwork?.let { network.getNetworkCapabilities(it) }
-            if (cap?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true && cap.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                cap.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) break
-            if (!scanned && device.executeShellCommand("cmd wifi status").lineSequence().any { it.trim() == "Wifi is enabled" }) {
-                device.executeShellCommand("cmd wifi start-scan"); scanned = true
+    var active = false; var wifi = false; var internet = false; var validated = false
+    var wifiEnabled = false; var syntheticVisible = false
+    try {
+        withTimeout(45_000) {
+            while (true) {
+                val current = network.activeNetwork
+                val cap = current?.let { network.getNetworkCapabilities(it) }
+                active = current != null
+                wifi = cap?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+                internet = cap?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+                validated = cap?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+                if (wifi && internet && validated) break
+                if (!scanned) {
+                    wifiEnabled = device.executeShellCommand("cmd wifi status").lineSequence().any { it.trim() == "Wifi is enabled" }
+                    if (wifiEnabled) {
+                        device.executeShellCommand("cmd wifi start-scan"); scanned = true
+                    }
+                }
+                if (scanned && !joined) {
+                    syntheticVisible = device.executeShellCommand("cmd wifi list-scan-results").contains("VirtWifi")
+                    if (syntheticVisible) {
+                        device.executeShellCommand("cmd wifi connect-network VirtWifi open"); joined = true
+                    }
+                }
+                delay(250)
             }
-            if (scanned && !joined && device.executeShellCommand("cmd wifi list-scan-results").contains("VirtWifi")) {
-                device.executeShellCommand("cmd wifi connect-network VirtWifi open"); joined = true
-            }
-            delay(250)
         }
+    } catch (failure: TimeoutCancellationException) {
+        // Fixed booleans only: no SSID/IP, raw Wi-Fi output or supplier response.
+        throw AssertionError(
+            "EG_LIVE_NETWORK_PREFLIGHT_TIMEOUT active=$active wifi=$wifi internet=$internet validated=$validated " +
+                "wifiEnabled=$wifiEnabled scanRequested=$scanned syntheticVisible=$syntheticVisible joinRequested=$joined",
+            failure
+        )
     }
     return device
 }

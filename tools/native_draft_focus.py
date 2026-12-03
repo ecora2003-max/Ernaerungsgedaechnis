@@ -7,6 +7,7 @@ from pathlib import Path
 PACKAGE = "de.ernaehrung.demo."
 # Exact original method identities, not arbitrary PR-body commands.
 FOCUSES = {
+    "purchase": ("ShoppingOnDeviceEndToEndTest#offlineOcrCorrectionConfirmedPurchaseStockPrivatePriceBudgetAndRestart",),
     "recipe-library": ("RecipeLibraryOnDeviceTest#actualLibrarySearchAndFiltersPreserveVersionsAndOnlyPrepareAnUnconfirmedProductionAcrossRestart",),
     "body-history": (
         "BodyRawHistoryOnDeviceTest#overlappingRawPointsFromSevenGroupsCanBeReadSeparatelyAfterCorrection",

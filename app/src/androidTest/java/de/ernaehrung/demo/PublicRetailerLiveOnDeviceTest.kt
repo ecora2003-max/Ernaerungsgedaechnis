@@ -33,6 +33,18 @@ import org.junit.runner.RunWith
  * Never runs on a physical/personal installation or in the offline suite. */
 @RunWith(AndroidJUnit4::class)
 class PublicRetailerLiveOnDeviceTest {
+    companion object {
+        // A missing validated network is one suite-wide infrastructure failure,
+        // not nine independent supplier failures. Abort before any provider UI.
+        // Each executed provider still independently checks the live network.
+        @JvmStatic
+        @BeforeClass
+        fun requireLiveNetworkBeforeProviderTests(): Unit = runBlocking {
+            val context = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
+            preparePublicRetailerLiveNetwork(context)
+        }
+    }
+
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
     @Test fun publicAldiNordOffersReachTheAndroidUi(): Unit = runBlocking {
         publicChainLiveFlow(compose, LiveRetailer.ALDI_NORD, expectedStore = null)

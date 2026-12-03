@@ -169,7 +169,7 @@ class ShoppingOnDeviceEndToEndTest {
         try {
             var store = FoodStore(db, reviewClock)
             val version = store.rememberProduct("device-tofu", ProductInput(
-                "Gerätetest-Tofu", source = Source.USER, quality = Quality.CONFIRMED,
+                "Gerätetest-Tofu", packageAmount = 100_000L, source = Source.USER, quality = Quality.CONFIRMED,
                 metadata = ProductMetadataInput("4006381333931", null, null, null)))
             val location = store.addLocation("device-kitchen", "Testkühlschrank", true)
             store.reviewStorageCapacity("device-shopping-space", StorageCapacityInput(location, null,
@@ -245,16 +245,18 @@ class ShoppingOnDeviceEndToEndTest {
             tap("Position ins Lager buchen $suffix")
             choose("Kauf-Produktversion $suffix", version)
             choose("Kauf-Lagerort $suffix", location)
-            field("Nutzbarer Zugang in g $suffix", "200")
-            field("Mengenbasis der Position $suffix", "200 g nutzbares Nettogewicht")
+            tap("Menge in Packungen erfassen $suffix")
+            field("Anzahl Packungen $suffix", "2")
+            compose.onNodeWithTag("purchase_pack_amount_${line.id}").assertTextContains("2 × 100 g = 200 g", substring = true)
             field("MHD der Kaufposition $suffix · optional", end)
-            tap("Nutzbare Menge und Einheit dieser Position geprüft $suffix")
+            tap("Nutzbaren Inhalt je Packung und Packungsanzahl geprüft $suffix")
             tap("Charge dieser Kaufposition ausdrücklich freigeben $suffix")
             field("Grund des Positionszugangs $suffix", "Tatsächlichen Inhalt geprüft")
             tap("Diesen tatsächlichen Lagerzugang bestätigen $suffix")
             tap("Kaufposition buchen $suffix")
             saved(model)
             val stock = requireNotNull(db.foodDao().receiptBooking(line.id))
+            assertEquals("Geprüfte Packungen: 2 × 100 g = 200 g", stock.basisDescription)
             val batch = db.foodDao().planningBatches().single().batch
             assertEquals(200_000L, db.foodDao().balance(batch.id))
             assertTrue(db.foodDao().allPaidPrices().isEmpty())
@@ -357,6 +359,25 @@ class ShoppingOnDeviceEndToEndTest {
             assertEquals(1, db.foodDao().allPaidPrices().size) // Historical record preserved.
             assertTrue(store.historicalPaidComparison(HistoricalPaidComparisonScope(
                 version, day, System.currentTimeMillis())).references.isEmpty())
+            tap("Käufe")
+            tap("Bezahlten Einkauf erfassen")
+            choose("Produktversion Belegposition 1", version)
+            tap("Weitere Belegposition")
+            val merchant = "Manueller Einkauf mit Produktzuordnung"
+            field("Händler · optional", merchant)
+            field("Grund / Herkunft der Kauferfassung", "Tatsächlichen Testeinkauf geprüft")
+            tap("Tatsächlich bezahlten Einkauf mit diesen Angaben bestätigen · noch kein Lagerzugang")
+            tap("Bezahlten Einkauf speichern")
+            saved(model)
+            val manual = db.foodDao().receipts().single { it.merchant == merchant }
+            val assigned = db.foodDao().receiptLines(manual.id).single()
+            assertEquals(version, assigned.versionId)
+            assertNull(assigned.originalText); assertNull(assigned.interpretedName); assertNull(assigned.totalCents)
+            assertNull(assigned.amount); assertNull(assigned.unit); assertNull(manual.totalCents)
+            assertEquals(0L, db.foodDao().balance(batch.id))
+            val title = "Zugeordnet: Gerätetest-Tofu · Position ${assigned.id.take(8)}"
+            compose.waitUntil(25_000) { compose.onAllNodesWithText(title).fetchSemanticsNodes().size == 1 }
+            compose.onNodeWithText(title).performScrollTo().assertIsDisplayed()
             assertEquals(0, target.applicationInfo.flags and ApplicationInfo.FLAG_ALLOW_BACKUP)
         } catch (failure: Throwable) {
             captureDeviceFailureEvidence("shopping-flow")

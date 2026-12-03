@@ -27,6 +27,50 @@ class ShoppingPurchaseNavigationUiTest {
     private fun value(tag: String,value: String) = compose.onNodeWithTag(tag,useUnmergedTree = true)
         .assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText,AnnotatedString(value)))
 
+    @Test fun selectedCatalogVersionAloneIsPersistedAsAnActualPurchasePosition() = runBlocking<Unit> {
+        val db = FoodDatabase.localSandbox(compose.activity.applicationContext)
+        val dao = db.foodDao()
+        val token = UUID.randomUUID().toString()
+        val name = "Nur Produktzuordnung $token"
+        val merchant = "Manueller Einkauf $token"
+        val version = FoodStore(db).rememberProduct("$token-product",ProductInput(name))
+        val operations = dao.operationCount()
+        val batches = dao.planningBatches()
+
+        compose.onNodeWithTag("workspace_tab_MORE").performClick()
+        tag("workspace_go_PURCHASES")
+        text("Bezahlten Einkauf erfassen")
+        waitTag("purchase_merchant_input")
+        tag("Produktversion Belegposition 1")
+        waitTag("choose_$version")
+        compose.onNodeWithTag("choose_$version").performClick()
+        compose.onNodeWithTag("Produktversion Belegposition 1").assertTextContains(version.take(8),substring = true)
+        for (field in listOf("purchase_original_0","purchase_name_0","purchase_price_0")) value(field,"")
+        text("Weitere Belegposition")
+        waitTag("purchase_name_1")
+        input("purchase_merchant_input",merchant)
+        input("purchase_reason_input","Tatsächlichen Einkauf geprüft")
+        assertEquals(operations,dao.operationCount())
+
+        text("Tatsächlich bezahlten Einkauf mit diesen Angaben bestätigen · noch kein Lagerzugang")
+        tag("Bezahlten Einkauf speichern")
+        compose.waitUntil(25_000) { runBlocking { dao.receipts().any { it.merchant == merchant } } }
+        val receipt = dao.receipts().single { it.merchant == merchant }
+        val lines = dao.receiptLines(receipt.id)
+        assertEquals("The selected product version is a purchase position; the empty row is omitted",1,lines.size)
+        val line = lines.single()
+        assertEquals(version,line.versionId)
+        assertNull(line.originalText); assertNull(line.interpretedName); assertNull(line.totalCents)
+        assertNull(line.amount); assertNull(line.unit); assertNull(receipt.totalCents)
+        assertNotNull(dao.purchaseForReceipt(receipt.id))
+        assertEquals(operations + 1,dao.operationCount())
+        assertEquals(batches,dao.planningBatches())
+        val label = "Zugeordnet: $name · Position ${line.id.take(8)}"
+        compose.waitUntil(25_000) { compose.onAllNodesWithText(label).fetchSemanticsNodes().size == 1 }
+        compose.onNodeWithText(label).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Position ins Lager buchen ${line.id.take(8)}").assertExists()
+    }
+
     @Test fun proposedItemOpensOnlyANewInterpretedLineAndActualZeroPaymentRequiresFreshConsentAfterRecreation() = runBlocking {
         val db = FoodDatabase.localSandbox(compose.activity.applicationContext)
         val dao = db.foodDao(); val store = FoodStore(db)

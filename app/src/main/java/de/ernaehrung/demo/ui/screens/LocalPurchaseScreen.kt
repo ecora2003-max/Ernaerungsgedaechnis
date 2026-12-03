@@ -97,7 +97,9 @@ private fun PurchaseEditor(versions: List<ProductVersionEntity>, blocked: State<
             val shop = merchant.trim().takeIf(String::isNotEmpty); val day = date.trim().takeIf(String::isNotEmpty)
             val paid = total; val why = reason; val raw = originals.toList(); val labels = names.toList(); val costs = prices.toList(); val chosenVersions = versionIds.toList()
             model.save(key) {
-                val lines = raw.indices.filter { raw[it].isNotBlank() || labels[it].isNotBlank() || costs[it].isNotBlank() }.map {
+                val lines = raw.indices.filter {
+                    raw[it].isNotBlank() || labels[it].isNotBlank() || costs[it].isNotBlank() || chosenVersions[it].isNotEmpty()
+                }.map {
                     PurchaseLineInput(raw[it].takeIf(String::isNotBlank), labels[it].takeIf(String::isNotBlank), chosenVersions[it].takeIf(String::isNotEmpty), totalCents = optionalCents(costs[it]))
                 }
                 savePurchase(key, PurchaseInput(shop, day, optionalCents(paid), lines, why), accepted)
@@ -151,7 +153,9 @@ private fun PurchaseHistory(purchase: PurchaseView, data: LocalDataState, blocke
         if (value.cancellation != null) Text("Fehlerhafte Kaufbuchung storniert · bleibt in Historie")
         if (value.lines.isEmpty()) Text("Keine einzelnen Belegpositionen erfasst.")
         value.lines.forEach { line -> key(line.line.id) {
-            Text("${line.line.interpretedName ?: "Bezeichnung unbekannt"} · Position ${line.line.id.take(8)}")
+            val productName = data.versions.firstOrNull { it.id == line.line.versionId }?.name
+            val label = line.line.interpretedName ?: productName?.let { "Zugeordnet: $it" } ?: "Bezeichnung unbekannt"
+            Text("$label · Position ${line.line.id.take(8)}")
             line.line.originalText?.let { Text("Original: $it") }
             Text("Positionsbetrag: ${line.line.totalCents?.let(Money::format) ?: "Ungeklärt"} · wird nicht zusätzlich als Ausgabe gezählt")
             val stockVersion = line.batch?.versionId?.takeIf { line.booking != null && line.reversedBy == null }
@@ -223,28 +227,54 @@ private fun PurchaseStockEditor(line: ReceiptLineEntity, purchasedOn: String?, d
     var version by rememberSaveable { mutableStateOf(line.versionId.orEmpty()) }
     var location by rememberSaveable { mutableStateOf("") }
     var amount by rememberSaveable { mutableStateOf(line.amount?.let(Amounts::format).orEmpty()) }
+    var inPacks by rememberSaveable { mutableStateOf(false) }
     var basis by rememberSaveable { mutableStateOf("") }
     var bestBefore by rememberSaveable { mutableStateOf("") }
     var useBy by rememberSaveable { mutableStateOf("") }
     var released by rememberSaveable { mutableStateOf(false) }
-    var basisConfirmed by rememberSaveable { mutableStateOf(false) }
-    var confirmed by rememberSaveable { mutableStateOf(false) }
+    var basisConfirmed by remember { mutableStateOf(false) }
+    var confirmed by remember { mutableStateOf(false) }
     var reason by rememberSaveable { mutableStateOf("") }
     val dataState = rememberUpdatedState(data)
     Fold("Position ins Lager buchen ${line.id.take(8)}") {
         if (purchasedOn == null) Hint("Kaufdatum fehlt. Einkauf bleibt gespeichert; für einen Lagerzugang zuerst eine korrekte datierte Kaufbuchung erstellen.")
         val versions = dataState.value.versions
         val selected = versions.find { it.id == version }
+        val packSize = selected?.packageAmount?.takeIf { it in 1..Amounts.MAX }
+        val packAmount = if (inPacks && selected != null && packSize != null && amount.isNotBlank())
+            runCatching { Amounts.convert(amount, "Packung", selected.baseUnit, packSize) }.getOrNull()
+        else null
+        val packCalculation = if (packAmount != null && packSize != null && selected != null)
+            "${amount.trim()} × ${Amounts.format(packSize)} ${selected.baseUnit.label} = ${Amounts.format(packAmount)} ${selected.baseUnit.label}"
+        else null
         IdPicker("Kauf-Produktversion ${line.id.take(8)}", versions.map { it.id to "${it.name} · v${it.revision} · ${it.baseUnit.label} · ${it.id.take(8)}" }, version) {
-            version = it; amount = ""; basisConfirmed = false; confirmed = false; released = false
+            version = it; amount = ""; inPacks = false; basis = ""; basisConfirmed = false; confirmed = false; released = false
         }
         IdPicker("Kauf-Lagerort ${line.id.take(8)}", dataState.value.locations.filter { it.confirmed }.map { it.id to it.name }, location) { location = it; confirmed = false; released = false }
-        Field("Nutzbarer Zugang in ${selected?.baseUnit?.label ?: "Basiseinheiten"} ${line.id.take(8)}", amount, { amount = it; basisConfirmed = false; confirmed = false })
-        Field("Mengenbasis der Position ${line.id.take(8)}", basis, { basis = it; basisConfirmed = false; confirmed = false })
+        if (packSize != null) {
+            Check("Menge in Packungen erfassen ${line.id.take(8)}", inPacks) {
+                inPacks = it; amount = ""; basis = ""; basisConfirmed = false; confirmed = false; released = false
+            }
+        }
+        val amountLabel = if (inPacks) "Anzahl Packungen" else "Nutzbarer Zugang in ${selected?.baseUnit?.label ?: "Basiseinheiten"}"
+        Field("$amountLabel ${line.id.take(8)}", amount, { amount = it; basisConfirmed = false; confirmed = false; released = false })
+        if (inPacks) {
+            if (packSize != null && selected != null) {
+                Text("Hinterlegter Inhalt: ${Amounts.format(packSize)} ${selected.baseUnit.label} je Packung. Den nutzbaren Inhalt am tatsächlichen Gebinde prüfen.")
+            }
+            if (packCalculation != null) {
+                Text("Nutzbarer Zugang: $packCalculation", Modifier.testTag("purchase_pack_amount_${line.id}"))
+            } else if (amount.isNotBlank()) {
+                Hint("Für diese Eingabe lässt sich keine exakte Zugangsmenge berechnen.")
+            }
+        } else {
+            Field("Mengenbasis der Position ${line.id.take(8)}", basis, { basis = it; basisConfirmed = false; confirmed = false })
+        }
         Text("Nutzbare Gramm, Milliliter oder Portionen klären. Brutto-, Abtropf- und Stückgewicht sind nicht automatisch gleich. Zugang am ${purchasedOn ?: "ungeklärten Kaufdatum"}.")
         Field("MHD der Kaufposition ${line.id.take(8)} · optional", bestBefore, { bestBefore = it; confirmed = false; released = false })
         Field("Verbrauchsdatum der Kaufposition ${line.id.take(8)} · optional", useBy, { useBy = it; confirmed = false; released = false })
-        Check("Nutzbare Menge und Einheit dieser Position geprüft ${line.id.take(8)}", basisConfirmed) { basisConfirmed = it; confirmed = false }
+        val basisLabel = if (inPacks) "Nutzbaren Inhalt je Packung und Packungsanzahl geprüft" else "Nutzbare Menge und Einheit dieser Position geprüft"
+        Check("$basisLabel ${line.id.take(8)}", basisConfirmed) { basisConfirmed = it; confirmed = false }
         Check("Charge dieser Kaufposition ausdrücklich freigeben ${line.id.take(8)}", released) { released = it; confirmed = false }
         Field("Grund des Positionszugangs ${line.id.take(8)}", reason, { reason = it; confirmed = false })
         Check("Diesen tatsächlichen Lagerzugang bestätigen ${line.id.take(8)}", confirmed) { confirmed = it }
@@ -252,8 +282,13 @@ private fun PurchaseStockEditor(line: ReceiptLineEntity, purchasedOn: String?, d
             val key = operation.value; val accepted = confirmed; val quantity = amount
             val batch = BatchInput(version, location, 1, purchasedOn, bestBefore.trim().takeIf(String::isNotEmpty),
                 useBy.trim().takeIf(String::isNotEmpty), if (released) ReleaseStatus.RELEASED else ReleaseStatus.UNCHECKED)
-            val checked = basisConfirmed; val description = basis; val why = reason
-            model.save(key) { bookPurchaseLine(key, PurchaseStockInput(line.id, batch.copy(amount = Amounts.parse(quantity)), checked, description, why), accepted) }
+            val checked = basisConfirmed; val description = basis; val why = reason; val usePacks = inPacks
+            model.save(key) {
+                val usable = if (usePacks) requireNotNull(packAmount) { "Packungsanzahl und Packungsinhalt der gewählten Produktversion prüfen." }
+                    else Amounts.parse(quantity)
+                val verifiedBasis = if (usePacks) "Geprüfte Packungen: ${requireNotNull(packCalculation)}" else description
+                bookPurchaseLine(key, PurchaseStockInput(line.id, batch.copy(amount = usable), checked, verifiedBasis, why), accepted)
+            }
         }
     }
 }
