@@ -28,7 +28,7 @@ internal fun rememberManualWorkoutModel(): ManualWorkoutViewModel {
 @Composable
 internal fun ManualWorkoutEditor(original: ManualWorkoutInput?, correcting: Boolean, legacy: Boolean,
     blocked: Boolean, intervals: List<WorkoutInterval>, excludedKey: WorkoutIntervalKey?,
-    save: (ManualWorkoutInput, Boolean) -> Unit) {
+    titleModifier: Modifier = Modifier, save: (ManualWorkoutInput, Boolean) -> Unit) {
     var sport by remember { mutableStateOf(original?.sport.orEmpty()) }
     var date by remember { mutableStateOf(original?.time?.localDate ?: LocalDate.now().toString()) }
     var time by remember { mutableStateOf(original?.time?.localTime.orEmpty()) }
@@ -49,7 +49,7 @@ internal fun ManualWorkoutEditor(original: ManualWorkoutInput?, correcting: Bool
         optional(note), sets, optional(reason).takeIf { correcting })
     fun Modifier.field(tag: String) = fillMaxWidth().testTag(tag)
     Text(if (correcting) "Trainingskorrektur · Original bleibt erhalten" else "Abgeschlossenes Training manuell erfassen",
-        Modifier.testTag("workout_editor_title"), style = MaterialTheme.typography.titleMedium)
+        titleModifier.testTag("workout_editor_title"), style = MaterialTheme.typography.titleMedium)
     if (legacy) Text("Ursprüngliche Ortszeit ist nicht überliefert. Messdatum und Zeitbezug selbst prüfen; es wird kein Datum aus UTC vorbelegt.")
     OutlinedTextField(sport, { sport = it }, label = { Text("Sportart / Training") }, modifier = Modifier.field("workout_sport"))
     OutlinedTextField(date, { date = it }, label = { Text("Trainingsdatum JJJJ-MM-TT") }, modifier = Modifier.field("workout_date"), singleLine = true)
