@@ -62,6 +62,10 @@ internal class LiveOffersViewModel(context: Context, runtime: LiveOfferRuntime? 
     private var comparisonUsesReference = false
     private var referenceWork: Job? = null
     @Volatile private var generation = 0L
+    private data class CatalogSnapshot(val sequence: Long, val versions: Result<List<ProductVersionEntity>>)
+    private var catalogReadSequence = 0L
+    private var catalogReadsInFlight = 0
+    private var latestCatalogSnapshot: CatalogSnapshot? = null
     private var authTicket: Long? = null
     init {
         val expected = generation
@@ -77,6 +81,27 @@ internal class LiveOffersViewModel(context: Context, runtime: LiveOfferRuntime? 
     private fun cancelArticlePrompt() { pendingArticle = null; articles.cancel() }
     fun cancelArticleReview(challengeId: String) {
         if (pendingArticle?.first == challengeId) cancelArticlePrompt()
+    }
+    /** Main-thread callers share the newest completed snapshot only while catalog reads overlap. */
+    private suspend fun currentCatalog(): Result<List<ProductVersionEntity>> {
+        val sequence = ++catalogReadSequence
+        catalogReadsInFlight++
+        try {
+            val versions: Result<List<ProductVersionEntity>> = try {
+                Result.success(withContext(Dispatchers.IO) { readCatalog() })
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Result.failure(failure)
+            }
+            val newer = latestCatalogSnapshot
+            if (newer != null && newer.sequence > sequence) return newer.versions
+            latestCatalogSnapshot = CatalogSnapshot(sequence, versions)
+            return versions
+        } finally {
+            catalogReadsInFlight--
+            if (catalogReadsInFlight == 0) latestCatalogSnapshot = null
+        }
     }
     private fun eligibleCatalog(versions: List<ProductVersionEntity>): List<ProductVersionEntity> {
         val now = System.currentTimeMillis()
@@ -118,10 +143,11 @@ internal class LiveOffersViewModel(context: Context, runtime: LiveOfferRuntime? 
         if (mutable.value.busy) return
         val expected = generation
         viewModelScope.launch {
-            val versions = withContext(Dispatchers.IO) { runCatching { readCatalog() }.getOrNull() }
-            if (expected == generation && versions != null) mutable.value = mutable.value.copy(
-                articleCatalog = eligibleCatalog(versions), reviewedOffers = reviewedIds(mutable.value, versions))
-            else if (expected == generation) mutable.value = mutable.value.copy(message = "Eigener Katalog konnte nicht gelesen werden. Keine Artikelzuordnung bestätigt.")
+            val versions = currentCatalog().getOrNull()
+            if (expected != generation) return@launch
+            val checked = withCurrentArticleReviews(mutable.value, versions)
+            mutable.value = if (versions != null) checked.copy(articleCatalog = eligibleCatalog(versions))
+                else checked.copy(message = "Eigener Katalog konnte nicht gelesen werden. Keine Artikelzuordnung bestätigt.")
         }
     }
     fun prepareArticleReview(offerId: String, draft: LiveArticleReviewDraft,
@@ -133,7 +159,7 @@ internal class LiveOffersViewModel(context: Context, runtime: LiveOfferRuntime? 
         mutable.value = value.copy(busy = true, comparison = null, needPreviews = emptyList())
         work = viewModelScope.launch {
             try {
-                val versions = withContext(Dispatchers.IO) { readCatalog() }
+                val versions = currentCatalog().getOrThrow()
                 if (generation != expected) return@launch
                 val challenge = articles.prepare(offer, scope, grant, draft, versions)
                 pendingArticle = challenge.id to expected
@@ -153,7 +179,7 @@ internal class LiveOffersViewModel(context: Context, runtime: LiveOfferRuntime? 
         mutable.value = mutable.value.copy(busy = true)
         work = viewModelScope.launch {
             try {
-                val versions = withContext(Dispatchers.IO) { readCatalog() }
+                val versions = currentCatalog().getOrThrow()
                 if (generation != expected || pendingArticle != (challengeId to expected)) return@launch
                 articles.accept(challengeId, proof, versions); pendingArticle = null
                 publishValidated(mutable.value.copy(busy = false, articleCatalog = eligibleCatalog(versions),
@@ -180,7 +206,7 @@ internal class LiveOffersViewModel(context: Context, runtime: LiveOfferRuntime? 
         val expected = generation; mutable.value = value.copy(busy = true)
         work = viewModelScope.launch {
             try {
-                val versions = withContext(Dispatchers.IO) { readCatalog() }
+                val versions = currentCatalog().getOrThrow()
                 if (generation != expected) return@launch
                 val versionId = articles.reviewed(offer, scope, versions)?.productVersionId
                 val quotes = report.items.filter { it.need.versionId == versionId }.mapNotNull { line ->
@@ -189,15 +215,14 @@ internal class LiveOffersViewModel(context: Context, runtime: LiveOfferRuntime? 
                     else articles.previewComparedNeed(offer, scope, other.offer, other.scope, line.need, versions)
                         ?.let { (left, right) -> LiveNeedPreview(offerId, report, line, left, LiveNeedAlternative(other.offer.id, right)) }
                 }
-                publishValidated(mutable.value.copy(busy = false, needPreviews = quotes,
-                    reviewedOffers = reviewedIds(mutable.value, versions),
+                publishValidated(withCurrentArticleReviews(mutable.value, versions).copy(busy = false, needPreviews = quotes,
                     message = if (other != null && quotes.isEmpty())
                         "Kein gemeinsamer Bedarf mit bestätigter Produktfassung, Mengenbasis und Einkaufstag für beide Angebote."
                         else if (quotes.isEmpty()) "Kein passender bestätigter Artikel mit bekanntem Bedarf. Produktfassung, Einheit und Datum prüfen."
                         else "Live-Warenpreis auf den bekannten Bedarf angewendet. Teilvorschau, keine Kauf- oder Budgetbuchung."))
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { if (generation == expected) mutable.value = mutable.value.copy(busy = false,
-                needPreviews = emptyList(), message = "Aktueller Bedarfsabgleich nicht möglich; keine Einkaufsposition geändert.") }
+            catch (_: Exception) { if (generation == expected) mutable.value = withCurrentArticleReviews(mutable.value, null).copy(
+                busy = false, message = "Aktueller Bedarfsabgleich nicht möglich; keine Einkaufsposition geändert.") }
         }
         referenceWork = work.takeIf { alternativeId != null && comparisonUsesReference }
     }
@@ -426,11 +451,14 @@ internal class LiveOffersViewModel(context: Context, runtime: LiveOfferRuntime? 
     private suspend fun revalidateArticleReviews(expected: Long) {
         val displayed = mutable.value
         if (suppliedComparison != null || (displayed.reviewedOffers.isEmpty() && displayed.needPreviews.isEmpty())) return
-        val versions = withContext(Dispatchers.IO) { runCatching { readCatalog() }.getOrNull() }
+        val versions = currentCatalog().getOrNull()
         val current = mutable.value
         if (expected != generation || current.busy) return
+        mutable.value = withCurrentArticleReviews(current, versions)
+    }
+    private fun withCurrentArticleReviews(current: LiveOffersUiState, versions: List<ProductVersionEntity>?): LiveOffersUiState {
         val ids = versions?.let { reviewedIds(current, it) } ?: emptySet()
-        mutable.value = current.copy(reviewedOffers = ids,
+        return current.copy(reviewedOffers = ids,
             comparison = current.comparison.takeIf { ids == current.reviewedOffers },
             needPreviews = current.needPreviews.filter { it.usesOnly(ids) })
     }
@@ -456,12 +484,11 @@ internal class LiveOffersViewModel(context: Context, runtime: LiveOfferRuntime? 
         val expected = generation; mutable.value = value.copy(busy = true, comparison = null, comparedOfferIds = ids, needPreviews = singles)
         work = viewModelScope.launch {
             try {
-                val versions = withContext(Dispatchers.IO) { readCatalog() }
-                if (generation == expected) publishValidated(mutable.value.copy(busy = false,
-                    reviewedOffers = reviewedIds(mutable.value, versions),
+                val versions = currentCatalog().getOrThrow()
+                if (generation == expected) publishValidated(withCurrentArticleReviews(mutable.value, versions).copy(busy = false,
                     comparison = articles.compare(target, targetScope, alternative, alternativeScope, versions)))
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { if (generation == expected) mutable.value = mutable.value.copy(busy = false,
+            catch (_: Exception) { if (generation == expected) mutable.value = withCurrentArticleReviews(mutable.value, null).copy(busy = false,
                 comparison = LivePriceComparison(null, "Aktuelle Artikel-/Katalogprüfung nicht möglich.")) }
         }
         referenceWork = work.takeIf { usesReference }
