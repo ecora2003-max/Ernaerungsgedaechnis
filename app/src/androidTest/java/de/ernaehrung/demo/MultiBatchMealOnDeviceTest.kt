@@ -1,7 +1,9 @@
 package de.ernaehrung.demo
 
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.text.AnnotatedString
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import de.ernaehrung.demo.data.local.*
 import java.time.LocalDate
@@ -29,7 +31,10 @@ class MultiBatchMealOnDeviceTest {
         val before = dao.operationCount()
         val mealsBefore = dao.activeMeals(day).size
         compose.onNodeWithTag("workspace_go_NUTRITION").performScrollTo().performClick()
-        compose.onNodeWithTag("nutrition_day_input").performScrollTo().performTextReplacement(day)
+        val dayInput = compose.onNodeWithTag("nutrition_day_input", useUnmergedTree = true)
+        dayInput.performScrollTo().performTextReplacement(day)
+        finishDeviceTextEditing(compose)
+        dayInput.assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString(day)))
         tap("Tag anzeigen")
         compose.waitUntil(25_000) { compose.onAllNodesWithTag("nutrition_applied_day_$day").fetchSemanticsNodes().size == 1 }
         tap("Tatsächlichen Verzehr erfassen")
