@@ -27,7 +27,7 @@ class ShoppingPurchaseNavigationUiTest {
     private fun value(tag: String,value: String) = compose.onNodeWithTag(tag,useUnmergedTree = true)
         .assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText,AnnotatedString(value)))
 
-    @Test fun selectedCatalogVersionAloneIsPersistedAsAnActualPurchasePosition() = runBlocking {
+    @Test fun selectedCatalogVersionAloneIsPersistedAsAnActualPurchasePosition() = runBlocking<Unit> {
         val db = FoodDatabase.localSandbox(compose.activity.applicationContext)
         val dao = db.foodDao()
         val token = UUID.randomUUID().toString()
