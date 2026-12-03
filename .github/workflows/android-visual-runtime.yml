@@ -5,7 +5,7 @@ on:
       scenario:
         description: 'Standard: Katalog, Sicherung und Fitness. All ergänzt Tastatur-Scrollen, Körperwertkorrektur, Trainingsverlauf, Planung/Einkauf, Bon, Rezeptentwurf, Ernährungstagebuch, Budgetunsicherheit, Datenqualität, gewogene Stückmenge, zeitgenaue Lagerentnahme Start-Aufgabenübersicht, historische Barcode-Fassung und Mahlzeit ohne Artikel.'
         type: choice
-        options: [standard, all, catalog, backup, fitness, catalog-ime-scroll, body-correction, workout-history, planning-shopping, receipt-review, recipe-checkpoint, nutrition-diary, shopping-budget-unresolved, data-quality-handoff, recipe-piece-review, timed-fefo-meal, home-tasks, barcode-history, unidentified-meal]
+        options: [standard, all, catalog, backup, fitness, catalog-ime-scroll, body-correction, body-raw-source, workout-history, planning-shopping, receipt-review, recipe-checkpoint, nutrition-diary, shopping-budget-unresolved, data-quality-handoff, recipe-piece-review, timed-fefo-meal, home-tasks, barcode-history, unidentified-meal]
         default: standard
       render_control:
         description: 'Katalog auf frischem Emulator ohne Video zum Rendervergleich wiederholen'
@@ -140,7 +140,7 @@ jobs:
       matrix:
         scenario: >-
           ${{ fromJSON((inputs.scenario && inputs.scenario != 'standard' && inputs.scenario != 'all' && format('["{0}"]', inputs.scenario))
-              || format('["catalog","backup","fitness"{0}{1}{2}{3}{4}{5}{6}{7}{8}{9}{10}{11}{12}{13}]',
+              || format('["catalog","backup","fitness"{0}{1}{2}{3}{4}{5}{6}{7}{8}{9}{10}{11}{12}{13}{14}]',
                   (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[ime-scroll]'))) && ',"catalog-ime-scroll"' || '',
                   (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[body-correction]'))) && ',"body-correction"' || '',
                   (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[workout-history]'))) && ',"workout-history"' || '',
@@ -154,7 +154,8 @@ jobs:
                   (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[timed-fefo-meal]'))) && ',"timed-fefo-meal"' || '',
                   (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[home-tasks]'))) && ',"home-tasks"' || '',
                   (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[barcode-history]'))) && ',"barcode-history"' || '',
-                  (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[unidentified-meal]'))) && ',"unidentified-meal"' || '')) }}
+                  (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[unidentified-meal]'))) && ',"unidentified-meal"' || '',
+                  (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[body-raw-source]'))) && ',"body-raw-source"' || '')) }}
     env:
       EG_VISUAL_SCENARIO: ${{ matrix.scenario }}
       EG_VISUAL_PAIRED: ${{ matrix.scenario == 'catalog' && (inputs.render_control || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[render-control]'))) }}

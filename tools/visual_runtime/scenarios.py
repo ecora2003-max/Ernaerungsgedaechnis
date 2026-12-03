@@ -64,6 +64,16 @@ workout_history_sport_strength_tap workout_history_sport_strength_ready workout_
 workout_history_sport_rowing_tap workout_history_sport_rowing_ready workout_history_back workout_history_return_ready""".split()),
     ("workout_history_scroll_begin", "workout_history_scroll_up_begin"),
 )
+BODY_RAW_SOURCE = Scenario(
+    "body-raw-source", "de.ernaehrung.demo.VisualBodyRawSourceOnDeviceTest",
+    "selectOneMeasurementGroupAndRestoreBothOriginals",
+    tuple("body_raw_group_" + suffix for suffix in (
+        "launch_begin home_ready more_begin menu_ready open_begin all_ready select_begin filtered_chart_ready "
+        "original_scroll_begin filtered_original_ready reset_begin reset_chart_ready "
+        "reset_originals_begin reset_originals_ready"
+    ).split()),
+    (),
+)
 PLANNING_SHOPPING = Scenario(
     "planning-shopping", "de.ernaehrung.demo.VisualPlanningShoppingOnDeviceTest",
     "inspectRollingPlanningHandoffAndBudgetStatus",
@@ -206,6 +216,6 @@ UNIDENTIFIED_MEAL = Scenario(
     ("neutral_gaps_scroll_begin",),
 )
 SCENARIOS = {scenario.name: scenario for scenario in (
-    CATALOG, BACKUP, FITNESS, CATALOG_IME_SCROLL, BODY_CORRECTION, WORKOUT_HISTORY,
+    CATALOG, BACKUP, FITNESS, CATALOG_IME_SCROLL, BODY_CORRECTION, BODY_RAW_SOURCE, WORKOUT_HISTORY,
     PLANNING_SHOPPING, RECEIPT_REVIEW, RECIPE_CHECKPOINT, NUTRITION_DIARY, SHOPPING_BUDGET_UNRESOLVED, DATA_QUALITY_HANDOFF, RECIPE_PIECE_REVIEW, TIMED_FEFO_MEAL, HOME_TASKS, BARCODE_HISTORY, UNIDENTIFIED_MEAL,
 )}
