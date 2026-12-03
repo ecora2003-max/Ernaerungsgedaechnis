@@ -1,0 +1,72 @@
+name: Diagnose isolated Pixel Compose setup on API 37
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/pixel-ui-smoke-api37-diagnostic.yml'
+      - '.github/scripts/check-pixel-ui-api37-refusal.sh'
+      - '.github/scripts/Api37EspressoProbe.kt'
+
+permissions:
+  contents: read
+
+jobs:
+  compose-device-fence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify the exact upgraded Pixel app sources
+        run: |
+          set -euo pipefail
+          source=a0a290b23b889af612994779f574b44cd4341158
+          if ! git cat-file -e "$source^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$source"
+          fi
+          git diff --exit-code "$source" -- app gradle nano-runtime tools build.gradle.kts settings.gradle.kts gradle.properties gradlew gradlew.bat
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
+      - name: Preflight the standard stable API 37 x86_64 image and KVM
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test -c /dev/kvm
+          sudo chmod 666 /dev/kvm
+          sdkmanager --list --channel=0 > "$RUNNER_TEMP/eg-api37-packages.txt"
+          grep -E '^ *system-images;android-37\.0;google_apis;x86_64[[:space:]]*\|' "$RUNNER_TEMP/eg-api37-packages.txt"
+      - name: Build the upgraded UI profile and its temporary Espresso diagnostic
+        shell: bash
+        run: |
+          set -euo pipefail
+          probe=app/src/pixelUiTest/java/de/ernaehrung/demo/Api37EspressoProbe.kt
+          test ! -e "$probe"
+          cp .github/scripts/Api37EspressoProbe.kt "$probe"
+          bash gradlew --no-daemon --console=plain --max-workers=2 -PegPixelUiSmoke=true \
+            :app:assembleDebug :app:assembleDebugAndroidTest :app:dependencyInsight \
+            --configuration debugAndroidTestRuntimeClasspath --dependency androidx.test.espresso:espresso-core \
+            | tee "$RUNNER_TEMP/eg-api37-gradle.txt"
+          grep -Fx 'androidx.test.espresso:espresso-core:3.7.0' "$RUNNER_TEMP/eg-api37-gradle.txt"
+      - name: Exercise Espresso and then require the physical-model refusal on the disposable AVD
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: '36'
+          system-image-api-level: '37.0'
+          target: google_apis
+          arch: x86_64
+          channel: stable
+          ram-size: 4096M
+          disk-size: 8G
+          avd-name: eg_pixel_ui_api37_standard_compose
+          force-avd-creation: true
+          emulator-boot-timeout: 360
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: bash .github/scripts/check-pixel-ui-api37-refusal.sh
