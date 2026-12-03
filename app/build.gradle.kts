@@ -4,6 +4,10 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
     id("com.google.devtools.ksp")
 }
+val pixelNanoCompactProbe = providers.gradleProperty("egPixelNanoCompactProbe").orNull == "true"
+val watchSpike = providers.gradleProperty("egWatchSpike").orNull == "true"
+check(!pixelNanoCompactProbe || !watchSpike) { "Select one isolated hardware profile" }
+
 android {
     namespace="de.ernaehrung.demo"
     compileSdk=36
@@ -14,7 +18,8 @@ android {
         versionCode=14
         versionName="0.14.0"
         manifestPlaceholders["appLabel"] = "Ernährung · Demo"
-        testInstrumentationRunner="de.ernaehrung.demo.SyntheticPersistenceInstrumentation"
+        testInstrumentationRunner = if (pixelNanoCompactProbe) "androidx.test.runner.AndroidJUnitRunner"
+            else "de.ernaehrung.demo.SyntheticPersistenceInstrumentation"
     }
     compileOptions { sourceCompatibility=JavaVersion.VERSION_17;targetCompatibility=JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget="17" }
@@ -23,7 +28,10 @@ android {
         getByName("debug") {
             // Explicit isolated hardware-test build; never replaces the user's
             // installed sandbox or its signing identity/data. Default unchanged.
-            if (providers.gradleProperty("egWatchSpike").orNull == "true") {
+            if (pixelNanoCompactProbe) {
+                applicationIdSuffix = ".localrunner.nano.compact"
+                manifestPlaceholders["appLabel"] = "EG · Pixel Nano Compact"
+            } else if (watchSpike) {
                 applicationIdSuffix = ".watchspike"
                 manifestPlaceholders["appLabel"] = "EG · Watch-Test"
             }
@@ -39,6 +47,16 @@ android {
     sourceSets["test"].java.srcDir("src/sharedTest/java")
     sourceSets["androidTest"].java.srcDir("src/sharedTest/java")
     sourceSets["androidTest"].assets.srcDir("schemas")
+    if (pixelNanoCompactProbe) {
+        val profile = "src/pixelNanoCompactTest"
+        sourceSets["test"].java.srcDirs("$profile/shared", "$profile/unit")
+        sourceSets["debug"].manifest.srcFile("$profile/subject/AndroidManifest.xml")
+        sourceSets["androidTest"].apply {
+            java.setSrcDirs(listOf("$profile/java", "$profile/shared"))
+            assets.setSrcDirs(emptyList<String>())
+            manifest.srcFile("$profile/AndroidManifest.xml")
+        }
+    }
 }
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }
 dependencies {
