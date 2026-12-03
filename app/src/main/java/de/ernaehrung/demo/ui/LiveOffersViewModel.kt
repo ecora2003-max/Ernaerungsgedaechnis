@@ -280,7 +280,21 @@ internal class LiveOffersViewModel(context: Context, runtime: LiveOfferRuntime? 
         }
     }
     fun refresh(scope: LiveOfferScope, automatic: Boolean = false) {
-        if (automatic && (mutable.value.busy || !mutable.value.automatic || mutable.value.comparisonSource != null)) return
+        val current = mutable.value
+        if (automatic && (current.busy || !current.automatic || current.comparisonSource != null)) return
+        val displayed = current.result?.takeIf { it.status == LiveRefreshStatus.LOADED }?.batch
+        val nextRefresh = current.result?.refreshAfter
+        if (!automatic && !current.busy && displayed != null && displayed.scope == scope && nextRefresh != null) {
+            val now = Instant.now()
+            if (displayed.fetchedAt <= now && now < nextRefresh) {
+                // A premature identical request should not replace a displayed response.
+                // This does not revive a discarded response or renew its authorization.
+                val expected = generation
+                publishValidated(current.copy(message = "Erneuter Abruf ab $nextRefresh."))
+                viewModelScope.launch { revalidateArticleReviews(expected) }
+                return
+            }
+        }
         articles.retainOnly(setOfNotNull(mutable.value.reference?.takeIf { it.authorization.cachePermitted }?.offer?.id))
         cancelArticlePrompt(); work?.cancel(); val expected = ++generation
         val canSave = scope.searchTerm == null
@@ -402,18 +416,23 @@ internal class LiveOffersViewModel(context: Context, runtime: LiveOfferRuntime? 
         // action, rather than attaching a later grant to an earlier response.
         publishValidated(value)?.join()
         if (expected != generation || mutable.value.busy) return
-        if (suppliedComparison == null && (mutable.value.reviewedOffers.isNotEmpty() || mutable.value.needPreviews.isNotEmpty())) {
-            val versions = withContext(Dispatchers.IO) { runCatching { readCatalog() }.getOrNull() }
-            if (expected != generation || mutable.value.busy) return
-            val ids = versions?.let { reviewedIds(mutable.value, it) } ?: emptySet()
-            mutable.value = mutable.value.copy(reviewedOffers = ids,
-                comparison = mutable.value.comparison.takeIf { ids == mutable.value.reviewedOffers },
-                needPreviews = mutable.value.needPreviews.filter { it.usesOnly(ids) })
-        }
+        revalidateArticleReviews(expected)
+        if (expected != generation || mutable.value.busy) return
         val current = mutable.value
         readConnection()
         if (current.result?.refreshAfter?.let { java.time.Instant.now() < it } == true) return
         if (current.automatic && current.comparisonSource == null) current.scope?.let { refresh(it, automatic = true) }
+    }
+    private suspend fun revalidateArticleReviews(expected: Long) {
+        val displayed = mutable.value
+        if (suppliedComparison != null || (displayed.reviewedOffers.isEmpty() && displayed.needPreviews.isEmpty())) return
+        val versions = withContext(Dispatchers.IO) { runCatching { readCatalog() }.getOrNull() }
+        val current = mutable.value
+        if (expected != generation || current.busy) return
+        val ids = versions?.let { reviewedIds(current, it) } ?: emptySet()
+        mutable.value = current.copy(reviewedOffers = ids,
+            comparison = current.comparison.takeIf { ids == current.reviewedOffers },
+            needPreviews = current.needPreviews.filter { it.usesOnly(ids) })
     }
     fun compare(targetId: String, alternativeId: String) {
         val value = currentForAction() ?: return
