@@ -47,6 +47,7 @@ jobs:
           arch: x86_64
           channel: stable
           ram-size: 4096M
+          disk-size: 8G
           avd-name: eg_pixel_ui_api37_compose
           force-avd-creation: true
           emulator-boot-timeout: 360

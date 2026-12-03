@@ -17,6 +17,7 @@ device() { adb -s "$serial" "$@"; }
 property() { device shell getprop "$1" | tr -d '\r'; }
 test "$(property ro.kernel.qemu)" = 1 || test "$(property ro.boot.qemu)" = 1
 test "$(property ro.build.version.sdk)" = 37
+device shell df -k /data
 manufacturer="$(property ro.product.manufacturer)"
 model="$(property ro.product.model)"
 test -n "$manufacturer" && test -n "$model"
