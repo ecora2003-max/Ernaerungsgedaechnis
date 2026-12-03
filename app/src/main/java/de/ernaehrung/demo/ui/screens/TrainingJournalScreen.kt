@@ -203,7 +203,11 @@ internal fun TrainingJournalScreen(onOpenFitness: () -> Unit,
                     }
                 }
                 Text("Früher erfasste Trainings", style = MaterialTheme.typography.titleMedium)
-                snapshot.legacy.filterNot { it.id in snapshot.correctedLegacyIds }.take(shown).forEach { row ->
+                val uncorrectedLegacy = remember(snapshot.legacy, snapshot.manualVersions) {
+                    val corrected = snapshot.correctedLegacyIds
+                    snapshot.legacy.filterNot { it.id in corrected }
+                }
+                uncorrectedLegacy.take(shown).forEach { row ->
                     OutlinedCard(Modifier.fillMaxWidth().testTag("training_legacy_${row.id}")) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(row.sport, style = MaterialTheme.typography.titleSmall)
@@ -225,7 +229,7 @@ internal fun TrainingJournalScreen(onOpenFitness: () -> Unit,
                     }
                 }
                 if (current.isEmpty() && snapshot.legacy.isEmpty() && manual.isEmpty()) Text("Noch keine lokalen Trainings gespeichert.", Modifier.testTag("training_empty"))
-                if (current.size > shown || snapshot.legacy.size > shown || manual.size > shown) OutlinedButton({ shown += 20 }) { Text("Weitere Trainings anzeigen") }
+                if (current.size > shown || uncorrectedLegacy.size > shown || manual.size > shown) OutlinedButton({ shown += 20 }) { Text("Weitere Trainings anzeigen") }
                 if (snapshot.manualVersions.isNotEmpty() || snapshot.legacy.isNotEmpty()) {
                     var deleteApproved by remember(snapshot.manualVersions, snapshot.manualSets, snapshot.legacy, snapshot.sets) { mutableStateOf(false) }
                     Row {

@@ -104,4 +104,36 @@ class TrainingJournalUiTest {
         assertEquals(legacyBefore, db.foodDao().legacyTrainingEvents()); assertEquals(setsBefore, db.foodDao().legacyTrainingSets())
         assertEquals(foodBefore, store.operations().first())
     }
+    @Test fun moreTrainingsOnlyAppearsWhenAnotherVisibleRowExistsAfterALegacyCorrection() = runBlocking {
+        val db = FoodDatabase.localSandbox(compose.activity.applicationContext)
+        val store = FoodStore(db)
+        for (index in 0..20) {
+            db.openHelper.writableDatabase.execSQL(
+                """INSERT INTO training_events (id,occurredAt,sport,source,quality,recordedAt)
+                   VALUES (?,?,'Synthetischer Lauf','USER','UNKNOWN',?)""",
+                arrayOf("page-$index", index.toLong(), index.toLong()))
+        }
+        tap("workspace_tab_MORE")
+        tap("workspace_go_TRAINING")
+        waitTag("training_legacy_page-20")
+        val more = compose.onNodeWithText("Weitere Trainings anzeigen")
+        compose.onNodeWithTag("training_legacy_page-0").assertDoesNotExist()
+        more.performScrollTo().performClick()
+        compose.onNodeWithTag("training_legacy_page-0").assertExists()
+        more.assertDoesNotExist()
+
+        compose.activityRule.scenario.recreate()
+        waitTag("training_legacy_page-20")
+        more.assertExists()
+        val key = "page-correction"
+        store.beginManualWorkout(key)
+        val row = store.saveManualWorkout(key, ManualWorkoutInput("Synthetischer Lauf",
+            FitnessTimestampInput("2020-01-02"), correctionReason = "Originaldatum geprüft"), null, "page-20", true)
+        waitTag("training_manual_$row")
+        compose.onNodeWithTag("training_legacy_page-20").assertDoesNotExist()
+        compose.onNodeWithTag("training_legacy_page-0").assertExists()
+        more.assertDoesNotExist()
+        assertEquals(21, db.foodDao().legacyTrainingEvents().size)
+        assertEquals(row, db.manualWorkoutDao().versions().single().id)
+    }
 }
