@@ -357,6 +357,25 @@ class ShoppingOnDeviceEndToEndTest {
             assertEquals(1, db.foodDao().allPaidPrices().size) // Historical record preserved.
             assertTrue(store.historicalPaidComparison(HistoricalPaidComparisonScope(
                 version, day, System.currentTimeMillis())).references.isEmpty())
+            tap("Käufe")
+            tap("Bezahlten Einkauf erfassen")
+            choose("Produktversion Belegposition 1", version)
+            tap("Weitere Belegposition")
+            val merchant = "Manueller Einkauf mit Produktzuordnung"
+            field("Händler · optional", merchant)
+            field("Grund / Herkunft der Kauferfassung", "Tatsächlichen Testeinkauf geprüft")
+            tap("Tatsächlich bezahlten Einkauf mit diesen Angaben bestätigen · noch kein Lagerzugang")
+            tap("Bezahlten Einkauf speichern")
+            saved(model)
+            val manual = db.foodDao().receipts().single { it.merchant == merchant }
+            val assigned = db.foodDao().receiptLines(manual.id).single()
+            assertEquals(version, assigned.versionId)
+            assertNull(assigned.originalText); assertNull(assigned.interpretedName); assertNull(assigned.totalCents)
+            assertNull(assigned.amount); assertNull(assigned.unit); assertNull(manual.totalCents)
+            assertEquals(0L, db.foodDao().balance(batch.id))
+            val title = "Zugeordnet: Gerätetest-Tofu · Position ${assigned.id.take(8)}"
+            compose.waitUntil(25_000) { compose.onAllNodesWithText(title).fetchSemanticsNodes().size == 1 }
+            compose.onNodeWithText(title).performScrollTo().assertIsDisplayed()
             assertEquals(0, target.applicationInfo.flags and ApplicationInfo.FLAG_ALLOW_BACKUP)
         } catch (failure: Throwable) {
             captureDeviceFailureEvidence("shopping-flow")

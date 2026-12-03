@@ -65,6 +65,10 @@ class ShoppingPurchaseNavigationUiTest {
         assertNotNull(dao.purchaseForReceipt(receipt.id))
         assertEquals(operations + 1,dao.operationCount())
         assertEquals(batches,dao.planningBatches())
+        val label = "Zugeordnet: $name · Position ${line.id.take(8)}"
+        compose.waitUntil(25_000) { compose.onAllNodesWithText(label).fetchSemanticsNodes().size == 1 }
+        compose.onNodeWithText(label).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Position ins Lager buchen ${line.id.take(8)}").assertExists()
     }
 
     @Test fun proposedItemOpensOnlyANewInterpretedLineAndActualZeroPaymentRequiresFreshConsentAfterRecreation() = runBlocking {

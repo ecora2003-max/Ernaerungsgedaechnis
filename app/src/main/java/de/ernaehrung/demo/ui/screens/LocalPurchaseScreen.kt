@@ -97,7 +97,9 @@ private fun PurchaseEditor(versions: List<ProductVersionEntity>, blocked: State<
             val shop = merchant.trim().takeIf(String::isNotEmpty); val day = date.trim().takeIf(String::isNotEmpty)
             val paid = total; val why = reason; val raw = originals.toList(); val labels = names.toList(); val costs = prices.toList(); val chosenVersions = versionIds.toList()
             model.save(key) {
-                val lines = raw.indices.filter { raw[it].isNotBlank() || labels[it].isNotBlank() || costs[it].isNotBlank() }.map {
+                val lines = raw.indices.filter {
+                    raw[it].isNotBlank() || labels[it].isNotBlank() || costs[it].isNotBlank() || chosenVersions[it].isNotEmpty()
+                }.map {
                     PurchaseLineInput(raw[it].takeIf(String::isNotBlank), labels[it].takeIf(String::isNotBlank), chosenVersions[it].takeIf(String::isNotEmpty), totalCents = optionalCents(costs[it]))
                 }
                 savePurchase(key, PurchaseInput(shop, day, optionalCents(paid), lines, why), accepted)
@@ -151,7 +153,9 @@ private fun PurchaseHistory(purchase: PurchaseView, data: LocalDataState, blocke
         if (value.cancellation != null) Text("Fehlerhafte Kaufbuchung storniert · bleibt in Historie")
         if (value.lines.isEmpty()) Text("Keine einzelnen Belegpositionen erfasst.")
         value.lines.forEach { line -> key(line.line.id) {
-            Text("${line.line.interpretedName ?: "Bezeichnung unbekannt"} · Position ${line.line.id.take(8)}")
+            val productName = data.versions.firstOrNull { it.id == line.line.versionId }?.name
+            val label = line.line.interpretedName ?: productName?.let { "Zugeordnet: $it" } ?: "Bezeichnung unbekannt"
+            Text("$label · Position ${line.line.id.take(8)}")
             line.line.originalText?.let { Text("Original: $it") }
             Text("Positionsbetrag: ${line.line.totalCents?.let(Money::format) ?: "Ungeklärt"} · wird nicht zusätzlich als Ausgabe gezählt")
             val stockVersion = line.batch?.versionId?.takeIf { line.booking != null && line.reversedBy == null }
