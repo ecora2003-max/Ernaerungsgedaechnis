@@ -171,4 +171,49 @@ class RecipeLibraryUiTest {
         assertEquals(before + 3,db.foodDao().operationCount())
         assertEquals(meals + 1,db.foodDao().activeConsumptionCount()); assertEquals(150_000L,db.foodDao().balance(batch))
     }
+
+    @Test fun largeRecipeLibraryRendersPagesButSearchAndFilterStillFindTheLastRecipe() = runBlocking {
+        val db = FoodDatabase.localSandbox(compose.activity.applicationContext)
+        val dao = db.foodDao()
+        val store = FoodStore(db)
+        val token = "Rezeptliste ${UUID.randomUUID()}"
+        val ingredient = store.rememberProduct("$token-product",ProductInput("Listen-Zutat"))
+        val recipes = (1..21).map { number ->
+            val ordinal = number.toString().padStart(2,'0')
+            store.saveRecipe("$token-$ordinal",RecipeInput("$token $ordinal ${if (number == 21) "Sondertreffer" else "Standard"}",1_000,
+                listOf(RecipeItemInput(ingredient,1_000)),"Rühren",mealPrep = number == 21))
+        }
+        val before = dao.operationCount()
+        val balances = dao.planningBatches()
+        val meals = dao.activeConsumptionCount()
+        compose.onNodeWithTag("workspace_tab_MORE").performClick()
+        compose.onNodeWithTag("workspace_go_KITCHEN").performScrollTo().performClick()
+        waitTag("recipe_library_search")
+        val search = compose.onNodeWithTag("recipe_library_search")
+        search.performScrollTo().performTextReplacement(token)
+        compose.waitUntil(25_000) {
+            compose.onAllNodes(hasTestTag("recipe_library_count") and hasText("21 von ",substring = true))
+                .fetchSemanticsNodes().size == 1
+        }
+        val first = compose.onNodeWithTag("recipe_library_${recipes.first()}")
+        val twentieth = compose.onNodeWithTag("recipe_library_${recipes[19]}")
+        val last = compose.onNodeWithTag("recipe_library_${recipes.last()}")
+        val more = compose.onNodeWithTag("recipe_library_more")
+        first.assertExists(); twentieth.assertExists(); last.assertDoesNotExist()
+        compose.onNodeWithTag("recipe_library_visible_count").assertTextEquals("20 von 21 Treffern angezeigt")
+        more.performScrollTo().performClick()
+        last.performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("recipe_library_visible_count").assertTextEquals("21 von 21 Treffern angezeigt")
+        more.assertDoesNotExist()
+        search.performScrollTo().performTextReplacement("$token Sondertreffer")
+        last.assertExists(); first.assertDoesNotExist(); more.assertDoesNotExist()
+        search.performScrollTo().performTextReplacement(token)
+        first.assertExists(); twentieth.assertExists(); last.assertDoesNotExist()
+        compose.onNodeWithText("Nur als Meal Prep gekennzeichnete Rezepte").performScrollTo().performClick()
+        last.assertExists(); first.assertDoesNotExist(); more.assertDoesNotExist()
+        compose.onNodeWithText("Nur als Meal Prep gekennzeichnete Rezepte").performScrollTo().performClick()
+        first.assertExists(); twentieth.assertExists(); last.assertDoesNotExist()
+        assertEquals(before,dao.operationCount()); assertEquals(balances,dao.planningBatches())
+        assertEquals(meals,dao.activeConsumptionCount())
+    }
 }
