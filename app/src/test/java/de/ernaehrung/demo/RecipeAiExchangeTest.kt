@@ -55,6 +55,37 @@ class RecipeAiExchangeTest {
         assertEquals(Gate.State.UNKNOWN, checked.draft.lines.single().state)
     }
 
+    @Test fun promptCommunicatesStricterHostQuantityAndIdentityContractWithoutRelaxingImport() {
+        val prepared = prepare()
+        val rules = prepared.prompt.substringBefore("\n\nANFRAGE:")
+        listOf("alle meta-Felder", "eindeutige, nicht leere foodTypeId als JSON-String",
+            "niemals 75.0, 7e1, \"75\" oder 0",
+            "g oder ml mit NET, DRAINED, GROSS oder UNKNOWN",
+            "piece nur mit PIECE; portion nur mit PER_PORTION", "Keine zusätzlichen Felder.")
+            .forEach { assertTrue("Missing exact host rule: $it", rules.contains(it)) }
+
+        fun line(id: String?, amount: Any?, unit: String, basis: String) = mapOf(
+            "foodTypeId" to id, "label" to "Zutat", "sourceStatus" to "UNKNOWN", "quantity" to
+                mapOf("amount" to amount, "unit" to unit, "basis" to basis, "confirmed" to false))
+        fun recipe(vararg lines: Map<String, Any?>) = response(prepared,
+            mapOf("ingredients" to lines.toList(), "steps" to listOf("Zutaten zubereiten.")))
+        val grams = line("ingredient-1", 75, "g", "NET")
+        val valid = recipe(grams, line("ingredient-2", 1, "piece", "PIECE"),
+            line("ingredient-3", null, "ml", "UNKNOWN"))
+        assertEquals(3, RecipeAiExchange.inspectResponse(prepared, prepared.inputBinding, valid, now).draft.lines.size)
+
+        val decimal = valid.replace("\"amount\":75", "\"amount\":75.0")
+        val exponent = valid.replace("\"amount\":75", "\"amount\":7e1")
+        assertNotEquals(valid, decimal)
+        assertNotEquals(valid, exponent)
+        listOf(decimal, exponent, recipe(line("ingredient-1", 0, "g", "NET")),
+            recipe(line("ingredient-1", "75", "g", "NET")), recipe(line(null, 75, "g", "NET")),
+            recipe(line("ingredient-1", 75, "g", "PIECE")),
+            recipe(grams, line("ingredient-1", 1, "piece", "PIECE"))).forEach { raw ->
+                reject { RecipeAiExchange.inspectResponse(prepared, prepared.inputBinding, raw, now) }
+            }
+    }
+
     @Test fun selectedLocalSnapshotKeepsUnknownAndKnownZeroAndWithholdsOtherVersionsAndPrivateIdentities() {
         val flags = Gate.Flags(true, false, false)
         val stock = snapshot(Context.Source.STOCK, listOf(
