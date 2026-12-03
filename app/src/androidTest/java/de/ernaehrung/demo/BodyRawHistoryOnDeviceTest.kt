@@ -93,11 +93,26 @@ class BodyRawHistoryOnDeviceTest {
             val second = versions.single { it.device == "Testwaage 2" }
             val moved = store.saveBodyMeasurement("$token-source", second.input().copy(device = "Testwaage 8",
                 correctionReason = "Geräteangabe korrigiert"), second.id, true)
+            tap("body_plot_sources_$suffix")
+            compose.waitUntil(25_000) {
+                compose.onAllNodes(hasTestTag("body_plot_source_6_$suffix") and hasText("Testwaage 8", substring = true))
+                    .fetchSemanticsNodes().size == 1
+            }
+            tap("body_plot_source_5_$suffix")
             compose.onNodeWithTag("body_plot_$suffix").assertContentDescriptionContains("Testwaage 7", substring = true)
             compose.onNodeWithTag("body_plot_count_$suffix").assertTextEquals("Rohmesspunkte · 1 darstellbar · 1 unbekannt")
             compose.onNodeWithTag("body_raw_value_$moved").assertDoesNotExist()
             select("all")
             waitTag("body_raw_value_$moved")
+            select("6")
+            compose.onNodeWithTag("body_plot_$suffix").assertContentDescriptionContains("Testwaage 8", substring = true)
+            val renamed = store.saveBodyMeasurement("$token-rename-source", second.input().copy(device = "Testwaage 9",
+                correctionReason = "Gerätename präzisiert"), moved, true)
+            waitTag("body_raw_value_$renamed")
+            compose.onNodeWithTag("body_plot_sources_$suffix").assertTextContains("Alle (7)", substring = true)
+            compose.onNodeWithText("Originalmessungen dieser Messgruppe", substring = true).assertDoesNotExist()
+            compose.onNodeWithTag("body_raw_value_$moved").assertDoesNotExist()
+            assertEquals("Testwaage 8", db.bodyDao().version(moved)?.device)
             assertEquals(foodBefore, store.operations().first())
         } finally {
             store.purgeBodyMeasurements("$token-cleanup", true)

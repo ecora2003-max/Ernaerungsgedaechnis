@@ -79,12 +79,15 @@ internal fun BodyRawHistoryScreen(onOpenEditor: () -> Unit, onOpenHealthExtra: (
                 Text("${window.series.sumOf { it.points.size }} Messungen im Zeitraum · ${window.outsideWindowCount} außerhalb",
                     Modifier.testTag("body_raw_count"))
                 window.series.forEach { series ->
-                    val source = selectedSources[series.measure]
+                    val requestedSource = selectedSources[series.measure]
+                    val source = remember(series, requestedSource) {
+                        requestedSource?.takeIf { wanted -> series.points.any { it.input.plotSource() == wanted } }
+                    }
                     val points = visiblePoints.getValue(series.measure)
                     Text("${series.measure.name ?: series.measure.metric.label} · ${series.measure.unit}",
                         style = MaterialTheme.typography.titleMedium)
                     Text("${points.count { it.input.rawValue != null }} bekannte Werte · ${points.count { it.input.rawValue == null }} unbekannte Werte · ${points.count { it.input.excludedFromTrend }} vom Trend ausgeschlossen")
-                    BodyRawScatter(series, window.start, window.end, source) { next ->
+                    BodyRawScatter(series, window.start, window.end, requestedSource) { next ->
                         if (next != selectedSources[series.measure]) {
                             selectedSources = if (next == null) selectedSources - series.measure
                                 else selectedSources + (series.measure to next)
