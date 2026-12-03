@@ -173,11 +173,15 @@ private fun RecipeEditor(state: LocalDataState, blocked: Boolean, key: String, m
         Text("Zeiten für den gesamten Rezeptansatz in ganzen Minuten. Leere Felder bleiben unbekannt; ausdrücklich 0 bleibt 0.")
         Field("Aktive Zubereitungszeit in Minuten · optional",activeMinutes,{ activeMinutes = it },modifier = Modifier.testTag("recipe_editor_active_minutes"))
         Field("Gesamte Zubereitungszeit in Minuten · optional",totalMinutes,{ totalMinutes = it },modifier = Modifier.testTag("recipe_editor_total_minutes"))
-        Text("Zutaten für den gesamten Ansatz. Leere Mengen bleiben unbekannt.")
+        Text("Zutaten für den gesamten Ansatz. Bei einem Wechsel der Basiseinheit die Menge neu eingeben. Leere Mengen bleiben unbekannt.")
         versions.indices.forEach { position ->
             val product = state.versions.find { it.id == versions[position] }
             IdPicker("Artikelversion Zutat ${position + 1}", state.versions.map { it.id to "${it.name} · v${it.revision} · ${it.baseUnit.label} · ${it.id.take(8)}" }, versions[position]) { chosen ->
                 if (versions[position] != chosen) {
+                    val chosenUnit = state.versions.find { it.id == chosen }?.baseUnit
+                    if (product?.baseUnit != chosenUnit) {
+                        quantities = ArrayList(quantities).apply { this[position] = "" }
+                    }
                     sourcePositions = ArrayList(sourcePositions.mapIndexed { index, source -> if (index == position) null else source })
                 }
                 versions = ArrayList(versions).apply { this[position] = chosen }
