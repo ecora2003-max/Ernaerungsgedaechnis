@@ -21,7 +21,8 @@ internal class ShoppingOperations(private val db: FoodDatabase, private val now:
             input.totalCents, input.wholePack, input.basisConfirmed, input.basisDescription, input.validFrom, input.validUntil,
             input.priceConfirmed, input.reason, input.source)
         replay(dao, key, hash)?.let { return@withTransaction it }
-        WriteRules.actualDate(input.observedOn, now())
+        val recordedAt = now()
+        WriteRules.actualDate(input.observedOn, recordedAt)
         requireNotNull(dao.version(input.versionId)) { "Artikelversion nicht gefunden." }
         val prices = dao.prices()
         previousId?.let { previous ->
@@ -30,11 +31,11 @@ internal class ShoppingOperations(private val db: FoodDatabase, private val now:
             require(old.versionId == input.versionId) { "Andere Artikelversion benötigt eine eigene Preisbeobachtung." }
         }
         val result = id()
-        dao.insertOperation(OperationEntity(key, "PRICE", hash, now(), result))
+        dao.insertOperation(OperationEntity(key, "PRICE", hash, recordedAt, result))
         dao.insertPriceObservation(PriceObservationEntity(result, input.versionId, input.merchant?.trim()?.takeIf(String::isNotBlank),
             input.observedOn, input.amount, input.totalCents, input.source, if (input.priceConfirmed) Quality.CONFIRMED else Quality.UNKNOWN,
             input.wholePack, input.basisConfirmed, input.basisDescription?.trim()?.takeIf(String::isNotBlank), input.validFrom,
-            input.validUntil, "EUR", previousId, key, now(), input.reason.trim()))
+            input.validUntil, "EUR", previousId, key, recordedAt, input.reason.trim()))
         result
     }
     suspend fun budget(key: String, input: BudgetInput, previousId: String?): String = db.withTransaction {
@@ -62,14 +63,16 @@ internal class ShoppingOperations(private val db: FoodDatabase, private val now:
         val hash = fingerprint("SHOPPING_MARK_1", scope.startsOn, scope.endsOn, scope.purchaseOn, scope.budgetId,
             input.versionId, input.offerId, input.checked, input.expectedSnapshot)
         replay(dao, key, hash)?.let { return@withTransaction it }
-        val reader = ShoppingReader(db, now)
+        // Revalidate the displayed quantity and bind the chosen offer to the same planning day.
+        val recordedAt = now()
+        val reader = ShoppingReader(db) { recordedAt }
         val current = reader.report(scope)
         val item = requireNotNull(current.items.find { it.need.versionId == input.versionId }) { "Für diese Artikelversion besteht kein aktueller Fehlbedarf im Ausschnitt." }
         require(item.snapshot == input.expectedSnapshot) { "Bedarf, Preis oder Listenstand wurde geändert. Aktuelle Vorschläge erneut prüfen." }
         require(input.offerId == null || item.alternatives.any { it.id == input.offerId }) { "Preisfassung passt nicht oder wurde inzwischen ersetzt." }
         val target = reader.report(scope, mapOf(input.versionId to input.offerId)).items.single { it.need.versionId == input.versionId }
         val previous = dao.shoppingMarks(scope.startsOn, scope.endsOn, scope.purchaseOn).filter { it.versionId == input.versionId }.maxByOrNull { it.revision }
-        dao.insertOperation(OperationEntity(key, "SHOPPING_MARK", hash, now(), key))
+        dao.insertOperation(OperationEntity(key, "SHOPPING_MARK", hash, recordedAt, key))
         dao.insertShoppingMark(ShoppingMarkEntity(key, input.versionId, scope.startsOn, scope.endsOn, scope.purchaseOn,
             input.offerId, input.checked, target.contentToken, (previous?.revision ?: 0) + 1, previous?.operationId))
         key

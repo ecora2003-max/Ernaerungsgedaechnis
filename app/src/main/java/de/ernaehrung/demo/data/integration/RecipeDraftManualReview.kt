@@ -1,5 +1,6 @@
 package de.ernaehrung.demo.data.integration
 
+import de.ernaehrung.demo.data.local.Amounts
 import de.ernaehrung.demo.data.local.BaseUnit
 import de.ernaehrung.demo.data.local.ProductVersionEntity
 import de.ernaehrung.demo.data.local.Quality
@@ -12,13 +13,24 @@ import de.ernaehrung.demo.data.integration.RecipeDraftHostGate as Gate
  * used as evidence. No FoodStore write or network call is possible here.
  */
 internal object RecipeDraftManualReview {
+    fun latestKnownVersionIds(catalog: List<ProductVersionEntity>, nowMillis: Long): Map<String, String?> =
+        catalog.groupBy { it.productId }.mapValues { (_, versions) ->
+            // A future-dated revision can neither displace a current row nor authorize itself.
+            val known = versions.filter { it.recordedAt in 0L..nowMillis }
+            val highest = known.maxOfOrNull { it.revision }
+            known.filter { it.revision == highest }.singleOrNull()?.id
+        }
+
+    data class MeasuredPieceMass(val versionId: String, val state: Gate.State, val milliGrams: Long)
+
     data class Choice(
         val versionId: String,
         val basis: Gate.Basis?,
         val state: Gate.State?,
         /** null means unknown; false requires an explicit negative user review. */
         val allergens: Map<String, Boolean?> = emptyMap(),
-        val diets: Map<String, Boolean?> = emptyMap()
+        val diets: Map<String, Boolean?> = emptyMap(),
+        val measuredPieceMass: MeasuredPieceMass? = null
     )
     data class Prepared(
         val request: Gate.Request,
@@ -73,13 +85,7 @@ internal object RecipeDraftManualReview {
         val diets = restrictions.filter { it.startsWith("DIET:") }
             .map { it.removePrefix("DIET:").uppercase() }.toSet()
         val byId = catalog.groupBy { it.id }
-        // Select the latest version known at this review instant. A future-dated
-        // revision must neither displace a currently valid row nor authorize itself.
-        val latestByProduct = catalog.groupBy { it.productId }.mapValues { (_, versions) ->
-            val known = versions.filter { it.recordedAt in 0L..nowMillis }
-            val highest = known.maxOfOrNull { it.revision }
-            known.filter { it.revision == highest }.singleOrNull()?.id
-        }
+        val latestByProduct = latestKnownVersionIds(catalog, nowMillis)
         val confirmations = linkedMapOf<String, RecipeCatalogEvidence.ConfirmedLine>()
         val reviewedStates = linkedMapOf<String, Gate.State>()
         val selectedVersionIds = mutableSetOf<String>()
@@ -114,10 +120,16 @@ internal object RecipeDraftManualReview {
                 "all confirmed diets need explicit per-line answers (unknown allowed)"
             }
             val state = requireNotNull(choice.state)
+            val measured = choice.measuredPieceMass
+            require(measured == null || (line.unit == Gate.UnitCode.PIECE &&
+                measured.versionId == version.id && measured.state == state &&
+                measured.milliGrams in 1..Amounts.MAX)) {
+                "piece mass must match the reviewed version and state"
+            }
             confirmations[line.foodTypeId] = RecipeCatalogEvidence.ConfirmedLine(
                 line.foodTypeId, version.id, version.revision, version.recordedAt,
                 nowMillis, version.baseUnit, choice.basis, state, choice.allergens.toMap(),
-                diets = choice.diets.toMap()
+                pieceMassMilliGrams = measured?.milliGrams, diets = choice.diets.toMap()
             )
             reviewedStates[line.foodTypeId] = state
         }

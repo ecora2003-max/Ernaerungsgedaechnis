@@ -219,10 +219,12 @@ class LocalDataScreenTest {
         field("Mahlzeit / Beschreibung", "Mittag"); field("Gegessene Menge in g", "50")
         tap("Tatsächlich gegessen · lokal speichern"); tap("Verzehr lokal buchen"); saved(model); waitDay(model, 1)
         rule.onNodeWithTag("day_ENERGY").assertTextContains("62,5 kcal", substring = true)
+        rule.onNodeWithTag("active_meal_count").assertTextEquals("1 aktiver Verzehr")
         val firstMeal = model.daily.value.report!!.meals.single().event.id
         tap("Neuen Vorgang beginnen")
         field("Mahlzeit / Beschreibung", "Unterwegs"); field("Gegessene Menge in g", "")
         tap("Tatsächlich gegessen · lokal speichern"); tap("Verzehr lokal buchen"); saved(model); waitDay(model, 2)
+        rule.onNodeWithTag("active_meal_count").assertTextEquals("2 aktive Verzehre")
         rule.onNodeWithTag("day_ENERGY").assertTextContains("Teilsumme: 62,5 kcal", substring = true)
         tap("Neuen Vorgang beginnen"); tap("Erfassung als vollständig bestätigen")
         rule.onNodeWithTag("confirm_day_status").assertIsNotEnabled()
@@ -538,6 +540,8 @@ class LocalDataScreenTest {
         rule.onNodeWithTag("shopping_total").assertTextEquals("Voraussichtliche Gesamtkosten: 3,98 €")
         assertEquals(98L, model.shopping.value.report!!.budget.knownCostsOverLimitCents)
         assertEquals(null, model.shopping.value.report!!.budget.remainingBudgetCents)
+        rule.onNodeWithTag("shopping_budget_excess").assertTextContains("mindestens 0,98 €", substring = true)
+        rule.onNodeWithTag("shopping_budget_expense_status").assertTextContains("nicht vollständig abgeglichen", substring = true)
         rule.onNodeWithTag("shopping_cost_$version").performScrollTo(); capture("local-shopping-small-large-text")
         runBlocking {
             val dao = database.foodDao(); val price = dao.prices().single()
@@ -716,6 +720,10 @@ class LocalDataScreenTest {
         choose("Budget für Einkaufsvergleich", budget); tap("Einkaufsliste anzeigen")
         rule.waitUntil(15_000) { rule.waitForIdle(); model.shopping.value.report?.budget?.remainingBudgetCents == 200L }
         rule.onNodeWithTag("shopping_budget_remaining").assertTextEquals("Verbleibendes Budget: 2,00 €")
+        rule.onNodeWithTag("shopping_budget_expense_status").assertTextEquals("Ausgaben bis 2026-10-30 vollständig abgeglichen.")
+        tap("Budgetobergrenze speichern")
+        rule.onNodeWithTag("shopping_budget_editor_note").assertTextContains("wenn der Erfassungsstatus aktuell bestätigt ist", substring = true)
+        rule.onNodeWithText("Bereits bezahlte Ausgaben sind noch nicht vollständig abgeglichen", substring = true).assertDoesNotExist()
         tap("Neuen Vorgang beginnen"); tap("Käufe")
         rule.waitUntil(15_000) { rule.waitForIdle(); model.expenses.value.report?.purchases?.size == 1 }
         tap("Fehlerhafte Buchung prüfen · Kaufbuchung paid")
@@ -723,6 +731,11 @@ class LocalDataScreenTest {
         tap("Fehlerhafte Buchung ausdrücklich stornieren paid"); tap("Kaufbuchung stornieren paid"); saved(model)
         rule.waitUntil(15_000) { rule.waitForIdle(); model.expenses.value.report?.staleConfirmation == true }
         rule.onNodeWithTag("expense_total").assertTextEquals("Vollständig abgeglichene Ausgaben: Ungeklärt")
+        tap("Einkauf")
+        rule.waitUntil(15_000) { rule.waitForIdle(); model.shopping.value.report?.budget?.remainingBudgetCents == null }
+        rule.onNodeWithTag("shopping_budget_expense_status").assertTextContains("nicht vollständig abgeglichen", substring = true)
+        rule.onNodeWithTag("shopping_budget_remaining").assertTextContains("ungeklärt", substring = true)
+        tap("Käufe")
         tap("Neuen Vorgang beginnen"); tap("Ausgaben vollständig abgleichen / wieder öffnen")
         tap("Alle Ausgaben im angezeigten Zeitraum vollständig erfasst und geprüft")
         field("Grund des Ausgabenabgleichs", "Nach Testkorrektur vollständig geprüft")
@@ -730,10 +743,37 @@ class LocalDataScreenTest {
         rule.waitUntil(15_000) { rule.waitForIdle(); model.expenses.value.report?.complete == true }
         tap("Einkauf"); rule.waitUntil(15_000) { rule.waitForIdle(); model.shopping.value.report?.budget?.remainingBudgetCents == 1000L }
         rule.onNodeWithTag("shopping_budget_remaining").assertTextEquals("Verbleibendes Budget: 10,00 €")
+        rule.onNodeWithTag("shopping_budget_expense_status").assertTextEquals("Ausgaben bis 2026-10-30 vollständig abgeglichen.")
         runBlocking {
             assertEquals(1, database.foodDao().purchases().size); assertTrue(database.foodDao().planningBatches().isEmpty())
             assertTrue(database.foodDao().reversal("paid") != null)
         }
+    }
+
+    @Test fun unsupportedAppliedWindowOffersExplicitSelectionWithoutInventingAWeek() {
+        val database = database(); db = database
+        val model = mount(database, now = java.time.Instant.parse("2026-10-30T12:00:00Z").toEpochMilli())
+        val start = "2026-10-30"
+        model.showPlanning(start, 3L)
+        tap("Planung")
+        rule.waitUntil(15_000) { rule.waitForIdle(); model.planning.value.report?.endsOn == "2026-11-01" }
+        rule.onNodeWithTag("planning_applied_scope").assertTextContains("2026-10-30 bis 2026-11-01", substring = true)
+        rule.onNodeWithText("Zeitraum auswählen.").assertExists()
+        rule.onNodeWithTag("Planungszeitraum anzeigen").assertDoesNotExist()
+        rule.onNodeWithTag("plan_horizon_7 Tage").assertIsNotSelected()
+        tap("7 Tage"); tap("Planungszeitraum anzeigen")
+        rule.waitUntil(15_000) { rule.waitForIdle(); model.planning.value.report?.endsOn == "2026-11-05" }
+
+        model.showShopping(start, 2L, start, null)
+        tap("Einkauf")
+        rule.waitUntil(15_000) { rule.waitForIdle(); model.shopping.value.report?.scope?.endsOn == "2026-10-31" }
+        rule.onNodeWithTag("shopping_applied_scope").assertTextContains("2026-10-30–2026-10-31", substring = true)
+        rule.onNodeWithText("Zeitraum auswählen.").assertExists()
+        rule.onNodeWithTag("Einkaufsliste anzeigen").assertDoesNotExist()
+        rule.onNodeWithTag("shopping_horizon_7 Tage").assertIsNotSelected()
+        tap("7 Tage"); tap("Einkaufsliste anzeigen")
+        rule.waitUntil(15_000) { rule.waitForIdle(); model.shopping.value.report?.scope?.endsOn == "2026-11-05" }
+        runBlocking { assertEquals(0, database.foodDao().operationCount()) }
     }
 
     private fun capture(name: String) = rule.runOnUiThread {

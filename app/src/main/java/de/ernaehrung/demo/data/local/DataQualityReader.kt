@@ -16,8 +16,11 @@ internal enum class DataQualityTarget(val label: String) {
     PURCHASES("Bezahlte Käufe prüfen"), STOCK("Lager und Ereignisse prüfen"),
     NUTRITION("Diesen Ernährungstag prüfen"), KITCHEN("Rezeptfassung prüfen")
 }
+data class RecipeIngredientTarget(val recipeVersionId: String, val position: Int)
+
 internal data class DataQualityIssue(val id: String, val category: DataQualityCategory, val title: String,
-    val details: List<String>, val reference: String, val target: DataQualityTarget, val argument: String? = null)
+    val details: List<String>, val reference: String, val target: DataQualityTarget, val argument: String? = null,
+    val ingredient: RecipeIngredientTarget? = null)
 internal data class DataQualitySnapshot(val checkedOn: String, val products: Int, val activeBatches: Int,
     val knownDays: Int, val issues: List<DataQualityIssue>)
 
@@ -150,12 +153,16 @@ internal class DataQualityReader(private val db: FoodDatabase, private val now: 
                     })
                     val missing = Nutrient.entries.filter { n -> day.meals.any { !it.nutrition[n].complete } }
                     if (missing.isNotEmpty()) add("Ungeklärte Beiträge: ${missing.joinToString { it.label }}")
-                    add("${day.meals.size} tatsächlich erfasste Verzehre; Pläne zählen nicht als Zufuhr.")
+                    if (day.meals.any { it.event.productVersionId == null }) add("Mindestens einer Mahlzeit ist kein Artikel zugeordnet.")
+                    val count = if (day.meals.size == 1) "1 tatsächlich erfasster Verzehr" else "${day.meals.size} tatsächlich erfasste Verzehre"
+                    add("$count; Pläne zählen nicht als Zufuhr.")
                 }, date, DataQualityTarget.NUTRITION, date)
             day.meals.filter { it.event.amount == null || it.event.amount <= 0 }.forEach { meal ->
+                val title = if (meal.event.productVersionId == null) meal.event.meal else meal.productName
                 issues += DataQualityIssue("meal-amount:${meal.event.id}", DataQualityCategory.QUANTITY,
-                    "${meal.productName} · $date", listOf(if (meal.event.amount == null) "Verzehrmenge unbekannt" else "Verzehrmenge ohne positive Berechnungsbasis",
-                        "${meal.event.source.label} · ${meal.event.quality.label}; ursprüngliche Version ${meal.event.productVersionId}"),
+                    "$title · $date", listOf(if (meal.event.amount == null) "Verzehrmenge unbekannt" else "Verzehrmenge ohne positive Berechnungsbasis",
+                        listOf(meal.event.source.label, meal.event.quality.label,
+                            meal.event.productVersionId?.let { "Ursprüngliche Version $it" } ?: "Kein Artikel zugeordnet").joinToString(" · ")),
                     meal.event.id, DataQualityTarget.NUTRITION, date)
             }
         }
@@ -169,7 +176,8 @@ internal class DataQualityReader(private val db: FoodDatabase, private val now: 
                 }
                 if (missing.isNotEmpty()) issues += DataQualityIssue("ingredient:${recipe.id}:${ingredient.position}", DataQualityCategory.QUANTITY,
                     "${recipe.name} · ${product?.name ?: "Zutat"}", missing + "Rezeptversion ${recipe.revision}; keine geschätzte Umrechnung.",
-                    "${recipe.id} / ${ingredient.position}", DataQualityTarget.KITCHEN)
+                    "${recipe.id} / ${ingredient.position}", DataQualityTarget.KITCHEN,
+                    ingredient = RecipeIngredientTarget(recipe.id, ingredient.position))
             }
         }
         DataQualitySnapshot(today, current.size, activeBatches.size, dates.size,

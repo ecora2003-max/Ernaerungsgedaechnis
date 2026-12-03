@@ -1,5 +1,6 @@
 package de.ernaehrung.demo.ui.screens
 
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,11 +16,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.withStarted
 import de.ernaehrung.demo.data.integration.RecipeOfflineDraftGenerator
@@ -28,6 +33,8 @@ import de.ernaehrung.demo.data.integration.RecipeOfflineAllergenEvidence
 import de.ernaehrung.demo.data.integration.RecipeDraftManualReview
 import de.ernaehrung.demo.data.integration.RecipeDraftV1Import
 import de.ernaehrung.demo.data.integration.RecipeDraftHostGate as Gate
+import de.ernaehrung.demo.data.local.Amounts
+import de.ernaehrung.demo.data.local.BaseUnit
 import de.ernaehrung.demo.data.local.ProductVersionEntity
 import de.ernaehrung.demo.data.local.RecipeDraftEvidenceForm
 import de.ernaehrung.demo.data.local.RecipeDraftEncryptedEvidenceCheckpoint
@@ -46,6 +53,11 @@ import kotlinx.coroutines.withContext
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.util.UUID
+
+private sealed class CheckpointRestore(val revision: Long) {
+    class Json(revision: Long) : CheckpointRestore(revision)
+    class Evidence(revision: Long, val catalog: List<ProductVersionEntity>) : CheckpointRestore(revision)
+}
 
 @Composable
 private fun DraftWarnings(warnings: List<String>) {
@@ -134,6 +146,7 @@ internal fun RecipeDraftImportPanel(
     var versionIds by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var bases by remember { mutableStateOf<Map<String, Gate.Basis>>(emptyMap()) }
     var states by remember { mutableStateOf<Map<String, Gate.State>>(emptyMap()) }
+    var pieceMassText by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var allergenAnswers by remember { mutableStateOf<Map<Pair<String, String>, Boolean?>>(emptyMap()) }
     var dietAnswers by remember { mutableStateOf<Map<Pair<String, String>, Boolean?>>(emptyMap()) }
     var restrictionsText by remember { mutableStateOf("") }
@@ -146,6 +159,12 @@ internal fun RecipeDraftImportPanel(
         reviewed = false
         onInvalidate()
     }
+    fun clearProductChoices() {
+        versionIds = emptyMap()
+        bases = emptyMap()
+        states = emptyMap()
+        pieceMassText = emptyMap()
+    }
     fun invalidateGeneratedDraft() {
         // A new serving count or exclusion must not retain an old JSON
         // preview, evidence checkpoint or pending FoodStore consent.
@@ -155,7 +174,7 @@ internal fun RecipeDraftImportPanel(
         json = ""
         imported = null
         reviewed = false
-        versionIds = emptyMap(); bases = emptyMap(); states = emptyMap()
+        clearProductChoices()
         allergenAnswers = emptyMap(); dietAnswers = emptyMap(); restrictionsText = ""
         rankingHint = null
         error = null
@@ -227,7 +246,7 @@ internal fun RecipeDraftImportPanel(
             rankingReviewed = false
             rankingHint = null
             imported = null
-            versionIds = emptyMap(); bases = emptyMap(); states = emptyMap()
+            clearProductChoices()
             allergenAnswers = emptyMap(); dietAnswers = emptyMap(); restrictionsText = ""; reviewed = false
             evidenceCheckpoint.discard()
         }
@@ -273,6 +292,7 @@ internal fun RecipeDraftImportPanel(
             restrictions = effectiveOfflineRestrictions,
             preferences = requestPreferences.getOrNull(), flags = selectedFlags,
             typedContext = if (selectedNeedsContext) boundContext else null,
+            recheckForReply = contextState.recheckForReply,
             editingEnabled = editingEnabled,
             onResponse = { raw, inspected ->
                 // A discard or edit can precede the frame that disposes or updates the AI panel.
@@ -280,7 +300,7 @@ internal fun RecipeDraftImportPanel(
                 checkpoint.discard()
                 evidenceCheckpoint.discard()
                 invalidate()
-                versionIds = emptyMap(); bases = emptyMap(); states = emptyMap()
+                clearProductChoices()
                 allergenAnswers = emptyMap(); dietAnswers = emptyMap()
                 restrictionsText = offlineRestrictionsText
                 json = raw; imported = inspected; error = null
@@ -288,11 +308,53 @@ internal fun RecipeDraftImportPanel(
         ) }
 
         Text("Ohne ausdrückliche Aktion wird kein JSON gespeichert. Optional nur JSON für 24 Stunden verschlüsselt im privaten No-Backup-Speicher ablegen; Katalog-, Zustands- und Allergennachweise werden nie übernommen und müssen erneut geprüft werden.")
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        var pendingRestore by remember(checkpoint, evidenceCheckpoint, lifecycle, recordedDigest, personalRestrictionsBinding, personalRestrictionsReady) {
+            mutableStateOf<CheckpointRestore?>(null)
+        }
+        val activeRestore = pendingRestore?.takeIf { it.revision == draftRevision }
+        val restore = activeRestore as? CheckpointRestore.Json
+        val latestCatalog by rememberUpdatedState(catalog)
+        fun isRestoreCurrent(request: CheckpointRestore) = pendingRestore === request &&
+            draftRevision == request.revision && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+            (request !is CheckpointRestore.Evidence || latestCatalog == request.catalog)
+        LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+            if (pendingRestore?.revision == draftRevision) {
+                pendingRestore = null
+                error = "Laden unterbrochen. Zur Wiederherstellung erneut laden."
+            }
+        }
+        if (restore != null) LaunchedEffect(restore) {
+            try {
+                if (!isRestoreCurrent(restore)) return@LaunchedEffect
+                val saved = try {
+                    withContext(Dispatchers.IO) { checkpoint.load() }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+                if (!isRestoreCurrent(restore)) return@LaunchedEffect
+                if (saved == null) {
+                    error = "Kein gültiger verschlüsselter Entwurf vorhanden."
+                } else {
+                    invalidate()
+                    json = saved
+                    imported = null
+                    clearProductChoices()
+                    allergenAnswers = emptyMap(); dietAnswers = emptyMap(); restrictionsText = ""; reviewed = false
+                    error = "JSON wiederhergestellt. Alle Nachweise neu prüfen und erneut ausdrücklich bestätigen."
+                }
+            } finally {
+                if (pendingRestore === restore) pendingRestore = null
+            }
+        }
         Column {
             Button(
                 enabled = json.isNotBlank(),
                 modifier = Modifier.testTag("recipe_draft_encrypted_save"),
                 onClick = {
+                    pendingRestore = null
                     try {
                         checkpoint.save(json)
                         error = "JSON verschlüsselt vorgemerkt (maximal 24 Stunden). Kein Prüfbeleg und keine Bestätigung."
@@ -302,21 +364,15 @@ internal fun RecipeDraftImportPanel(
                 }
             ) { Text("JSON verschlüsselt merken") }
             Button(
+                enabled = restore == null,
                 modifier = Modifier.testTag("recipe_draft_encrypted_restore"),
                 onClick = {
-                    val saved = checkpoint.load()
-                    if (saved == null) {
-                        error = "Kein gültiger verschlüsselter Entwurf vorhanden."
-                    } else {
-                        invalidate()
-                        json = saved
-                        imported = null
-                        versionIds = emptyMap(); bases = emptyMap(); states = emptyMap()
-                        allergenAnswers = emptyMap(); dietAnswers = emptyMap(); restrictionsText = ""; reviewed = false
-                        error = "JSON wiederhergestellt. Alle Nachweise neu prüfen und erneut ausdrücklich bestätigen."
+                    if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                        error = null
+                        pendingRestore = CheckpointRestore.Json(draftRevision)
                     }
                 }
-            ) { Text("Gemerkten JSON-Entwurf laden") }
+            ) { Text(if (restore != null) "Gemerkter JSON-Entwurf wird geladen …" else "Gemerkten JSON-Entwurf laden") }
         }
         Button(
             onClick = {
@@ -324,7 +380,7 @@ internal fun RecipeDraftImportPanel(
                 json = ""
                 imported = null
                 error = null
-                versionIds = emptyMap(); bases = emptyMap(); states = emptyMap()
+                clearProductChoices()
                 allergenAnswers = emptyMap(); dietAnswers = emptyMap(); restrictionsText = ""
                 checkpoint.discard()
                 evidenceCheckpoint.discard()
@@ -339,6 +395,7 @@ internal fun RecipeDraftImportPanel(
                 // Reject oversized input without changing the current draft, revoking
                 // its pending review or deleting an explicitly saved checkpoint.
                 if (next.length > 262_144) {
+                    pendingRestore = null
                     error = "JSON zu groß (maximal 262144 Zeichen)."
                 } else if (next != json) {
                     checkpoint.discard()
@@ -348,7 +405,7 @@ internal fun RecipeDraftImportPanel(
                     invalidate()
                     imported = null
                     error = null
-                    versionIds = emptyMap(); bases = emptyMap(); states = emptyMap()
+                    clearProductChoices()
                     allergenAnswers = emptyMap(); dietAnswers = emptyMap(); restrictionsText = ""
                     json = next
                 }
@@ -357,7 +414,6 @@ internal fun RecipeDraftImportPanel(
             label = { Text("recipe.draft v1 JSON einfügen") },
             minLines = 3, maxLines = 6
         )
-        val lifecycle = LocalLifecycleOwner.current.lifecycle
         var manualInspection by remember(lifecycle, recordedDigest, personalRestrictionsBinding, personalRestrictionsReady) {
             mutableStateOf<Long?>(null)
         }
@@ -526,7 +582,7 @@ internal fun RecipeDraftImportPanel(
                     checkpoint.discard()
                     evidenceCheckpoint.discard()
                     invalidate()
-                    versionIds = emptyMap(); bases = emptyMap(); states = emptyMap()
+                    clearProductChoices()
                     allergenAnswers = emptyMap(); dietAnswers = emptyMap(); restrictionsText = offlineRestrictionsText; reviewed = false
                     json = generated
                     imported = checked
@@ -543,7 +599,8 @@ internal fun RecipeDraftImportPanel(
         imported?.let { parsed ->
             val draft = parsed.draft
             Text("Entwurf: ${draft.title} · ${draft.portions} Soll-Portionen")
-            Text("Entwurfs-ID: ${parsed.draftId} · ${draft.lines.size} Zutaten")
+            val ingredientCount = if (draft.lines.size == 1) "1 Zutat" else "${draft.lines.size} Zutaten"
+            Text("Entwurfs-ID: ${parsed.draftId} · $ingredientCount")
             DraftWarnings(parsed.unverifiedWarnings)
             val contextRequested = draft.flags.considerStock || draft.flags.considerShopping ||
                 draft.flags.considerOffers
@@ -576,6 +633,7 @@ internal fun RecipeDraftImportPanel(
             Button(
                 modifier = Modifier.testTag("recipe_draft_evidence_save"),
                 onClick = {
+                    pendingRestore = null
                     try {
                         evidenceCheckpoint.save(RecipeDraftEvidenceForm(
                             recipeDraftEvidenceDigest(json), versionIds,
@@ -589,25 +647,37 @@ internal fun RecipeDraftImportPanel(
                     }
                 }
             ) { Text("Unbestätigtes Prüf-Formular verschlüsselt merken") }
-            Button(
-                modifier = Modifier.testTag("recipe_draft_evidence_restore"),
-                onClick = {
-                    val saved = evidenceCheckpoint.load()
-                    if (saved == null || saved.draftHash != recipeDraftEvidenceDigest(json)) {
+            val evidenceRestore = (activeRestore as? CheckpointRestore.Evidence)?.takeIf { it.catalog == catalog }
+            if (evidenceRestore != null) LaunchedEffect(evidenceRestore) {
+                try {
+                    if (!isRestoreCurrent(evidenceRestore)) return@LaunchedEffect
+                    val raw = json
+                    val catalogSnapshot = evidenceRestore.catalog
+                    val saved = withContext(Dispatchers.IO) {
+                        val form = evidenceCheckpoint.load()?.takeIf { it.draftHash == recipeDraftEvidenceDigest(raw) }
+                            ?: return@withContext null
+                        val latest = RecipeDraftManualReview.latestKnownVersionIds(catalogSnapshot, System.currentTimeMillis())
+                        val byId = catalogSnapshot.groupBy { it.id }
+                        val foods = draft.lines.map { it.foodTypeId }.toSet()
+                        val versions = form.versionIds.filter { (food, id) ->
+                            val row = byId[id]?.singleOrNull()
+                            food in foods && row != null && row.productId.isNotBlank() && row.revision > 0 &&
+                                latest[row.productId] == id && row.source != Source.DEMO &&
+                                row.quality in setOf(Quality.CONFIRMED, Quality.SOURCED)
+                        }
+                        // Product-specific answers must not outlive the version for which they were entered.
+                        val obsolete = form.versionIds.keys - versions.keys
+                        form.copy(versionIds = versions, bases = form.bases - obsolete, states = form.states - obsolete,
+                            allergens = form.allergens.filterKeys { it.first !in obsolete },
+                            diets = form.diets.filterKeys { it.first !in obsolete })
+                    }
+                    if (!isRestoreCurrent(evidenceRestore)) return@LaunchedEffect
+                    if (saved == null) {
                         error = "Kein gültiges Formular für genau diesen JSON-Entwurf vorhanden."
                     } else {
-                        // Never trust saved product identities. Re-resolve current,
-                        // non-demo latest versions and require a NEW manual gesture.
                         val ids = draft.lines.map { it.foodTypeId }.toSet()
-                        val latest = eligible.groupBy { it.productId }.mapValues { (_, rows) ->
-                            rows.filter { it.revision == rows.maxOf { row -> row.revision } }
-                                .singleOrNull()?.id
-                        }
-                        versionIds = saved.versionIds.filter { (food, version) ->
-                            food in ids && eligible.any {
-                                it.id == version && latest[it.productId] == version
-                            }
-                        }
+                        pieceMassText = emptyMap()
+                        versionIds = saved.versionIds
                         bases = saved.bases.mapNotNull { (food, basis) ->
                             val line = draft.lines.singleOrNull { it.foodTypeId == food }
                             if (line != null && basis == line.basis.name &&
@@ -634,8 +704,24 @@ internal fun RecipeDraftImportPanel(
                         invalidate()
                         error = "Formular nur als unbestätigte Eingabe geladen. Alle Nachweise und aktuellen Versionen erneut prüfen; neue Bestätigung erforderlich."
                     }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    if (isRestoreCurrent(evidenceRestore)) error = "Formular konnte nicht geladen werden."
+                } finally {
+                    if (pendingRestore === evidenceRestore) pendingRestore = null
                 }
-            ) { Text("Unbestätigtes Prüf-Formular laden") }
+            }
+            Button(
+                enabled = evidenceRestore == null,
+                modifier = Modifier.testTag("recipe_draft_evidence_restore"),
+                onClick = {
+                    if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                        error = null
+                        pendingRestore = CheckpointRestore.Evidence(draftRevision, catalog)
+                    }
+                }
+            ) { Text(if (evidenceRestore != null) "Prüf-Formular wird geladen …" else "Unbestätigtes Prüf-Formular laden") }
             draft.lines.forEach { line ->
                 Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)
                     .testTag("recipe_draft_line_${line.foodTypeId}")) {
@@ -653,6 +739,7 @@ internal fun RecipeDraftImportPanel(
                             // silently follow a different catalog selection.
                             bases = bases - line.foodTypeId
                             states = states - line.foodTypeId
+                            pieceMassText = pieceMassText - line.foodTypeId
                             allergenAnswers = allergenAnswers.filterKeys { it.first != line.foodTypeId }
                             dietAnswers = dietAnswers.filterKeys { it.first != line.foodTypeId }
                         }
@@ -664,6 +751,7 @@ internal fun RecipeDraftImportPanel(
                         "recipe_draft_basis_${line.foodTypeId}_") { selected ->
                         evidenceCheckpoint.discard()
                         invalidate()
+                        if (selected != bases[line.foodTypeId]?.name) pieceMassText = pieceMassText - line.foodTypeId
                         bases = if (selected == "Ungeprüft") bases - line.foodTypeId
                         else bases + (line.foodTypeId to line.basis)
                     }
@@ -673,8 +761,34 @@ internal fun RecipeDraftImportPanel(
                         "recipe_draft_state_${line.foodTypeId}_") { selected ->
                         evidenceCheckpoint.discard()
                         invalidate()
+                        if (selected != states[line.foodTypeId]?.name) pieceMassText = pieceMassText - line.foodTypeId
                         states = if (selected == "Ungeprüft") states - line.foodTypeId
                         else states + (line.foodTypeId to Gate.State.valueOf(selected))
+                    }
+                    if (line.unit == Gate.UnitCode.PIECE) {
+                        val food = line.foodTypeId
+                        val text = pieceMassText[food].orEmpty()
+                        val gramVersion = eligible.any { it.id == versionIds[food] && it.baseUnit == BaseUnit.GRAM }
+                        val invalid = text.isNotEmpty() && runCatching { Amounts.parse(text) }.isFailure
+                        OutlinedTextField(
+                            value = text, onValueChange = { next ->
+                                evidenceCheckpoint.discard()
+                                invalidate()
+                                if (next.length > 32) {
+                                    pieceMassText = pieceMassText - food
+                                    error = "Stückgewicht zu lang. Bitte die gewogene Grammzahl erneut eingeben."
+                                } else {
+                                    pieceMassText = pieceMassText + (food to next)
+                                }
+                            },
+                            enabled = gramVersion && bases[food] == Gate.Basis.PIECE && states[food] != null,
+                            label = { Text("Gewogenes Gewicht je Stück (g)") },
+                            supportingText = { Text(if (invalid) "Positive Grammzahl mit höchstens drei Nachkommastellen eingeben."
+                                else "Für die gewählte Produktversion und den geprüften Zustand wiegen. Bei unbekanntem Gewicht leer lassen. Nach dem Laden erneut eingeben.") },
+                            singleLine = true, isError = invalid,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.fillMaxWidth().testTag("recipe_draft_piece_mass_$food")
+                        )
                     }
                     allergens.forEach { allergen ->
                         val key = line.foodTypeId to allergen
@@ -741,6 +855,12 @@ internal fun RecipeDraftImportPanel(
                                 },
                                 diets.associateWith { diet ->
                                     dietAnswers[line.foodTypeId to diet]
+                                },
+                                measuredPieceMass = pieceMassText[line.foodTypeId]?.takeIf(String::isNotEmpty)?.let { raw ->
+                                    val mass = runCatching { Amounts.parse(raw) }.getOrNull()
+                                        ?: throw IllegalArgumentException("invalid measured piece mass")
+                                    RecipeDraftManualReview.MeasuredPieceMass(versionIds.getValue(line.foodTypeId),
+                                        requireNotNull(states[line.foodTypeId]), mass)
                                 }
                             )
                         }
@@ -764,6 +884,8 @@ internal fun RecipeDraftImportPanel(
                                 "Allergenprüfung unvollständig. Jeden erfassten Ausschluss für jede Zutat separat beantworten."
                             "all confirmed diets need explicit per-line answers (unknown allowed)" ->
                                 "Ernährungsform unvollständig geprüft. Jede Vorgabe für jede Produktversion separat beantworten."
+                            "invalid measured piece mass", "piece mass must match the reviewed version and state" ->
+                                "Stückgewicht prüfen. Die gewogene Grammzahl muss zur gewählten Produktversion und zum Zustand passen."
                             "duplicate product version" ->
                                 "Dieselbe Produktversion wurde mehreren unterschiedlichen Zutaten zugeordnet. Zuordnung korrigieren."
                             "manual review of stale draft", "manual review predates draft creation" ->

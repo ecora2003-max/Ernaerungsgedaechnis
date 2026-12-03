@@ -35,6 +35,38 @@ data class ConsumptionInput(val versionId: String, val date: String, val meal: S
     val allocations: List<Allocation> = emptyList(), val occurredAt: Long? = null,
     val quality: Quality = Quality.UNKNOWN, val note: String? = null)
 
+internal data class ReportedMealInput(val date: String, val meal: String, val amount: Long? = null,
+    val reportedUnit: BaseUnit? = null, val occurredAt: Long? = null, val quality: Quality = Quality.UNKNOWN,
+    val note: String? = null) {
+    fun unidentifiedFingerprint(): String {
+        require(meal.isNotBlank() && (amount == null) == (reportedUnit == null)) { "Beschreibung und gültige Mengenbasis erforderlich." }
+        amount?.let(Amounts::positive)
+        return WriteRules.fingerprint("UNIDENTIFIED_CONSUMPTION_V1", date, meal.trim(), amount, reportedUnit,
+            occurredAt, quality, note)
+    }
+
+    fun requireRecordedTime(recordedAt: Long) {
+        require(recordedAt >= 0L) { "Ungültiger Verzehrbuchungszeitpunkt." }
+        WriteRules.actualDate(date, recordedAt)
+        occurredAt?.let { occurred ->
+            require(occurred in 0L..recordedAt) {
+                "Tatsächlicher Verzehrzeitpunkt liegt außerhalb der gültigen Vergangenheit."
+            }
+            // The optional physical instant and the confirmed event day describe
+            // the same consumption. Resolve in Berlin, never the device timezone.
+            // Reject a mismatched day before creating any operation or movement.
+            require(java.time.Instant.ofEpochMilli(occurred)
+                .atZone(java.time.ZoneId.of("Europe/Berlin"))
+                .toLocalDate().toString() == date) {
+                "Verzehrzeitpunkt und bestätigter Berliner Ereignistag widersprechen sich."
+            }
+        }
+    }
+}
+
+private fun ConsumptionInput.reportedMeal() = ReportedMealInput(date, meal, amount,
+    occurredAt = occurredAt, quality = quality, note = note)
+
 /** Single application write boundary. Exceptions roll back every effect, including operation IDs. */
 class FoodStore(private val db: FoodDatabase, private val now: () -> Long = System::currentTimeMillis) {
     private var actionProofVerifier: RecipeActionProofVerifier = AndroidRecipeActionProof
@@ -249,9 +281,12 @@ class FoodStore(private val db: FoodDatabase, private val now: () -> Long = Syst
         requireValidRecipeDraftSaveKey(key)
         val actionAt = now()
         require(actionAt >= 0L) { "Ungültiger Rezeptbestätigungszeitpunkt." }
+        val consentKind = "RECIPE_DRAFT_ATTESTED_CONSENT_V1"
+        val consentKey = recipeDraftConsentKey(key)
+        val previous = dao.operation(consentKey)
         val current = reviewRecipeDraftV1InTransaction(json, request, confirmations,
             reviewedStates, context, trustedContextSnapshotAt,
-            requireNonFutureDraft = true, trustedNow = actionAt)
+            requireNonFutureDraft = true, trustedNow = actionAt, replayingRecordedOperation = previous?.kind == consentKind)
         require(current.status ==
             de.ernaehrung.demo.data.integration.RecipeDraftHostGate.Status.READY_FOR_EXPLICIT_SAVE &&
             current.input != null &&
@@ -270,10 +305,7 @@ class FoodStore(private val db: FoodDatabase, private val now: () -> Long = Syst
             actionProofVerifier.verify(actionProof, key, actionDigest, actionAt)) {
             "Gerätegebundene Rezeptaktion fehlt, ist ungültig oder abgelaufen."
         }
-        val consentKind = "RECIPE_DRAFT_ATTESTED_CONSENT_V1"
-        val consentKey = recipeDraftConsentKey(key)
         val hash = recipeDraftConsentFingerprint(key, digest, current.personalRestrictionsBinding)
-        val previous = dao.operation(consentKey)
         // The opaque save key shares the global operation namespace. A product,
         // purchase or other operation using that key must never be promoted to
         // a recipe approval merely because its prefixed consent key is unused.
@@ -420,9 +452,10 @@ class FoodStore(private val db: FoodDatabase, private val now: () -> Long = Syst
         requireValidRecipeDraftSaveKey(key)
         val saveAt = now()
         require(saveAt >= 0L) { "Ungültiger Rezept-Speicherzeitpunkt." }
+        val existingSaveOperation = dao.operation(key)
         val current = reviewRecipeDraftV1InTransaction(json, request, confirmations,
             reviewedStates, context, trustedContextSnapshotAt,
-            requireNonFutureDraft = true, trustedNow = saveAt)
+            requireNonFutureDraft = true, trustedNow = saveAt, replayingRecordedOperation = existingSaveOperation?.kind == "RECIPE")
         require(current.status ==
             de.ernaehrung.demo.data.integration.RecipeDraftHostGate.Status.READY_FOR_EXPLICIT_SAVE &&
             current.input != null &&
@@ -449,7 +482,6 @@ class FoodStore(private val db: FoodDatabase, private val now: () -> Long = Syst
         // actually follows this consent and points to a persisted recipe version.
         // Otherwise KitchenOperations' idempotent replay could return an orphan
         // version or a recipe recorded before the alleged authorization.
-        val existingSaveOperation = dao.operation(key)
         require(recipeDraftSaveOperationCompatible(existingSaveOperation, consent.recordedAt, saveAt)) {
             "Rezeptvorgang liegt vor der Bestätigung oder verweist auf fehlende Rezeptversion."
         }
@@ -489,6 +521,7 @@ class FoodStore(private val db: FoodDatabase, private val now: () -> Long = Syst
         trustedContextSnapshotAt: java.time.OffsetDateTime?,
         requireNonFutureDraft: Boolean = false,
         trustedNow: Long = now(),
+        replayingRecordedOperation: Boolean = false,
         offersScope: RecipeAuthorizedOffersReader.Scope? = null,
         offersReader: RecipeAuthorizedOffersReader? = null
     ): de.ernaehrung.demo.data.integration.RecipeDraftHostGate.Review {
@@ -529,13 +562,17 @@ class FoodStore(private val db: FoodDatabase, private val now: () -> Long = Syst
         // typed content. Keep the original timestamp only for content comparison:
         // the fresh read's revision and rows must match, and review expires in 5 min.
         // Other active sources and user-action provenance still cannot authorize save.
+        // Existing operations still undergo the original content, age, consent and fingerprint checks.
+        val localDayValid = replayingRecordedOperation || context?.contentBinding?.let {
+            AppCalendar.today(it.snapshotAt) == AppCalendar.today(clock.toInstant())
+        } == true
         if (request.flags.considerStock) {
             val binding = context?.contentBinding
             val original = context?.stock as?
                 de.ernaehrung.demo.data.integration.RecipeContextContentBinding.Snapshot
             val fresh = RecipeRoomStockSnapshotReader(dao)
                 .read(java.time.Instant.ofEpochMilli(trustedNow))
-            val ageValid = binding != null && fresh != null &&
+            val ageValid = localDayValid && binding != null && fresh != null &&
                 recipeContextSnapshotFresh(binding.snapshotAt, fresh.capturedAt)
             val valid = context?.contentBindingRequired == true &&
                 binding?.stockDigest != null && original != null && fresh != null &&
@@ -568,7 +605,7 @@ class FoodStore(private val db: FoodDatabase, private val now: () -> Long = Syst
                 RecipeRoomShoppingSnapshotReader(db)
                     .read(it, java.time.Instant.ofEpochMilli(trustedNow))
             }
-            val ageValid = binding != null && fresh != null &&
+            val ageValid = localDayValid && binding != null && fresh != null &&
                 recipeContextSnapshotFresh(binding.snapshotAt, fresh.capturedAt)
             val valid = context?.contentBindingRequired == true &&
                 binding?.shoppingDigest != null && original != null && fresh != null &&
@@ -748,7 +785,12 @@ class FoodStore(private val db: FoodDatabase, private val now: () -> Long = Syst
         observationId
     }
     /** Private historical evidence only, not current retailer offers. */
-    suspend fun activeHistoricalPaidPrices(): List<PaidPriceObservationEntity> = db.withTransaction { dao.activePaidPrices() }
+    suspend fun activeHistoricalPaidPrices(): List<PaidPriceObservationEntity> = db.withTransaction {
+        dao.activePaidPrices().filter { row ->
+            val line = dao.receiptLine(row.receiptLineId) ?: return@filter false
+            line.paidPriceSourceRejection() == null
+        }
+    }
     suspend fun historicalPaidPriceAudit(): List<PaidPriceObservationEntity> = db.withTransaction { dao.allPaidPrices() }
     /** Past-only private evidence, never a current price or an implicit shopping choice. */
     suspend fun historicalPaidComparison(scope: HistoricalPaidComparisonScope): HistoricalPaidComparison =
@@ -893,55 +935,69 @@ class FoodStore(private val db: FoodDatabase, private val now: () -> Long = Syst
         batchId
     }
 
+    internal suspend fun previewTimedMealStock(versionId: String, amount: Long?, date: String, occurredAt: Long) =
+        db.withTransaction { timedMealStockPreview(dao, versionId, amount, date, occurredAt, now()) }
+
+    /** Only the reviewed timed FEFO allocation may reach the normal atomic consumption write. */
+    internal suspend fun consumeReviewedTimedMeal(operationId: String, input: ConsumptionInput, expectedDigest: String,
+        confirmed: Boolean): String {
+        requireNotNull(input.occurredAt) { "Die geprüfte Verzehrzeit fehlt." }
+        require(input.allocations.isNotEmpty() && expectedDigest.isNotBlank()) { "Geprüfte Chargenentnahmen fehlen." }
+        return recordConsumption(operationId, input.versionId, input.reportedMeal(), input.allocations, confirmed, expectedDigest)
+    }
+
     /** Stock allocations are optional; an unknown amount is permitted only without stock effects. */
-    suspend fun consume(operationId: String, input: ConsumptionInput, confirmed: Boolean): String = db.withTransaction {
+    suspend fun consume(operationId: String, input: ConsumptionInput, confirmed: Boolean): String =
+        recordConsumption(operationId, input.versionId, input.reportedMeal(), input.allocations, confirmed, null)
+
+    internal suspend fun recordUnidentifiedMeal(operationId: String, input: ReportedMealInput, confirmed: Boolean): String =
+        recordConsumption(operationId, null, input, emptyList(), confirmed, null)
+
+    private suspend fun recordConsumption(operationId: String, versionId: String?, input: ReportedMealInput,
+        allocations: List<Allocation>, confirmed: Boolean, reviewedStockDigest: String?): String = db.withTransaction {
         require(confirmed) { "Tatsächlichen Verzehr bestätigen." }
         date(input.date)
         require(input.meal.isNotBlank()) { "Mahlzeitenbezeichnung fehlt." }
         input.amount?.let(Amounts::positive)
-        require(input.allocations.map { it.batchId }.distinct().size == input.allocations.size) { "Charge doppelt zugeordnet." }
-        input.allocations.forEach { Amounts.positive(it.amount) }
-        val total = input.allocations.fold(0L) { sum, a -> Math.addExact(sum, a.amount) }
-        require(input.allocations.isEmpty() || input.amount != null && total == input.amount) { "Chargenmengen stimmen nicht mit Verzehrmenge überein." }
-        val fingerprint = fingerprint("CONSUMPTION", input.versionId, input.date, input.meal, input.amount,
-            input.occurredAt, input.quality, input.note, input.allocations.sortedBy { it.batchId }.map { listOf(it.batchId, it.amount) })
+        require(allocations.map { it.batchId }.distinct().size == allocations.size) { "Charge doppelt zugeordnet." }
+        allocations.forEach { Amounts.positive(it.amount) }
+        val total = allocations.fold(0L) { sum, a -> Math.addExact(sum, a.amount) }
+        require(allocations.isEmpty() || input.amount != null && total == input.amount) { "Chargenmengen stimmen nicht mit Verzehrmenge überein." }
+        val fingerprint = if (versionId == null) {
+            require(allocations.isEmpty() && reviewedStockDigest == null) { "Ohne Artikelzuordnung ist keine Lagerentnahme möglich." }
+            input.unidentifiedFingerprint()
+        } else fingerprint("CONSUMPTION", versionId, input.date, input.meal, input.amount,
+            input.occurredAt, input.quality, input.note, allocations.sortedBy { it.batchId }.map { listOf(it.batchId, it.amount) })
         replay(operationId, fingerprint)?.let { return@withTransaction it }
         // Freeze one physical write instant for the actual event and all its
         // movements. A future/negative occurrence must never be persisted as
         // today's stock consumption (or poison an as-of recipe snapshot).
         val recordedAt = now()
-        require(recordedAt >= 0L) { "Ungültiger Verzehrbuchungszeitpunkt." }
-        WriteRules.actualDate(input.date, recordedAt)
-        input.occurredAt?.let { occurred ->
-            require(occurred in 0L..recordedAt) {
-                "Tatsächlicher Verzehrzeitpunkt liegt außerhalb der gültigen Vergangenheit."
-            }
-            // The optional physical instant and the confirmed event day describe
-            // the same consumption. Resolve in Berlin, never the device timezone.
-            // Reject a mismatched day before creating any operation or movement.
-            require(java.time.Instant.ofEpochMilli(occurred)
-                .atZone(java.time.ZoneId.of("Europe/Berlin"))
-                .toLocalDate().toString() == input.date) {
-                "Verzehrzeitpunkt und bestätigter Berliner Ereignistag widersprechen sich."
+        input.requireRecordedTime(recordedAt)
+        if (reviewedStockDigest != null) {
+            val reviewed = timedMealStockPreview(dao, requireNotNull(versionId), input.amount, input.date, requireNotNull(input.occurredAt), recordedAt)
+            require(reviewed.complete && reviewed.digest == reviewedStockDigest &&
+                reviewed.allocations.map { Allocation(it.batchId, it.amount) } == allocations) {
+                "Bestandsvorschlag oder Verzehrzeit hat sich geändert. Chargen erneut prüfen."
             }
         }
-        val version = requireNotNull(dao.version(input.versionId)) { "Produktversion nicht gefunden." }
-        require(version.recordedAt in 0L..recordedAt) {
-            "Verzehrbuchung liegt vor der erfassten Artikelversion."
+        if (versionId != null) {
+            val version = requireNotNull(dao.version(versionId)) { "Produktversion nicht gefunden." }
+            require(version.recordedAt in 0L..recordedAt) { "Verzehrbuchung liegt vor der erfassten Artikelversion." }
         }
         // An explicitly supplied occurrence is the physical consumption instant.
         // A batch created later on the same Berlin day cannot have been eaten yet.
         val provenanceAt = input.occurredAt ?: recordedAt
         val consumptionId = id()
         dao.insertOperation(OperationEntity(operationId, "CONSUMPTION", fingerprint, recordedAt, consumptionId))
-        dao.insertConsumption(ConsumptionEntity(consumptionId, operationId, input.versionId, input.date,
-            input.occurredAt, input.meal.trim(), input.amount, Source.USER, input.quality, input.note))
-        for (allocation in input.allocations) {
+        dao.insertConsumption(ConsumptionEntity(consumptionId, operationId, versionId, input.date,
+            input.occurredAt, input.meal.trim(), input.amount, Source.USER, input.quality, input.note, reportedUnit = input.reportedUnit))
+        for (allocation in allocations) {
             val batch = WriteRules.available(dao, allocation.batchId, allocation.amount, input.date, true, provenanceAt)
             // A same-day calendar match cannot authorize consumption of a
             // batch whose creating operation is still in the physical future.
             WriteRules.batchOriginAt(dao, batch, provenanceAt)
-            require(batch.versionId == input.versionId) { "Charge gehört zu einer anderen Produktversion." }
+            require(batch.versionId == versionId) { "Charge gehört zu einer anderen Produktversion." }
             dao.insertAllocation(ConsumptionAllocationEntity(consumptionId, batch.id, allocation.amount))
             dao.insertMovement(StockMovementEntity(id(), batch.id, operationId, -allocation.amount,
                 MovementKind.CONSUMPTION, input.occurredAt, Source.USER, "Bestätigter Verzehr", recordedAt = recordedAt, occurredOn = input.date))

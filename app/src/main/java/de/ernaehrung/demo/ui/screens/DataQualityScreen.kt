@@ -26,6 +26,9 @@ private fun rememberDataQualityModel(): DataQualityViewModel {
     return viewModel(key = "local-data-quality", factory = factory)
 }
 
+private fun countLabel(count: Int, singular: String, plural: String): String =
+    "$count ${if (count == 1) singular else plural}"
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DataQualityScreen(onOpen: (DataQualityIssue) -> Unit) {
@@ -48,8 +51,10 @@ internal fun DataQualityScreen(onOpen: (DataQualityIssue) -> Unit) {
         snapshot == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
         else -> {
             Text("Prüftag ${snapshot.checkedOn} · Europe/Berlin", Modifier.testTag("quality_checked_on"))
-            Text("${snapshot.products} aktuelle Produkte · ${snapshot.activeBatches} Chargen mit aktivem Bestand · ${snapshot.knownDays} belegte Ernährungstage",
-                Modifier.testTag("quality_scope"))
+            val products = countLabel(snapshot.products, "aktuelles Produkt", "aktuelle Produkte")
+            val batches = countLabel(snapshot.activeBatches, "Charge", "Chargen")
+            val days = countLabel(snapshot.knownDays, "belegter Ernährungstag", "belegte Ernährungstage")
+            Text("$products · $batches mit aktivem Bestand · $days", Modifier.testTag("quality_scope"))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 DataQualityCategory.entries.forEach { item ->
                     val count = snapshot.issues.count { it.category == item }
@@ -58,7 +63,8 @@ internal fun DataQualityScreen(onOpen: (DataQualityIssue) -> Unit) {
                 }
             }
             val selected = snapshot.issues.filter { it.category == category }
-            Text("${category.label}: ${selected.size} offene Prüfpunkte", Modifier.testTag("quality_count_${category.name}"))
+            val points = countLabel(selected.size, "offener Prüfpunkt", "offene Prüfpunkte")
+            Text("${category.label}: $points", Modifier.testTag("quality_count_${category.name}"))
             if (selected.isEmpty()) Text("In diesem Prüfbereich sind derzeit keine offenen Angaben erkannt. Das ist keine vollständige Daten- oder Sicherheitsfreigabe.")
             selected.forEach { issue -> key(issue.id) {
                 Panel {

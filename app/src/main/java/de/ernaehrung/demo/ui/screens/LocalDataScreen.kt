@@ -51,7 +51,7 @@ fun LocalDataContent(model: LocalDataViewModel, initialSection: String = "Katalo
     onOpenBatchReview: ((String) -> Unit)? = null, onOpenStorageCapacity: ((String?) -> Unit)? = null,
     recognitionModeState: MutableState<String>? = null,onOpenPlanning: (() -> Unit)? = null,
     onOpenShopping: (() -> Unit)? = null,onOpenStockHistory: ((String) -> Unit)? = null,
-    initialHistoryBatchId: String? = null) {
+    initialHistoryBatchId: String? = null, initialIngredient: RecipeIngredientTarget? = null) {
     val state by model.state.collectAsStateWithLifecycle()
     val save by model.saveState.collectAsStateWithLifecycle()
     var mode by rememberSaveable { mutableStateOf(initialSection) }
@@ -130,7 +130,7 @@ fun LocalDataContent(model: LocalDataViewModel, initialSection: String = "Katalo
             onModeChange = { recognitionMode.value = it }) {
             if (onOpenPurchases != null) onOpenPurchases() else mode = "Käufe"
         }
-        "Küche" -> KitchenEditor(state, blocked, operationId, model, onOpenStorageCapacity) { recipeVersionId ->
+        "Küche" -> KitchenEditor(state, blocked, operationId, model, onOpenStorageCapacity, initialIngredient) { recipeVersionId ->
             if (model.prepareRecipePlanDraft(recipeVersionId)) {
                 if (onOpenPlanning != null) onOpenPlanning() else mode = "Planung"
             }

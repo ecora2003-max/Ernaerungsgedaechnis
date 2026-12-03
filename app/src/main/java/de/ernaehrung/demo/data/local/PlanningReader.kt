@@ -117,9 +117,27 @@ internal class PlanningReader(private val db: FoodDatabase, private val now: () 
             ShoppingNeed(id, lines.first().name, lines.first().unit,
                 lines.fold(0L) { sum, line -> Math.addExact(sum, line.missing ?: 0) }, lines.count { it.required == null })
         }.filter { it.knownMissing > 0 || it.unknownRequirements > 0 }.sortedBy { it.name }
-        val unknown = results.any { result -> result.issues.any { it in setOf(PlanningIssue.UNKNOWN_AMOUNT, PlanningIssue.INVALID_REFERENCE,
-            PlanningIssue.UNKNOWN_EXECUTION, PlanningIssue.EXECUTION_REFERENCE_CHANGED) } ||
-            result.demands.any { it.required == null } }
+        // Earlier future entries compete for today's stock. Past entries only matter if
+        // shown in the requested window; a dependent portion carries its own uncertainty.
+        val relevantDates = minOf(asOf, startsOn)..endsOn
+        val unresolvedIssues = setOf(PlanningIssue.UNKNOWN_AMOUNT, PlanningIssue.INVALID_REFERENCE,
+            PlanningIssue.UNKNOWN_EXECUTION, PlanningIssue.EXECUTION_REFERENCE_CHANGED)
+        fun directDemand(result: PlannedEntryResult): DemandLine? {
+            if (result.entry.kind != PlanKind.DIRECT_CONSUMPTION || result.issues.isNotEmpty()) return null
+            return result.demands.singleOrNull()?.takeUnless { PlanningIssue.INVALID_REFERENCE in it.issues }
+        }
+        val visibleDirectVersions = visible.map { directDemand(it)?.versionId }.toSet()
+        val onlyDirectVersions = visibleDirectVersions.isNotEmpty() && null !in visibleDirectVersions
+        val unknown = results.any { result ->
+            if (result.entry.date !in relevantDates) return@any false
+            if (result.issues.any { it in unresolvedIssues }) return@any true
+            if (result.demands.none { it.required == null }) return@any false
+            // An earlier direct quantity cannot reserve a different product version.
+            // Linked preparations or unresolved identities can still compete indirectly.
+            val earlier = directDemand(result)
+            result.entry.date >= startsOn || !onlyDirectVersions || earlier == null ||
+                earlier.issues != setOf(PlanningIssue.UNKNOWN_AMOUNT) || earlier.versionId in visibleDirectVersions
+        } || visible.any { it.missingPortions != null && it.missingPortions > 0L }
         val presentPositions = plans.flatMap { it.entries }.mapNotNull { it.positionId }.toSet()
         val detached = executions.latest.values.filter { it.assigned && it.positionId !in presentPositions }
             .mapNotNull { link -> entriesByPlan.values.asSequence().flatten().find { it.id == link.entryId } }

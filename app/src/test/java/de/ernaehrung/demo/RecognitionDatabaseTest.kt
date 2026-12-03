@@ -54,6 +54,99 @@ class RecognitionDatabaseTest {
         assertNull(dao.operation("not-confirmed"))
     }
 
+    @Test fun countedReceiptUsesOnlyTheExactMerchantAliasAndPreservesVariantSourceAndScanReplay() = runBlocking {
+        val version = product()
+        store.saveAlias("short", alias(version, "TK TOFU 200 g"), confirmed = true)
+        val row = "TK TOFU 200 g 2 x 1,49 € 2,98 A"
+        val source = "TESTMARKT\n30.10.2026\n$row\n2 × 1,49 TK TOFU 200 g 2,98 B\nTK TOFU 400 g 2 x 1,49 2,98\nTK TOFU 200 g 2 x 1,49 € 2,99\nSUMME 11,93"
+        val key = store.saveReceiptScan("counted", source, "MANUAL_TEXT")
+        val scan = requireNotNull(dao.receiptScan(key))
+        val operation = requireNotNull(dao.operation(key))
+        val review = store.reviewReceiptScan(key)
+        assertEquals(listOf(version, version, null, null), review.matches.map { it.reusableVersionId })
+        assertEquals(row, review.parsed.lines.first().originalText)
+        assertEquals("TK TOFU 200 g 2 x 1,49 €", review.parsed.lines.first().name)
+        assertEquals(store.matchAlias(review.parsed.lines.first().name, "TESTMARKT", AliasKind.RECEIPT).snapshot,
+            review.matches.first().snapshot)
+        assertEquals(scan, dao.receiptScan(store.saveReceiptScan(key, source, "MANUAL_TEXT")))
+        assertEquals(operation, dao.operation(key))
+        assertEquals(source, scan.rawText)
+        assertTrue(dao.purchases().isEmpty()); assertTrue(dao.allPaidPrices().isEmpty())
+        assertTrue(dao.stockMovementSnapshotRows().isEmpty())
+    }
+
+    @Test fun countedAliasConflictsWithFullLineOrSecondVariantRegardlessOfAliasInsertionOrder() = runBlocking {
+        val first = product("first-product")
+        val other = product("other-product")
+        val whole = "TK TOFU 2 x 1,49 €"
+        val row = "$whole 2,98 A"
+        for ((index, shop) in listOf("TESTMARKT", "TESTLADEN").withIndex()) {
+            val aliases = listOf(alias(first, whole, shop), alias(other, "TK TOFU", shop))
+            (if (index == 0) aliases else aliases.reversed()).forEachIndexed { n, item ->
+                store.saveAlias("alias-$index-$n", item, confirmed = true)
+            }
+            val key = store.saveReceiptScan("scan-$index", "$shop\n$row", "MANUAL_TEXT")
+            val result = store.reviewReceiptScan(key).matches.single()
+            assertEquals(AliasMatchStatus.AMBIGUOUS, result.status)
+            assertNull(result.reusableVersionId)
+            assertEquals(setOf(first, other), result.candidates.map { it.version.id }.toSet())
+            assertNull(dao.scanResolution(key))
+        }
+        val third = product("third-product")
+        store.saveAlias("both-short", alias(third, "TK TOFU"), confirmed = true)
+        val three = store.reviewReceiptScan("scan-0").matches.single()
+        assertNull(three.reusableVersionId)
+        assertEquals(setOf(first, other, third), three.candidates.map { it.version.id }.toSet())
+        assertTrue(dao.purchases().isEmpty())
+    }
+
+    @Test fun shortenedAliasRequiresMerchantEvidenceAndStillHonorsRetirementAndOldVersions() = runBlocking {
+        val old = product()
+        val row = "TK TOFU 2 x 1,49 2,98"
+        val global = product("unscoped-product")
+        val exact = alias(old, "TK TOFU")
+        store.saveAlias("global", alias(global, "TK TOFU", null), confirmed = true)
+        val id = store.saveAlias("scoped", exact, confirmed = true)
+        suspend fun match(key: String, merchant: String): AliasMatch {
+            val scan = store.saveReceiptScan(key, "$merchant\n$row", "MANUAL_TEXT")
+            return store.reviewReceiptScan(scan).matches.single()
+        }
+        assertEquals(AliasMatchStatus.AMBIGUOUS, match("both", "TESTMARKT").status)
+        assertNull(match("missing-merchant", "").reusableVersionId)
+        assertNull(match("other-shop", "ANDERER MARKT").reusableVersionId)
+        store.saveAlias("retire-global", alias(global, "TK TOFU", null).copy(reason = "Zurückgezogen"),
+            requireNotNull(dao.operation("global")).resultId, true, false)
+        assertEquals(old, store.reviewReceiptScan("both").matches.single().reusableVersionId)
+        store.rememberProduct("next-version", ProductInput("Neue Katalogversion"), requireNotNull(dao.version(old)).productId, "Rezeptur geändert")
+        assertEquals(AliasMatchStatus.REVIEW, store.reviewReceiptScan("both").matches.single().status)
+        assertNull(store.reviewReceiptScan("both").matches.single().reusableVersionId)
+        store.saveAlias("retire-scoped", exact.copy(reason = "Zurückgezogen"), id, true, false)
+        assertTrue(store.reviewReceiptScan("both").matches.single().candidates.isEmpty())
+        assertTrue(dao.receipts().isEmpty())
+    }
+
+    @Test fun globalShortAliasCannotConfirmTheVersionOfALegacyMerchantAlias() = runBlocking {
+        val version = product()
+        val productId = requireNotNull(dao.version(version)).productId
+        val label = "TK TOFU"
+        store.saveAlias("global", alias(version, label, merchant = null), confirmed = true)
+        val key = store.saveReceiptScan("counted", "TESTMARKT\n$label 2 x 1,49 2,98", "MANUAL_TEXT")
+        assertEquals(AliasMatchStatus.UNKNOWN, store.reviewReceiptScan(key).matches.single().status)
+
+        dao.insertAlias(ProductAliasEntity("legacy", productId, null, label, "TESTMARKT", null, null,
+            Quality.CONFIRMED, Source.USER, clock))
+        val unresolved = store.reviewReceiptScan(key).matches.single()
+        assertEquals(AliasMatchStatus.REVIEW, unresolved.status)
+        assertNull(unresolved.reusableVersionId)
+        assertFalse(unresolved.candidates.single().confirmed)
+
+        val scopedId = store.saveAlias("verified", alias(version, label), confirmed = true)
+        val resolved = store.reviewReceiptScan(key).matches.single()
+        assertEquals(scopedId, resolved.candidates.single().alias?.id)
+        assertEquals(version, resolved.reusableVersionId)
+        assertNull(dao.scanResolution(key))
+    }
+
     @Test fun equivalentUpcAndEanAreOneBarcodeButAmbiguousConfirmedProductsRequireReview() = runBlocking {
         val a = product("a"); val b = product("b")
         store.saveAlias("barcode-a", alias(a, "036000291452", null, AliasKind.BARCODE), confirmed = true)

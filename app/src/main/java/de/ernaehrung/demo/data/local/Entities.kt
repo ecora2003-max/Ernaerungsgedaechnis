@@ -106,9 +106,9 @@ data class RecipeIngredientEntity(val recipeVersionId: String, val position: Int
     ForeignKey(entity = OperationEntity::class, parentColumns = ["id"], childColumns = ["operationId"], onDelete = ForeignKey.RESTRICT),
     ForeignKey(entity = ConsumptionEntity::class, parentColumns = ["id"], childColumns = ["correctsId"], onDelete = ForeignKey.RESTRICT)
 ], indices = [Index("productVersionId"), Index(value = ["operationId"], unique = true), Index("correctsId"), Index("date")])
-data class ConsumptionEntity(@PrimaryKey val id: String, val operationId: String, val productVersionId: String,
+data class ConsumptionEntity(@PrimaryKey val id: String, val operationId: String, val productVersionId: String?,
     val date: String, val occurredAt: Long?, val meal: String, val amount: Long?, val source: Source,
-    val quality: Quality, val note: String?, val correctsId: String? = null)
+    val quality: Quality, val note: String?, val correctsId: String? = null, val reportedUnit: BaseUnit? = null)
 
 @Entity(tableName = "consumption_allocations", primaryKeys = ["consumptionId", "batchId"], foreignKeys = [
     ForeignKey(entity = ConsumptionEntity::class, parentColumns = ["id"], childColumns = ["consumptionId"], onDelete = ForeignKey.RESTRICT),

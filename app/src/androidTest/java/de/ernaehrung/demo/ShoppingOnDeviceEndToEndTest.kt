@@ -290,6 +290,8 @@ class ShoppingOnDeviceEndToEndTest {
             compose.waitUntil(25_000) { model.shopping.value.report?.scope?.budgetId == budget }
             val item = requireNotNull(model.shopping.value.report).items.single()
             assertEquals(350_000L, item.need.knownMissing)
+            compose.onNodeWithTag("shopping_budget_expense_status").performScrollTo()
+                .assertTextContains("Ausgaben bis $day vollständig abgeglichen.", substring = true)
             compose.onNodeWithTag("shopping_cheapest_$version").performScrollTo().assertTextContains("3,50 €", substring = true)
             compose.onNodeWithTag("shopping_budget_candidate_$cheaper").performScrollTo().assertTextContains("1,53 €", substring = true)
             tap("Eigene vergangene Bezahlpreise ansehen")

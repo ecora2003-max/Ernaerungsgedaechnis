@@ -29,6 +29,10 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - name: Check required test sources before Gradle (static only)
+        run: |
+          python3 -m unittest discover -s tools -p 'test_acceptance_source_inventory.py'
+          python3 tools/check_acceptance_source_inventory.py --target-schema 21
       - name: Set up JDK 17
         uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
         with:
@@ -59,8 +63,10 @@ jobs:
         run: python3 -m unittest discover -s tools -p 'test_signed_apk_smoke.py'
       - name: Rehearse synthetic Sheets catalogue migration on exported Room schema
         run: python3 -m unittest discover -s tools/sheets_rehearsal
-      - name: Verify fresh JUnit XML and migration regression counts
-        run: python3 tools/check_junit_xml.py app/build/test-results/testDebugUnitTest
+      - name: Verify fresh JUnit XML and exact migration coverage
+        run: |
+          python3 -m unittest discover -s tools -p 'test_check_junit_xml.py'
+          python3 tools/check_junit_xml.py app/build/test-results/testDebugUnitTest --target-schema 21
 
       - name: Verify pinned recipe runtime and explicit Android compatibility patch
         run: python3 tools/check_recipe_reference_sources.py
@@ -207,5 +213,6 @@ jobs:
             app/schemas/de.ernaehrung.demo.data.local.FoodDatabase/18.json
             app/schemas/de.ernaehrung.demo.data.local.FoodDatabase/19.json
             app/schemas/de.ernaehrung.demo.data.local.FoodDatabase/20.json
+            app/schemas/de.ernaehrung.demo.data.local.FoodDatabase/21.json
           if-no-files-found: ignore
           retention-days: 7

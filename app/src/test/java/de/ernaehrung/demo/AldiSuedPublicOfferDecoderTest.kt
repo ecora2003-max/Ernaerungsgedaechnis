@@ -43,6 +43,19 @@ class AldiSuedPublicOfferDecoderTest {
         assertNull(foreign.merchandiseCents); assertNull(foreign.depositCents); assertNull(foreign.checkoutCents)
         assertNull(decode(html(amount = null)).single().merchandiseCents)
     }
+    @Test fun aPublishedPricePerKilogramIsShownWithoutInventingAMerchandiseOrCheckoutPrice() {
+        val row = decode(html(amount = 189L, visible = "1,89 €/1 kg", display = "1,89\u00a0€"))
+            .single()
+        assertEquals("1,89 €/1 kg", row.priceDetails?.unitPriceDisplay)
+        assertNull(row.merchandiseCents)
+        assertNull(row.checkoutCents)
+        assertNull(row.quantityMilli)
+        assertNull(row.unitPriceText())
+        assertFalse(row.conditionsConfirmed)
+        rejected(html(amount = 189L, visible = "1,99 €/1 kg", display = "1,89 €"))
+        rejected(html(amount = 189L, visible = "1,89 €/1 kg", display = "1,99 €"))
+        rejected(html(amount = 189L, visible = "1,89 €/2 kg", display = "1,89 €"))
+    }
     @Test fun independentRenderedSkuTitleAndCentsMustAgreeWithExactlyOneIndexedRowAndScript() {
         rejected(html(visible = "179,00 €")); rejected(html(display = "1,99 €"))
         rejected(html(amount = BigDecimal("1.79"))); rejected(html(linkSku = "different"))

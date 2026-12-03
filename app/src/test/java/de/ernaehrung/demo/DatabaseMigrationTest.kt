@@ -40,6 +40,8 @@ class DatabaseMigrationTest {
     @Test fun upgradeFromPublishedV18PreservesAll52TablesAndLeavesNewWorkoutMetricEvidenceUnknown() = upgradeFromPublishedVersion(18)
     @Test fun upgradeFromPublishedV19PreservesAll52TablesAndKnownZeroDurationWithoutGrantingExtraConsent() = upgradeFromPublishedVersion(19)
 
+    @Test fun upgradeFromPublishedV20PreservesSelfLinkedMealsAllocationsAndOriginalRetryAfterRollback() = upgradeFromPublishedVersion(20)
+
     private fun upgradeFromPublishedVersion(fromVersion: Int) {
         val schema = javaClass.classLoader!!.getResourceAsStream("de.ernaehrung.demo.data.local.FoodDatabase/$fromVersion.json")!!
             .bufferedReader().use { it.readText() }

@@ -38,8 +38,12 @@ object Amounts {
             from == "kg" && to == BaseUnit.GRAM || from == "l" && to == BaseUnit.MILLILITRE -> Math.multiplyExact(parsed, 1000)
             from in listOf("Stück", "Packung") && confirmedPieceSize != null -> {
                 positive(confirmedPieceSize)
-                BigDecimal.valueOf(parsed).multiply(BigDecimal.valueOf(confirmedPieceSize))
-                    .divide(BigDecimal(1000), 0, RoundingMode.UNNECESSARY).longValueExact()
+                try {
+                    BigDecimal.valueOf(parsed).multiply(BigDecimal.valueOf(confirmedPieceSize))
+                        .divide(BigDecimal(1000), 0, RoundingMode.UNNECESSARY).longValueExact()
+                } catch (_: ArithmeticException) {
+                    throw IllegalArgumentException("Umrechnung ist nicht exakt in der Basiseinheit darstellbar oder überschreitet den zulässigen Mengenbereich.")
+                }
             }
             else -> throw IllegalArgumentException("Keine bestätigte Umrechnung für $from nach ${to.label}.")
         }

@@ -51,6 +51,22 @@ class RecipeDraftConsentReviewTest {
         rule.runOnIdle { assertEquals(listOf("a".repeat(64)), calls) }
     }
 
+    @Test fun previewShowsTheIngredientMeasurementOnlyAfterHostReviewIsReady() {
+        val item = RecipeItemInput("apple-v2", 111_375L, "RAW / PIECE · 3 Stück × 37,125 g/Stück (bestätigt)")
+        val ready = review().let { it.copy(input = it.input!!.copy(ingredients = listOf(item))) }
+        val state = mutableStateOf(ready.copy(status = Gate.Status.REVIEW_REQUIRED,
+            input = null, gaps = setOf("UNCONFIRMED_PIECE_SIZE")))
+        rule.runOnUiThread { rule.activity.setContent { DemoTheme {
+            RecipeDraftConsentReview(state.value) { _, _ -> error("Preview must not confirm itself") }
+        } } }
+        rule.onNodeWithText("Das gewogene Gewicht je Stück fehlt für die geprüfte Produktversion.").assertExists()
+        rule.onNodeWithTag("recipe_draft_consent_checkbox").assertDoesNotExist()
+        rule.runOnUiThread { state.value = ready }
+        rule.onNodeWithText("Artikelversion apple-v2 · Menge in bestätigter Basiseinheit: 111,375").assertExists()
+        rule.onNodeWithText("Mengenbasis · ${item.note}").assertExists()
+        rule.onNodeWithTag("recipe_draft_consent_confirm").assertIsNotEnabled()
+    }
+
     @Test fun newPreviewDigestRequiresNewExplicitGesture() {
         val current = mutableStateOf(review())
         val calls = mutableListOf<String>()

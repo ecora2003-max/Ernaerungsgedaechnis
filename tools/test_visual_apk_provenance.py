@@ -1,4 +1,6 @@
 import json
+import os
+import subprocess
 from pathlib import Path
 import shutil
 import tempfile
@@ -102,7 +104,7 @@ class VisualApkTest(unittest.TestCase):
         proof = self.stage(test_attempt="2")
         expected = {p: fields["sha256"] for p, fields in proof["producer"]["packages"].items()}
         capture = dict(commit=self.source["commit"], runId="405", runAttempt="2", apkSha256=expected)
-        for name in ("capture.json", "render-control.json"):
+        for name in ("capture.json", "render-control.json", "startup.json"):
             path = self.root / name
             apk.write_json(path, capture)
             apk.bind_capture(proof, path)
@@ -117,9 +119,40 @@ class VisualApkTest(unittest.TestCase):
                 apk.bind_capture(proof, path)
             self.assertFalse(json.loads(path.with_name("apk-consumer.json").read_text())["installedPairVerified"])
 
+    def test_exact_paired_recording_shell_works_in_emulator_runner_posix_sh(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/android-visual-runtime.yml").read_text()
+        stanza = workflow.split("          # Emulator-runner executes each script line", 1)[1]
+        folded = stanza.split("          script: >-\n", 1)[1].split("      - name:", 1)[0]
+        command = " ".join(line.strip() for line in folded.splitlines() if line.strip())
+        # Exercise the actual expanded POSIX shell; the replacement only prints
+        # the arguments the real Python capture would receive.
+        prefix = 'python3 tools/runner_resource_observation.py capture "$RUNNER_TEMP/runner-resource/capture.json" -- python3 tools/visual_runtime/capture.py'
+        self.assertIn(prefix, command)
+        command = command.replace(prefix, "printf '%s\\n'")
+        for scene, paired, expected in (("catalog", "true", ["catalog", "--paired-recording"]),
+                                        ("catalog", "false", ["catalog"]),
+                                        ("backup", "false", ["backup"])):
+            output = subprocess.run(["sh", "-c", command], text=True, check=True, capture_output=True,
+                env={**os.environ, "EG_VISUAL_SCENARIO": scene, "EG_VISUAL_PAIRED": paired}).stdout
+            self.assertEqual(expected, output.splitlines())
+
+    def test_exact_startup_shell_delivers_requested_trace_in_emulator_runner(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/android-visual-runtime.yml").read_text()
+        diagnostic = workflow.split("  startup-diagnostic:\n", 1)[1]
+        folded = diagnostic.split("          script: >-\n", 1)[1].split("      - name:", 1)[0]
+        command = " ".join(line.strip() for line in folded.splitlines() if line.strip())
+        prefix = "/usr/bin/python3 tools/visual_runtime/startup_diagnostic.py"
+        self.assertIn(prefix, command)
+        command = command.replace(prefix, "printf '%s\\n'")
+        for requested, expected in (("true", ["--trace-cold-start"]), ("false", [""])):
+            result = subprocess.run(["sh", "-c", command], text=True, check=True, capture_output=True,
+                                    env={**os.environ, "EG_TRACE_COLD_START": requested})
+            self.assertEqual(expected, result.stdout.splitlines())
+
     def test_workflow_builds_once_and_scenarios_use_producer_outputs(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/android-visual-runtime.yml").read_text()
-        build, consumers = workflow.split("  visual-api35:\n")
+        build, consumer_jobs = workflow.split("  visual-api35:\n")
+        consumers, diagnostic = consumer_jobs.split("  startup-diagnostic:\n")
         self.assertEqual(1, workflow.count(":app:assembleDebugAndroidTest"))
         self.assertIn(":app:assembleDebugAndroidTest", build)
         self.assertIn("needs: build-apks", consumers)
@@ -129,12 +162,39 @@ class VisualApkTest(unittest.TestCase):
         self.assertLess(consumers.index("visual_apk_provenance.py bind"), consumers.index("visual_runtime/analyze.py"))
         self.assertEqual(2, consumers.count("disable-animations: false"))
         self.assertIn('capture.py catalog --render-control', consumers)
+        self.assertIn("test_check_kvm_capability.py", build)
+        self.assertLess(consumers.index("capture.py catalog --render-control"),
+                        consumers.index("check_kvm_capability.py app/build/outputs/catalog-render-control/kvm-capability.json"))
+        self.assertLess(consumers.index("check_kvm_capability.py app/build/outputs/catalog-render-control/kvm-capability.json"),
+                        consumers.index('visual_apk_provenance.py bind "$RUNNER_TEMP/visual-apk-input.json" "$out/render-control.json"'))
+
+        self.assertIn("EG_VISUAL_PAIRED: ${{ matrix.scenario == 'catalog' && (inputs.render_control || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[render-control]'))) }}", consumers)
+        self.assertIn('if [ "$EG_VISUAL_PAIRED" = true ]; then set -- "$@" --paired-recording; fi', consumers)
+        self.assertIn('capture.py "$@"', consumers)
         self.assertIn("retention-days: 7", build)
         self.assertIn("permissions:\n  contents: read\n", build)
         self.assertNotIn("github-token:", consumers)
-        self.assertIn('["catalog","backup","fitness"{0}{1}{2}]', consumers)
-        for marker in ("[ime-scroll]", "[body-correction]", "[workout-history]"):
+        self.assertIn('["catalog","backup","fitness"{0}{1}{2}{3}{4}{5}{6}{7}{8}{9}{10}{11}{12}{13}]', consumers)
+        for marker in ("[ime-scroll]", "[body-correction]", "[workout-history]",
+                       "[planning-shopping]", "[receipt-review]", "[recipe-checkpoint]", "[nutrition-diary]", "[shopping-budget-unresolved]", "[data-quality-handoff]", "[recipe-piece-review]", "[timed-fefo-meal]", "[home-tasks]", "[barcode-history]", "[unidentified-meal]"):
             self.assertIn(marker, consumers)
+        self.assertIn("inputs.startup_diagnostic", diagnostic)
+        self.assertIn("inputs.trace_cold_start", diagnostic)
+        self.assertIn("'[startup-trace]'", diagnostic)
+        self.assertIn('if [ "$EG_TRACE_COLD_START" = true ]; then set -- --trace-cold-start; fi', diagnostic)
+        self.assertIn("'[startup-diagnostic]'", diagnostic)
+        self.assertIn('verify_startup_evidence.py "$out" "$EG_TRACE_COLD_START"', diagnostic)
+        self.assertIn("needs: build-apks", diagnostic)
+        self.assertIn("artifact-ids: ${{ needs.build-apks.outputs.artifact-id }}", diagnostic)
+        self.assertIn("digest-mismatch: error", diagnostic)
+        self.assertLess(diagnostic.index("visual_apk_provenance.py stage"), diagnostic.index("android-emulator-runner@"))
+        self.assertIn("disable-animations: false", diagnostic)
+        self.assertIn("avd-name: launcher_startup_diagnostic", diagnostic)
+        self.assertIn("-wipe-data", diagnostic)
+        self.assertIn("visual_runtime/startup_diagnostic.py", diagnostic)
+        self.assertIn('visual_apk_provenance.py bind "$RUNNER_TEMP/visual-apk-input.json" "$out/startup.json"', diagnostic)
+        self.assertNotIn("gradlew", diagnostic)
+        self.assertNotIn("github-token:", diagnostic)
 
 
 if __name__ == "__main__":

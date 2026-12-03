@@ -225,7 +225,7 @@ class LiveOffersAuthorizationViewModelTest {
         val line = ShoppingLine(need, null, emptyList(), null, null, null, null, null, null, null,
             emptySet(), false, false, "test", "test")
         val report = ShoppingReport(ShoppingScope(day.toString(), day.toString(), day.toString()), clock.toString(),
-            listOf(line), emptyList(), emptyList(), null, null, true, ShoppingBudget(null, null, null, null))
+            listOf(line), emptyList(), emptyList(), null, null, true, ShoppingBudget(null, null, null, null), hasUnresolvedPlanRequirements = false)
         vm.previewShoppingNeed(old, report, visible); idle(vm)
         assertEquals(visible, vm.state.value.needPreviews.single().alternative?.offerId)
         if (replace) vm.rememberReference(visible) else vm.forgetReference()

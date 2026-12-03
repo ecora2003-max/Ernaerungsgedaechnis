@@ -1,5 +1,6 @@
-"""Rehearse synthetic catalogue, recipe and storage projections on a disposable Room 20 schema."""
+"""Rehearse synthetic catalogue, recipe and storage projections on the disposable exported Room schema."""
 
+import argparse
 import json
 import math
 import sqlite3
@@ -7,8 +8,19 @@ from contextlib import closing
 from datetime import date
 from pathlib import Path
 
+if __package__:
+    from .source_event_links import check_source_event_links, example_event_sheets, source_keys
+    from .source_plan_links import check_source_plan_links, example_plan_sheets
+    from .source_stock_links import check_source_stock_links, example_stock_sheets
+else:
+    from source_event_links import check_source_event_links, example_event_sheets, source_keys
+    from source_plan_links import check_source_plan_links, example_plan_sheets
+    from source_stock_links import check_source_stock_links, example_stock_sheets
+
 HERE = Path(__file__).resolve().parent
-SCHEMA = HERE.parents[1] / "app/schemas/de.ernaehrung.demo.data.local.FoodDatabase/20.json"
+SCHEMA_DIRECTORY = HERE.parents[1] / "app/schemas/de.ernaehrung.demo.data.local.FoodDatabase"
+ROOM_IDENTITIES = {20: "116f8038c5cdfc021c1a113b53022b17", 21: "d75a7e1cffeffa857724e437e5e4e96c"}
+DEFAULT_ROOM_SCHEMA = 21
 SHEETS = (
     "Profil", "Tage", "Gewicht", "Aktivitaet", "Verzehr", "Artikel", "Rezepte", "Zutaten",
     "Chargen", "Bewegungen", "Lager", "Plan", "Bedarf", "Einkauf", "Preise", "Budget",
@@ -41,14 +53,18 @@ def load_fixture():
     return json.loads((HERE / "fixture.json").read_text(encoding="utf-8"), object_pairs_hook=reject_duplicate_fields)
 
 
+def load_source_headers():
+    return json.loads((HERE / "source_headers.json").read_text(encoding="utf-8"),
+                      object_pairs_hook=reject_duplicate_fields)
+
+
 def adapt_storage_source(fixture):
     """Adapt only synthetic cells under the exact reviewed Lager header, without interpreting its other fields."""
     if set(fixture) != {"format", "schema_version", "sheets"} or fixture["format"] != "EG synthetic rehearsal 2":
         raise ValueError("Expected synthetic rehearsal format 2")
     sheets = fixture["sheets"]
     payload = sheets.get("Lager") if isinstance(sheets, dict) else None
-    headers = json.loads((HERE / "source_headers.json").read_text(encoding="utf-8"),
-                         object_pairs_hook=reject_duplicate_fields)["Lager"]
+    headers = load_source_headers()["Lager"]
     if (not isinstance(payload, dict) or set(payload) != {"headers", "rows"}
             or payload["headers"] != headers or not isinstance(payload["rows"], list)):
         raise ValueError("Expected exact ordered Lager headers and a synthetic row list")
@@ -71,6 +87,20 @@ def adapt_storage_source(fixture):
         locations.append({"key": identifier(row["Lager_ID"]), "label": identifier(row["Name"])})
     adapted = {**fixture, "format": "EG synthetic rehearsal 1", "sheets": {**sheets, "Lager": locations}}
     return adapted, {"mapped_columns": mapped, "unmapped_nonempty_cells": unused}
+
+
+def read_source_budgets(sheets, headers):
+    keys = ("Budget_ID", "Von", "Bis")
+    unresolved = tuple(field for field in headers["Budget"] if field not in keys)
+    rows, _ = source_keys(sheets, headers, "Budget", keys, ("Budget_ID",), unresolved)
+    for _, starts_on, ends_on in rows:
+        try:
+            canonical_days = tuple(date.fromisoformat(day).isoformat() for day in (starts_on, ends_on))
+        except ValueError:
+            raise ValueError("Budget: expected valid ISO calendar dates") from None
+        if canonical_days != (starts_on, ends_on) or starts_on > ends_on:
+            raise ValueError("Budget: expected an ordered ISO calendar period")
+    return rows
 
 
 def validate_inventory(fixture):
@@ -115,10 +145,12 @@ def timestamp(value):
     return integer(value, 0, 2**63 - 1)
 
 
-def create_schema(db):
-    schema = json.loads(SCHEMA.read_text(encoding="utf-8"))["database"]
-    if schema["version"] != 20:
-        raise ValueError("Expected exported Room schema 20")
+def create_schema(db, version=DEFAULT_ROOM_SCHEMA):
+    if type(version) is not int or version not in ROOM_IDENTITIES:
+        raise ValueError("Expected exported Room schema 20 or 21")
+    schema = json.loads((SCHEMA_DIRECTORY / f"{version}.json").read_text(encoding="utf-8"))["database"]
+    if schema["version"] != version or schema["identityHash"] != ROOM_IDENTITIES[version]:
+        raise ValueError("Exported Room schema identity mismatch")
     db.execute("PRAGMA foreign_keys = ON")
     for entity in schema["entities"]:
         name = entity["tableName"]
@@ -128,6 +160,15 @@ def create_schema(db):
         db.execute(view["createSql"].replace("${VIEW_NAME}", view["viewName"]))
     for statement in schema["setupQueries"]:
         db.execute(statement)
+    db.execute(f"PRAGMA user_version = {version}")
+
+
+def room_schema(db):
+    version, = db.execute("PRAGMA user_version").fetchone()
+    identity = db.execute("SELECT identity_hash FROM room_master_table WHERE id=42").fetchone()
+    if version not in ROOM_IDENTITIES or identity != (ROOM_IDENTITIES[version],):
+        raise ValueError("Synthetic target schema version and Room identity must match")
+    return version
 
 
 def stage_row(db, table, key_fields=("id",), **row):
@@ -141,6 +182,26 @@ def stage_row(db, table, key_fields=("id",), **row):
         db.execute(f"INSERT INTO {table} ({columns}) VALUES ({placeholders})", tuple(row.values()))
     elif current != tuple(row.values()):
         raise ValueError(f"{table}: conflicting values for key {key_values}")
+
+
+def stage_budgets(db, rows):
+    for budget_id, starts_on, ends_on in rows:
+        stage_row(db, "budgets", id=budget_id, startsOn=starts_on, endsOn=ends_on, amountCents=None,
+                  quality="UNKNOWN", label=None, currency=None, supersedesId=None, operationId=None,
+                  recordedAt=None, reason=None)
+
+
+def check_budget_projection(db, rows):
+    expected = sorted((budget_id, starts_on, ends_on, None, "UNKNOWN", None, None, None, None, None, None)
+                      for budget_id, starts_on, ends_on in rows)
+    actual = db.execute("""
+        SELECT id, startsOn, endsOn, amountCents, quality, label, currency,
+               supersedesId, operationId, recordedAt, reason
+        FROM budgets ORDER BY id
+    """).fetchall()
+    if actual != expected:
+        raise ValueError("Budget period reconciliation failed")
+    return len(actual)
 
 
 def stage(db, sheets):
@@ -254,6 +315,20 @@ def check_projection(db, sheets):
     if db.execute("SELECT 1 FROM product_versions GROUP BY productId "
                   "HAVING COUNT(DISTINCT baseUnit) > 1 LIMIT 1").fetchone():
         raise ValueError("Inconsistent product base unit across revisions")
+    expected_products = sorted(
+        (row["version_key"], row["product_key"], row["created_at"], row["revision"], row["label"],
+         row["barcode"], row["base_unit"], row["pack_milliunits"], row["basis_milliunits"],
+         row["recorded_at"], row["reason"], "DEMO", "UNKNOWN")
+        for row in sheets["Artikel"]
+    )
+    actual_products = db.execute("""
+        SELECT v.id, v.productId, p.createdAt, v.revision, v.name, v.barcode, v.baseUnit,
+               v.packageAmount, v.nutritionBasis, v.recordedAt, v.changeReason, v.source, v.quality
+        FROM product_versions AS v JOIN products AS p ON p.id = v.productId
+        ORDER BY v.id
+    """).fetchall()
+    if actual_products != expected_products:
+        raise ValueError("Product version reconciliation failed")
     if db.execute("""
         SELECT 1 FROM recipe_versions AS current
         JOIN recipe_versions AS previous ON previous.recipeId = current.recipeId
@@ -265,6 +340,12 @@ def check_projection(db, sheets):
     known_count, cents = db.execute("SELECT COUNT(totalCents), SUM(totalCents) FROM price_observations").fetchone()
     if (known_count, cents) != (len(known), sum(known) if known else None):
         raise ValueError("Price-cent reconciliation failed")
+    expected_prices = sorted((row["key"], row["version_key"], row["observed_on"], row["currency"], row["cents"])
+                             for row in sheets["Preise"])
+    actual_prices = db.execute("SELECT id, versionId, observedOn, currency, totalCents "
+                               "FROM price_observations ORDER BY id").fetchall()
+    if actual_prices != expected_prices:
+        raise ValueError("Price observation reconciliation failed")
     # Reconcile each historical ingredient, not just aggregate totals across incompatible units.
     expected_items = sorted((row["recipe_version_key"], row["position"], row["product_version_key"],
                              row["amount_milliunits"], row["unit"], row["note"]) for row in sheets["Zutaten"])
@@ -288,28 +369,56 @@ def snapshot(db):
 
 def rehearse(db, fixture):
     """Use only the disposable, empty target created by main or the tests."""
+    target_version = room_schema(db)
     source_format = fixture.get("format")
     header_evidence = {}
-    if source_format == "EG synthetic rehearsal 2":
+    source_counts = {}
+    budget_rows = None
+    if source_format in ("EG synthetic rehearsal 3", "EG synthetic rehearsal 4", "EG synthetic rehearsal 5", "EG synthetic rehearsal 6"):
+        source_sheets = fixture.get("sheets")
+        headers = load_source_headers()
+        header_evidence["source_event_links"] = check_source_event_links(source_sheets, headers)
+        names = ("Vorgaenge", "Bonpositionen")
+        if source_format in ("EG synthetic rehearsal 4", "EG synthetic rehearsal 5", "EG synthetic rehearsal 6"):
+            header_evidence["source_plan_links"] = check_source_plan_links(source_sheets, headers)
+            names += ("Plan", "Bedarf")
+        if source_format in ("EG synthetic rehearsal 5", "EG synthetic rehearsal 6"):
+            header_evidence["source_stock_links"] = check_source_stock_links(source_sheets, headers)
+            names += ("Chargen", "Bewegungen", "Verzehr")
+        if source_format == "EG synthetic rehearsal 6":
+            budget_rows = read_source_budgets(source_sheets, headers)
+            names += ("Budget",)
+        source_counts = {name: len(source_sheets[name]["rows"]) for name in names}
+        # Source-header sheets are validated above. Only Budget has a separate Room projection.
+        fixture = {**fixture, "format": "EG synthetic rehearsal 2",
+                   "sheets": {**source_sheets, **{name: [] for name in names}}}
+    if fixture.get("format") == "EG synthetic rehearsal 2":
         fixture, storage_report = adapt_storage_source(fixture)
         header_evidence["source_lager"] = storage_report
     validate_inventory(fixture)
     sheets = fixture["sheets"]
+    targets = TARGETS if budget_rows is None else (*TARGETS, "budgets")
     before = snapshot(db)
     db.execute("SAVEPOINT rehearsal")
     try:
         start_changes = db.total_changes
         stage(db, sheets)
+        if budget_rows is not None:
+            stage_budgets(db, budget_rows)
         report = check_projection(db, sheets)
+        if budget_rows is not None:
+            report["target_rows"]["budgets"] = check_budget_projection(db, budget_rows)
         first = snapshot(db)
-        for name in before.keys() - set(TARGETS):
+        for name in before.keys() - set(targets):
             if first[name] != before[name]:
                 raise ValueError(f"Unexpected change outside catalogue projection: {name}")
-        inserted_rows = sum(len(first[table]) - len(before[table]) for table in TARGETS)
+        inserted_rows = sum(len(first[table]) - len(before[table]) for table in targets)
         if db.total_changes - start_changes != inserted_rows:
             raise ValueError("Unexpected additional writes during staging")
         changes = db.total_changes
         stage(db, sheets)
+        if budget_rows is not None:
+            stage_budgets(db, budget_rows)
         if db.total_changes != changes or snapshot(db) != first:
             raise ValueError("Identical replay changed staged data")
     finally:
@@ -318,16 +427,46 @@ def rehearse(db, fixture):
         if snapshot(db) != before:
             raise RuntimeError("Rollback failed to restore the initial database")
     return {
-        "format": source_format, "source_schema": fixture["schema_version"], "room_schema": 20, **header_evidence,
-        "sheets": {sheet: {"rows": len(sheets[sheet]), "mapped": sheet in FIELDS} for sheet in SHEETS},
+        "format": source_format, "source_schema": fixture["schema_version"], "room_schema": target_version, **header_evidence,
+        "sheets": {sheet: {"rows": source_counts.get(sheet, len(sheets[sheet])),
+                           "mapped": sheet in FIELDS or (sheet == "Budget" and budget_rows is not None)}
+                   for sheet in SHEETS},
         **report, "replay_writes": 0, "rollback_verified": True,
     }
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source-event-links", action="store_true",
+                        help="also check fixed synthetic source event and receipt-position references")
+    parser.add_argument("--source-plan-links", action="store_true",
+                        help="also check fixed synthetic versioned plan references from demand rows")
+    parser.add_argument("--source-stock-links", action="store_true",
+                        help="also check explicit synthetic consumption/movement/batch references")
+    parser.add_argument("--source-budget", action="store_true",
+                        help="also stage a fixed synthetic budget period with no amount or confirmation")
+    parser.add_argument("--room-schema", choices=sorted(ROOM_IDENTITIES), type=int, default=DEFAULT_ROOM_SCHEMA,
+                        help="use the exact exported schema (default current Room 21)")
+    options = parser.parse_args()
+    fixture = load_fixture()
+    if options.source_event_links or options.source_plan_links or options.source_stock_links or options.source_budget:
+        headers = load_source_headers()
+        fixture["format"] = "EG synthetic rehearsal 3"
+        fixture["sheets"].update(example_event_sheets(headers))
+        if options.source_plan_links or options.source_stock_links or options.source_budget:
+            fixture["format"] = "EG synthetic rehearsal 4"
+            fixture["sheets"].update(example_plan_sheets(headers))
+        if options.source_stock_links or options.source_budget:
+            fixture["format"] = "EG synthetic rehearsal 5"
+            fixture["sheets"].update(example_stock_sheets(headers))
+        if options.source_budget:
+            fixture["format"] = "EG synthetic rehearsal 6"
+            columns = headers["Budget"]
+            record = {"Budget_ID": "synthetic-budget", "Von": "2024-02-29", "Bis": "2024-03-01"}
+            fixture["sheets"]["Budget"] = {"headers": columns, "rows": [[record.get(column) for column in columns]]}
     with closing(sqlite3.connect(":memory:")) as db:
-        create_schema(db)
-        print(json.dumps(rehearse(db, load_fixture()), ensure_ascii=False, indent=2))
+        create_schema(db, options.room_schema)
+        print(json.dumps(rehearse(db, fixture), ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

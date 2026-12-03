@@ -188,7 +188,7 @@ class PlanExecutionOnDeviceTest {
             } finally { reopened.close() }
             assertEquals(operationsBefore + 3, dao.operationCount())
             // A second real UI plan places additional demand outside seven
-            // days. Opening shopping must carry the applied 56-day view.
+            // days. The five-week view includes this demand and survives a shopping handoff.
             tap("Neuen Vorgang beginnen")
             tap("Plan anlegen oder überarbeiten")
             field("Plantitel", "$fixture-future")
@@ -202,25 +202,41 @@ class PlanExecutionOnDeviceTest {
             tap("Planversion lokal speichern")
             compose.waitUntil(25_000) { runBlocking { dao.allPlannedEntries().any { it.productVersionId == version && it.date == planDay.plusDays(30).toString() } } }
             field("Ansicht ab JJJJ-MM-TT", planDay.toString())
-            compose.onNodeWithTag("plan_horizon_56 Tage").performScrollTo().performClick()
-            tap("Planungszeitraum anzeigen")
-            compose.waitUntil(25_000) { compose.onAllNodes(hasTestTag("planning_applied_scope") and hasText(planDay.plusDays(55).toString(),substring = true)).fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithTag("shopping_$version").performScrollTo().assertTextContains("400 g",substring = true)
-            for (instant in listOf(AppCalendar.endOfDayMillis(actualDay), AppCalendar.startOfDayMillis(planDay))) {
-                val report = FoodStore(db) { instant }.planningReport(planDay.toString(), planDay.plusDays(55).toString())
-                assertEquals(400_000L, report.shopping.single { it.versionId == version }.knownMissing)
+            for (days in listOf(56L, 35L)) {
+                val end = planDay.plusDays(days - 1).toString()
+                compose.onNodeWithTag("plan_horizon_$days Tage").performScrollTo().performClick()
+                tap("Planungszeitraum anzeigen")
+                compose.waitUntil(25_000) {
+                    compose.onAllNodes(hasTestTag("planning_applied_scope") and hasText(end, substring = true))
+                        .fetchSemanticsNodes().size == 1
+                }
+                compose.onNodeWithTag("shopping_$version").performScrollTo().assertTextContains("400 g", substring = true)
+                for (instant in listOf(AppCalendar.endOfDayMillis(actualDay), AppCalendar.startOfDayMillis(planDay))) {
+                    val report = FoodStore(db) { instant }.planningReport(planDay.toString(), end)
+                    assertEquals(400_000L, report.shopping.single { it.versionId == version }.knownMissing)
+                }
+                compose.onNodeWithTag("plan_open_shopping").performScrollTo().performClick()
+                waitTag("workspace_page_SHOPPING")
+                compose.waitUntil(25_000) {
+                    compose.onAllNodes(hasTestTag("shopping_applied_scope") and hasText(end, substring = true))
+                        .fetchSemanticsNodes().size == 1
+                }
+                compose.onNodeWithTag("shopping_horizon_$days Tage").assertIsSelected()
+                compose.onNodeWithTag("shopping_need_$version").assertTextContains("400 g", substring = true)
+                compose.activityRule.scenario.recreate()
+                waitTag("workspace_page_SHOPPING")
+                waitTag("shopping_applied_scope")
+                compose.onNodeWithTag("shopping_applied_scope").assertTextContains(end, substring = true)
+                compose.onNodeWithTag("shopping_horizon_$days Tage").assertIsSelected()
+                assertEquals(operationsBefore + 4, dao.operationCount())
+                assertEquals(mealsBefore, dao.activeConsumptionCount())
+                assertEquals(stockBefore, dao.planningBatches())
+                if (days == 56L) {
+                    compose.onNodeWithTag("workspace_tab_PLAN").performClick()
+                    waitTag("planning_applied_scope")
+                    compose.onNodeWithTag("plan_horizon_$days Tage").assertIsSelected()
+                }
             }
-            assertEquals(operationsBefore + 4,dao.operationCount())
-            compose.onNodeWithTag("plan_open_shopping").performScrollTo().performClick()
-            waitTag("workspace_page_SHOPPING")
-            compose.waitUntil(25_000) { compose.onAllNodes(hasTestTag("shopping_applied_scope") and hasText(planDay.plusDays(55).toString(),substring = true)).fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithTag("shopping_horizon_56 Tage").assertIsSelected()
-            compose.onNodeWithTag("shopping_need_$version").performScrollTo().assertTextContains("400 g",substring = true)
-            compose.activityRule.scenario.recreate(); waitTag("workspace_page_SHOPPING")
-            waitTag("shopping_applied_scope")
-            compose.onNodeWithTag("shopping_applied_scope").assertTextContains(planDay.plusDays(55).toString(),substring = true)
-            assertEquals(operationsBefore + 4,dao.operationCount())
-            assertEquals(mealsBefore,dao.activeConsumptionCount()); assertEquals(stockBefore,dao.planningBatches())
             // A list item opens an interpreted line only. Even an actual zero
             // payment requires a new gesture after Activity recreation.
             tap("Neuen Vorgang beginnen")

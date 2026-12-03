@@ -1,10 +1,12 @@
 package de.ernaehrung.demo.ui.screens
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.math.BigInteger
 import de.ernaehrung.demo.data.local.*
@@ -13,7 +15,7 @@ import de.ernaehrung.demo.ui.*
 /** Preview only: no budget claim without a reconciled expense balance and known other basket lines. */
 internal fun shoppingCandidateBudgetAfter(report: ShoppingReport, item: ShoppingLine, candidate: ShoppingQuote): Long? {
     val remaining = report.budget.remainingBudgetCents ?: return null
-    if (report.budget.issue != null || item.need.unknownRequirements > 0 ||
+    if (report.budget.issue != null || report.hasUnresolvedPlanRequirements || item.need.unknownRequirements > 0 ||
         candidate.issues.isNotEmpty() || candidate.exactPackCount == null) return null
     val cost = candidate.costCents ?: return null
     val otherLines = report.items.filter { it.need.versionId != item.need.versionId }
@@ -22,7 +24,9 @@ internal fun shoppingCandidateBudgetAfter(report: ShoppingReport, item: Shopping
     val otherCosts = otherLines.fold(BigInteger.ZERO) { total, line ->
         total + BigInteger.valueOf(line.calculatedCostCents!!)
     }
-    val balance = BigInteger.valueOf(remaining) - otherCosts - BigInteger.valueOf(cost)
+    val basketCost = otherCosts + BigInteger.valueOf(cost)
+    if (basketCost !in BigInteger.ZERO..BigInteger.valueOf(Money.MAX_CENTS)) return null
+    val balance = BigInteger.valueOf(remaining) - basketCost
     return balance.takeIf { it >= BigInteger.valueOf(Long.MIN_VALUE) &&
         it <= BigInteger.valueOf(Long.MAX_VALUE) }?.toLong()
 }
@@ -33,15 +37,14 @@ internal fun LocalShoppingScreen(data: LocalDataState, blocked: Boolean, operati
     val ui by model.shopping.collectAsStateWithLifecycle()
     val guard = rememberUpdatedState(blocked); val operation = rememberUpdatedState(operationId)
     val applied = remember(model) { model.appliedShoppingScope() }
-    val days = runCatching { java.time.temporal.ChronoUnit.DAYS.between(java.time.LocalDate.parse(applied.startsOn),java.time.LocalDate.parse(applied.endsOn)) + 1L }.getOrNull()
     var start by rememberSaveable { mutableStateOf(applied.startsOn) }
     var purchase by rememberSaveable { mutableStateOf(applied.purchaseOn) }
-    var horizon by rememberSaveable { mutableStateOf(when (days) { 1L -> "1 Tag"; 56L -> "56 Tage"; else -> "7 Tage" }) }
+    var horizon by rememberSaveable { mutableStateOf(PlanningHorizons.labelForRange(applied.startsOn, applied.endsOn).orEmpty()) }
     var budget by rememberSaveable { mutableStateOf(applied.budgetId.orEmpty()) }
     Heading("Einkaufsvorschläge", "Offener Restbedarf · Packungen · Preisangaben")
     Hint("Diese Liste plant einen Einkauf. Auswahl und Abhaken buchen weder Kauf, Ausgabe noch Zugang. Abgehakte Positionen bleiben in Bedarf und Kostenschätzung enthalten.", Sage)
     Field("Bedarf ab JJJJ-MM-TT", start, { start = it },modifier = Modifier.testTag("shopping_start_input"))
-    WrappingChoices(listOf("1 Tag", "7 Tage", "56 Tage"), horizon, "shopping_horizon_") { horizon = it }
+    WrappingChoices(PlanningHorizons.labels, horizon, "shopping_horizon_") { horizon = it }
     Field("Geplanter Einkaufstag JJJJ-MM-TT", purchase, { purchase = it },modifier = Modifier.testTag("shopping_purchase_input"))
     val report = ui.report
     val budgets = report?.budgets.orEmpty()
@@ -49,9 +52,10 @@ internal fun LocalShoppingScreen(data: LocalDataState, blocked: Boolean, operati
     IdPicker("Budget für Einkaufsvergleich", listOf("" to "Kein Budget gewählt") + budgets.filter { it.id !in superseded }.map {
         it.id to "${it.label ?: "Altes Budget"} · ${it.startsOn}–${it.endsOn} · ${it.amountCents?.let { value -> if (it.currency == "EUR") Money.format(value) else "Währung ungeklärt" } ?: "Betrag ungeklärt"}"
     }, budget) { budget = it }
-    Action("Einkaufsliste anzeigen", true) {
-        model.showShopping(start, when (horizon) { "1 Tag" -> 1L; "56 Tage" -> 56L; else -> 7L }, purchase, budget.takeIf(String::isNotEmpty))
-    }
+    val days = PlanningHorizons.daysByLabel[horizon]
+    if (days != null) Action("Einkaufsliste anzeigen", true) {
+        model.showShopping(start, days, purchase, budget.takeIf(String::isNotEmpty))
+    } else Text("Zeitraum auswählen.")
     ui.error?.let { Hint(it) }
     val purchaseHandoff by model.shoppingPurchaseHandoffState.collectAsStateWithLifecycle()
     purchaseHandoff.error?.let { Hint(it) }
@@ -69,9 +73,26 @@ internal fun LocalShoppingScreen(data: LocalDataState, blocked: Boolean, operati
         KV("Bestätigte Budgetobergrenze", report.budget.usableLimitCents?.let(Money::format) ?: "Ungeklärt")
         report.budget.issue?.let { Text(it) }
         val excess = report.budget.knownCostsOverLimitCents
-        if (excess != null && excess > 0) Hint("Bekannte Einkaufskosten und erfasste Ausgaben überschreiten die Budgetobergrenze um ${Money.format(excess)}.")
+        val expenseStatus = when {
+            report.budget.issue != null -> "Ausgabenabgleich: gültiges Budget erforderlich."
+            report.budget.expensesThroughOn == null -> "Für diese Budgetfassung liegt kein auswertbarer Ausgabenzeitraum bis heute vor."
+            report.budget.paidTotalCents != null -> "Ausgaben bis ${report.budget.expensesThroughOn} vollständig abgeglichen."
+            else -> "Ausgaben bis ${report.budget.expensesThroughOn} nicht vollständig abgeglichen."
+        }
+        if (excess != null && excess > 0) {
+            val exactInputs = report.estimatedTotalCents != null && report.budget.paidTotalCents != null
+            val amount = Money.format(excess)
+            val warning = if (exactInputs)
+                "Voraussichtlicher Einkauf und vollständig abgeglichene Ausgaben überschreiten die Budgetobergrenze um $amount."
+            else "Bekannte Einkaufskosten und erfasste Ausgaben überschreiten die Budgetobergrenze um mindestens $amount."
+            Box(Modifier.testTag("shopping_budget_excess").semantics(mergeDescendants = true) {}) { Hint(warning) }
+        }
         KV("Erfasste Ausgaben im Budgetzeitraum bis ${report.budget.expensesThroughOn ?: "ungeklärt"}", report.budget.knownPaidCents?.let(Money::format) ?: "Ungeklärt")
-        Text("Verbleibendes Budget: ${report.budget.remainingBudgetCents?.let(Money::format) ?: "ungeklärt. Ausgaben unter Käufe für den Budgetzeitraum bis heute vollständig abgleichen."}", Modifier.testTag("shopping_budget_remaining"))
+        Text(expenseStatus, Modifier.testTag("shopping_budget_expense_status"))
+        val remaining = report.budget.remainingBudgetCents?.let(Money::format) ?: if (
+            report.budget.issue == null && report.budget.expensesThroughOn != null
+        ) "ungeklärt. Ausgaben unter Käufe für den Budgetzeitraum bis heute vollständig abgleichen." else "ungeklärt."
+        Text("Verbleibendes Budget: $remaining", Modifier.testTag("shopping_budget_remaining"))
         KV("Nach offenem geplantem Einkauf", report.budget.afterPlannedCents?.let(Money::format) ?: "Ungeklärt")
     }
     if (report.items.isEmpty()) Text("Keine aktuelle Produktfehlmenge in diesem Ausschnitt. Das bestätigt keine vollständig geplante Ernährung.")
@@ -137,12 +158,13 @@ private fun ShoppingItem(line: ShoppingLine, report: ShoppingReport, blocked: St
             )
         }
         if (comparable.isNotEmpty() && comparable.none { shoppingCandidateBudgetAfter(report, item, it) != null }) {
-            Hint("Budgetwirkung nicht berechenbar: Budgetausgaben müssen vollständig abgeglichen und alle weiteren Listenpositionen bepreist sein.")
+            Hint("Budgetwirkung nicht berechenbar: Budgetausgaben müssen vollständig abgeglichen, Planbedarf geklärt, alle Listenpositionen bepreist und der Gesamtbetrag darstellbar sein.")
         }
         comparable.forEach { candidate ->
             val offer = candidate.offer!!
+            val packCount = if (candidate.exactPackCount == 1L) "1 Packung" else "${candidate.exactPackCount} Packungen"
             Text(
-                "${offer.merchant ?: "Händler unbekannt"} · ${candidate.exactPackCount} Packungen · " +
+                "${offer.merchant ?: "Händler unbekannt"} · $packCount · " +
                     "${Money.format(candidate.costCents!!)} für die bekannte Fehlmenge" +
                     " · Überschuss ${candidate.surplus?.let(Amounts::format) ?: "ungeklärt"} ${item.need.unit.label}" +
                     if (offer.id == selected) " · zur Prüfung ausgewählt" else "",

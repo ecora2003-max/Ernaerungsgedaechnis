@@ -6,7 +6,7 @@ Unter **Mehr → Ernährung** Datum im Format JJJJ-MM-TT wählen und **Tag anzei
 
 **Tatsächlichen Verzehr erfassen** bietet drei Wege:
 
-- **Ohne Lagerbezug:** konkrete Artikelversion wählen, Mahlzeit beschreiben und bekannte Menge eintragen oder bei Unklarheit leer lassen. Beispielsweise unterwegs gegessen; es entsteht keine Lagerbewegung.
+- **Ohne Lagerbezug:** Eine vorhandene Artikelversion wählen oder „Artikel unbekannt · ohne Zuordnung“ aktivieren. Die Mahlzeit beschreiben. Bei unbekanntem Artikel kann die Menge leer bleiben. Ist die Menge bekannt, ihren Wert und die tatsächlich verwendete Einheit (g, ml oder Portion) angeben. Die Nährwerte eines unzugeordneten Verzehrs bleiben unbekannt und gehen als fehlende Beiträge in die Tagesbilanz ein. Beispielsweise unterwegs gegessen; es entsteht keine Lagerbewegung.
 - **Aus Charge:** vorhandene Charge wählen und genaue gegessene Menge eintragen. Freigabe, Verbrauchsdatum und ausreichender Bestand werden geprüft. Bei Fertigportionen wird nur deren Bestand entnommen, keine erneute Rohwarenentnahme.
 - **Bestand nach FEFO:** konkrete Artikelversion und gegessene Menge wählen, vorgeschlagene geeignete Chargen prüfen und erst dann bestätigen. Fehlmengen oder ungeeignete Chargen geben keine Buchung frei; die endgültige FoodStore-Transaktion prüft den aktuellen Bestand nochmals atomar.
 

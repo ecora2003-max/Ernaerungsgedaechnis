@@ -5,8 +5,17 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.lifecycle.viewModelScope
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -16,9 +25,14 @@ import androidx.test.uiautomator.Until
 import de.eg.recipe.JsonOutput
 import de.ernaehrung.demo.data.integration.RecipeDraftBoundedJson
 import de.ernaehrung.demo.data.local.*
+import de.ernaehrung.demo.ui.DemoTheme
+import de.ernaehrung.demo.ui.LocalDataViewModel
+import de.ernaehrung.demo.ui.screens.LocalDataContent
 import java.math.BigDecimal
 import java.util.UUID
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Before
@@ -26,7 +40,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Default MainActivity throughout: actual Android share -> synthetic TEST APK
+/** Actual Android share -> synthetic TEST APK
  * reply -> manual evidence -> real system PIN/Keystore -> persisted recipe ->
  * explicitly confirmed production -> separately confirmed eating -> reopen.
  * The synthetic reply is NOT a live model or external provider acceptance.
@@ -55,6 +69,84 @@ class RecipeAiLifecycleOnDeviceTest {
         // This is a non-booking selector, not a save or consent retry.
         waitTag("choose_$id")
         compose.onNodeWithTag("choose_$id").performScrollTo().performClick()
+    }
+
+    @Test fun offlineReplyRechecksTheSelectedRoomStockBeforeReplacingTheCurrentDraft() = runBlocking {
+        val target = compose.activity.applicationContext
+        assertNull((target.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).activeNetwork)
+        val databaseName = "recipe-reply-${UUID.randomUUID()}.db"
+        val db = Room.databaseBuilder(target, FoodDatabase::class.java, databaseName).build()
+        val store = FoodStore(db)
+        val model = LocalDataViewModel(store)
+        val dao = db.foodDao()
+        val day = AppCalendar.today().toString()
+        fun editor(tag: String) = compose.onNodeWithTag(tag).fetchSemanticsNode().config[SemanticsProperties.EditableText].text
+        fun template(stockAmount: Long, version: String): Map<String, Any?> {
+            val prompt = editor("recipe_ai_prompt")
+            val request = RecipeDraftBoundedJson.decode(prompt.substringAfter("ANFRAGE:\n").substringBefore("\n\nANTWORTVORLAGE:"))
+            val stock = request["stock"] as Map<*, *>
+            val line = (stock["selectedProductLines"] as List<*>).single() as Map<*, *>
+            assertEquals(version, line["productVersionId"])
+            assertEquals("g", line["unit"])
+            assertEquals(stockAmount, (line["amountMilli"] as Number).toLong())
+            assertNull(request["shoppingNeed"])
+            return RecipeDraftBoundedJson.decode(prompt.substringAfter("ANTWORTVORLAGE:\n"))
+        }
+        fun reply(template: Map<String, Any?>, title: String): String {
+            val payload = template["payload"] as Map<*, *>
+            return JsonOutput.encode(template + ("payload" to (payload + ("title" to title))))
+        }
+        fun inspect(text: String) {
+            compose.onNodeWithTag("recipe_ai_reply").performScrollTo().performTextReplacement(text)
+            tag("recipe_ai_inspect")
+        }
+        try {
+            val version = store.rememberProduct("product", ProductInput("Testreis", quality = Quality.CONFIRMED))
+            val location = store.addLocation("location", "Testlager", true)
+            val batch = store.receive("receipt", BatchInput(version, location, 500_000L, day, release = ReleaseStatus.RELEASED), true)
+            val initial = dao.operationCount()
+            compose.runOnUiThread { compose.activity.setContent { DemoTheme {
+                Column(Modifier.systemBarsPadding().imePadding().verticalScroll(rememberScrollState())) { LocalDataContent(model, "Küche") }
+            } } }
+            tap("Rezeptvorschläge und JSON-Import"); tag("recipe_context_stock"); tag("recipe_context_refresh")
+            compose.waitUntil(25_000) { compose.onAllNodesWithText("Room-Kontext gebunden", substring = true).fetchSemanticsNodes().size == 1 }
+            tap("Rezept mit ChatGPT oder anderer KI entwerfen"); tap("Produktversion für KI-Anfrage hinzufügen")
+            compose.onNode(hasText("Testreis · $version") and hasAnyAncestor(isPopup())).performClick()
+            compose.onNodeWithTag("recipe_ai_wish").performScrollTo().performTextReplacement("Synthetisches Reisgericht")
+            tag("recipe_ai_prepare"); waitTag("recipe_ai_prompt")
+            compose.onNodeWithTag("recipe_ai_share").assertIsNotEnabled()
+            val first = template(500_000L, version)
+            val prior = reply(first, "Erster lokaler Entwurf")
+            inspect(prior)
+            compose.waitUntil(25_000) { compose.onAllNodesWithText("Entwurf: Erster lokaler Entwurf · 2 Soll-Portionen").fetchSemanticsNodes().size == 1 }
+            assertEquals(initial, dao.operationCount())
+            val other = Room.databaseBuilder(target, FoodDatabase::class.java, databaseName).build()
+            try { FoodStore(other).waste("waste", WasteInput(batch, 100_000L, day, "Synthetischer Bestandswechsel"), true) }
+            finally { other.close() }
+            assertEquals(400_000L, dao.balance(batch))
+            val staleTitle = "Entwurf: Überholte Antwort · 2 Soll-Portionen"
+            inspect(reply(first, "Überholte Antwort"))
+            val rejected = hasTestTag("recipe_ai_result") and hasText("Antwort nicht übernommen", substring = true)
+            compose.waitUntil(25_000) { compose.onAllNodes(rejected or hasText(staleTitle)).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNode(rejected).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText(staleTitle).assertDoesNotExist()
+            assertEquals(prior, editor("recipe_draft_json"))
+
+            tag("recipe_context_refresh")
+            compose.waitUntil(25_000) { compose.onAllNodesWithTag("recipe_ai_prompt").fetchSemanticsNodes().isEmpty() }
+            tag("recipe_ai_prepare"); waitTag("recipe_ai_prompt")
+            val fresh = template(400_000L, version)
+            assertNotEquals((first["payload"] as Map<*, *>)["draftId"], (fresh["payload"] as Map<*, *>)["draftId"])
+            inspect(reply(fresh, "Aktueller lokaler Entwurf"))
+            compose.waitUntil(25_000) { compose.onAllNodesWithText("Entwurf: Aktueller lokaler Entwurf · 2 Soll-Portionen").fetchSemanticsNodes().size == 1 }
+            compose.onNodeWithTag("recipe_draft_manual_review_checkbox").assertIsOff()
+            assertEquals(initial + 1, dao.operationCount()); assertEquals(400_000L, dao.balance(batch))
+            assertTrue(dao.currentRecipes().isEmpty()); assertEquals(0, dao.activeConsumptionCount())
+        } finally {
+            compose.runOnUiThread { compose.activity.setContent {} }
+            model.viewModelScope.coroutineContext.job.cancelAndJoin()
+            db.close(); target.deleteDatabase(databaseName)
+        }
     }
     private fun enterActualSystemPin(device: UiDevice) {
         fun editorVisible(): Boolean = device.currentPackageName in setOf("com.android.settings", "com.android.systemui") &&

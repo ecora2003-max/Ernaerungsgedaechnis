@@ -35,7 +35,15 @@ class SyntheticPersistenceInstrumentation : AndroidJUnitRunner() {
         val visualClasses = listOf("de.ernaehrung.demo.VisualRuntimeOnDeviceTest",
             "de.ernaehrung.demo.VisualBackupPreviewOnDeviceTest", "de.ernaehrung.demo.VisualFitnessCoverageOnDeviceTest",
             "de.ernaehrung.demo.VisualCatalogImeScrollOnDeviceTest", "de.ernaehrung.demo.VisualBodyCorrectionOnDeviceTest",
-            "de.ernaehrung.demo.VisualWorkoutHistoryOnDeviceTest")
+            "de.ernaehrung.demo.VisualWorkoutHistoryOnDeviceTest",
+            "de.ernaehrung.demo.VisualPlanningShoppingOnDeviceTest", "de.ernaehrung.demo.VisualReceiptReviewOnDeviceTest",
+            "de.ernaehrung.demo.VisualRecipeCheckpointOnDeviceTest", "de.ernaehrung.demo.VisualNutritionDiaryOnDeviceTest",
+            "de.ernaehrung.demo.VisualShoppingBudgetUnresolvedOnDeviceTest", "de.ernaehrung.demo.VisualDataQualityHandoffOnDeviceTest",
+            "de.ernaehrung.demo.VisualRecipePieceReviewOnDeviceTest",
+            "de.ernaehrung.demo.VisualTimedFefoMealOnDeviceTest",
+            "de.ernaehrung.demo.VisualWorkspaceHomeTasksOnDeviceTest",
+            "de.ernaehrung.demo.VisualBarcodeHistoryOnDeviceTest",
+            "de.ernaehrung.demo.VisualUnidentifiedMealOnDeviceTest")
         if (request.getString("eg_live_source") == "true") {
             require(request.getString("class") == liveClass) { "Explicit live test class required" }
         } else request.putString("notClass", listOfNotNull(request.getString("notClass"), liveClass).filter { it.isNotBlank() }.joinToString(","))
@@ -95,6 +103,11 @@ class SyntheticPersistenceInstrumentation : AndroidJUnitRunner() {
                     val meal = store.consume("$key-eat",ConsumptionInput(first,date,"Synthetic restart meal",10_000L,
                         listOf(Allocation(batch,10_000L))),true)
                     check(dao.balance(batch) == 65_000L)
+                    val trace = PurchasedRecipeRestartTrace(store, dao, key, date, location)
+                    val traceIds = trace.book(retry = false)
+                    trace.verify(traceIds)
+                    val traceJson = JSONObject(traceIds)
+                    result.putString("EG_RESTART_FOOD_TRACE", traceJson.toString())
                     val offerSettings = PrivateOfferSettings.forApp(targetContext)
                     val refreshAt = Instant.now().toEpochMilli()
                     offerSettings.record(key, OfferRefreshAttempt(Instant.ofEpochMilli(refreshAt), true))
@@ -152,7 +165,7 @@ class SyntheticPersistenceInstrumentation : AndroidJUnitRunner() {
                         .put("pid",Process.myPid()).put("sdk",Build.VERSION.SDK_INT).put("schema",db.openHelper.readableDatabase.version)
                         .put("date",date).put("first",first).put("second",second).put("location",location)
                         .put("batch",batch).put("meal",meal).put("operations",dao.operationCount()).put("meals",dao.activeConsumptionCount())
-                        .put("offerRefreshAt",refreshAt).put("healthCapturedAt",healthAt)
+                        .put("offerRefreshAt",refreshAt).put("healthCapturedAt",healthAt).put("foodTrace",traceJson)
                     val output = journal.startWrite()
                     try { output.write(data.toString().toByteArray(Charsets.UTF_8)); journal.finishWrite(output) }
                     catch (failure: Throwable) { journal.failWrite(output); throw failure }
@@ -237,6 +250,15 @@ class SyntheticPersistenceInstrumentation : AndroidJUnitRunner() {
                     check(store.healthExtraCache().first().records == extraRows && db.healthExtraDao().state() == extraState)
                     val date = data.getString("date"); val first = data.getString("first"); val second = data.getString("second")
                     val location = data.getString("location"); val batch = data.getString("batch"); val meal = data.getString("meal")
+                    val trace = PurchasedRecipeRestartTrace(store, dao, key, date, location)
+                    val expected = data.getJSONObject("foodTrace").let { json ->
+                        json.keys().asSequence().associateWith(json::getString)
+                    }
+                    trace.verify(expected) // Read the persisted rows before any replay can recreate them.
+                    val replayed = trace.book(retry = true)
+                    check(replayed == expected)
+                    trace.verify(replayed)
+                    result.putString("EG_RESTART_FOOD_TRACE", JSONObject(replayed).toString())
                     check(dao.balance(batch) == 65_000L && requireNotNull(dao.batch(batch)).versionId == first)
                     check(requireNotNull(dao.version(first)).energyKcal == null && requireNotNull(dao.version(second)).energyKcal == 0.0)
                     check(requireNotNull(dao.consumption(meal)).let { it.productVersionId == first && it.date == date && it.amount == 10_000L })
@@ -268,5 +290,109 @@ class SyntheticPersistenceInstrumentation : AndroidJUnitRunner() {
             result.putString("EG_RESTART_ERROR",failure.javaClass.name + ": " + failure.message)
             finish(Activity.RESULT_CANCELED,result)
         }
+    }
+}
+
+/** One explicitly paid test item, tracked through the same FoodStore boundaries as the offline app. */
+internal class PurchasedRecipeRestartTrace(
+    private val store: FoodStore, private val dao: FoodDao, proofKey: String, seedDate: String,
+    private val location: String
+) {
+    private val key = "$proofKey-food"
+    // Yesterday is already a valid receipt day in both Berlin and UTC, including the midnight boundary.
+    private val date = LocalDate.parse(seedDate).minusDays(1).toString()
+    private val merchant = "Testmarkt $proofKey"
+    private val text = "TOFU 100 G"
+
+    suspend fun book(retry: Boolean): Map<String, String> {
+        val mealsBefore = dao.activeConsumptionCount()
+        val original = store.rememberProduct("$key-original", ProductInput("Synthetic tofu $key"))
+        val product = requireNotNull(dao.version(original)).productId
+        val alias = store.saveAlias("$key-alias", AliasInput(original, text, merchant, AliasKind.RECEIPT,
+            reason = "Synthetic package checked"), confirmed = true)
+        if (!retry) check(store.matchAlias(text, merchant, AliasKind.RECEIPT).reusableVersionId == original)
+        val plan = store.savePlan("$key-plan", PlanInput("Synthetic forecast", date, date,
+            listOf(PlanEntryInput("portion", date, PlanKind.DIRECT_CONSUMPTION, original,
+                amount = 30_000L, unit = BaseUnit.GRAM)), "Synthetic meal plan"))
+        val receipt = store.savePurchase("$key-buy", PurchaseInput(merchant, date, 199L,
+            listOf(PurchaseLineInput(text, "Tofu", original, 100_000L, BaseUnit.GRAM, 199L)),
+            "Synthetic payment confirmed"), true)
+        val line = dao.receiptLines(receipt).single()
+        if (!retry) check(dao.receiptBooking(line.id) == null && dao.paidPriceForLine(line.id) == null)
+        val stock = store.bookPurchaseLine("$key-stock", PurchaseStockInput(line.id,
+            BatchInput(original, location, 100_000L, date, release = ReleaseStatus.RELEASED),
+            true, "100 g net", "Synthetic usable quantity confirmed"), true)
+        val price = store.saveHistoricalPaidPrice("$key-price", PaidPriceBasisReview("$key-buy", line.id,
+            original, 1L, 0L, null, true, true, true, true, "Synthetic net item and discount checked"), true)
+        val recipe = store.saveRecipe("$key-recipe", RecipeInput("Synthetic tofu recipe", 2_000L,
+            listOf(RecipeItemInput(original, 88_000L)), "Synthetic preparation"))
+        val output = store.produce("$key-cook", ProductionInput(recipe, 2_000L,
+            listOf(Allocation(stock, 88_000L)), location, date, true, "Synthetic container checked",
+            release = ReleaseStatus.RELEASED), true)
+        val outputVersion = requireNotNull(dao.batch(output)).versionId
+        if (!retry) {
+            check(dao.activeConsumptionCount() == mealsBefore)
+            check(dao.balance(stock) == 12_000L && dao.balance(output) == 2_000L)
+        }
+        val cookedMeal = store.consume("$key-eat-cooked", ConsumptionInput(outputVersion, date,
+            "Synthetic prepared portion", 1_000L, listOf(Allocation(output, 1_000L))), true)
+        val rawMeal = store.consume("$key-eat-raw", ConsumptionInput(original, date, "Synthetic direct meal",
+            12_000L, listOf(Allocation(stock, 12_000L))), true)
+        val revision = store.rememberProduct("$key-revision", ProductInput("Synthetic revised tofu", energyKcal = 0.0),
+            product, "Synthetic label correction", original)
+        check(dao.activeConsumptionCount() == mealsBefore + if (retry) 0 else 2)
+        return mapOf("product" to product, "original" to original, "revision" to revision, "alias" to alias,
+            "plan" to plan, "receipt" to receipt, "line" to line.id, "stock" to stock, "price" to price,
+            "recipe" to recipe, "output" to output, "outputVersion" to outputVersion,
+            "rawMeal" to rawMeal, "cookedMeal" to cookedMeal)
+    }
+
+    suspend fun verify(ids: Map<String, String>) {
+        val original = ids.getValue("original")
+        val stock = ids.getValue("stock")
+        val output = ids.getValue("output")
+        val recipe = ids.getValue("recipe")
+        val receipt = ids.getValue("receipt")
+        check(dao.purchase("$key-buy")?.let { it.receiptId == receipt && it.currency == "EUR" } == true)
+        check(dao.receipt(receipt)?.let { it.totalCents == 199L && it.purchasedOn == date && it.merchant == merchant } == true)
+        val line = dao.receiptLines(receipt).single()
+        check(line.id == ids.getValue("line") && line.versionId == original && line.amount == 100_000L)
+        check(dao.receiptBooking(line.id)?.operationId == "$key-stock")
+        check(dao.batch(stock)?.let { it.originOperationId == "$key-stock" && it.versionId == original } == true)
+        check(dao.paidPriceForLine(line.id)?.let { it.id == ids.getValue("price") && it.versionId == original &&
+            it.purchaseOperationId == "$key-buy" && it.unitPriceCents == 199L && it.linePaidCents == 199L } == true)
+        check(dao.ingredients(recipe).single().let { it.productVersionId == original && it.amount == 88_000L })
+        check(dao.production("$key-cook")?.let { it.recipeVersionId == recipe && it.outputBatchId == output &&
+            it.actualPortions == 2_000L } == true)
+        check(dao.batch(output)?.let { it.recipeVersionId == recipe && it.versionId == ids.getValue("outputVersion") &&
+            it.originOperationId == "$key-cook" } == true)
+        val movements = dao.stockMovementSnapshotRows().filter { it.batchId == stock || it.batchId == output }
+        val expectedMovements = setOf(
+            Triple("$key-stock", stock, 100_000L), Triple("$key-cook", stock, -88_000L),
+            Triple("$key-cook", output, 2_000L), Triple("$key-eat-raw", stock, -12_000L),
+            Triple("$key-eat-cooked", output, -1_000L))
+        check(movements.size == expectedMovements.size &&
+            movements.map { Triple(it.operationId, it.batchId, it.delta) }.toSet() == expectedMovements)
+        val meals = store.dayNutrition(date).meals.filter { it.event.productVersionId in setOf(original, ids.getValue("outputVersion")) }
+        check(meals.size == 2)
+        for ((operation, id) in listOf("$key-eat-raw" to ids.getValue("rawMeal"), "$key-eat-cooked" to ids.getValue("cookedMeal"))) {
+            val movement = movements.single { it.operationId == operation }
+            val meal = meals.single { it.event.id == id && it.event.operationId == operation }
+            check(movement.movementKind == MovementKind.CONSUMPTION && movement.consumptionId == id &&
+                movement.allocationAmount == -movement.delta && movement.consumptionAllocatedTotal == -movement.delta &&
+                movement.unmatchedConsumptionAllocations == 0 && meal.event.amount == -movement.delta)
+            check(meal.event.productVersionId == if (movement.batchId == stock) original else ids.getValue("outputVersion"))
+            check(NutritionGap.MISSING_VALUE in meal.nutrition[Nutrient.ENERGY].gaps && meal.nutrition[Nutrient.ENERGY].knownAmount == null)
+        }
+        val forecast = store.plannedNutrition(date, date).days.single { it.date == date }.lines.single { it.planVersionId == ids.getValue("plan") }
+        check(forecast.entry.productVersionId == original && forecast.entry.amount == 30_000L)
+        check(store.planExecution(forecast.entry.id).status.let { it.events.isEmpty() && it.knownExecuted == 0L && it.remainingAmount == 30_000L })
+        check(dao.balance(stock) == 0L && dao.balance(output) == 1_000L)
+        val catalog = store.catalog().first().single { it.version.productId == ids.getValue("product") }
+        check(catalog.stockAmount == 0L && catalog.version.id == ids.getValue("revision") && catalog.version.energyKcal == 0.0)
+        check(dao.versions(catalog.version.productId).map { it.id } == listOf(original, catalog.version.id))
+        val match = store.matchAlias(text, merchant, AliasKind.RECEIPT)
+        check(match.status == AliasMatchStatus.REVIEW && match.reusableVersionId == null &&
+            match.candidates.single().let { it.confirmed && it.alias?.id == ids.getValue("alias") && it.version.id == original })
     }
 }

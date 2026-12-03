@@ -71,6 +71,7 @@ internal class HistoricalPaidComparisonReader(private val db: FoodDatabase) {
     suspend fun compare(scope: HistoricalPaidComparisonScope): HistoricalPaidComparison = db.withTransaction {
         val evidence = dao.allPaidPrices().mapNotNull { row ->
             val line = dao.receiptLine(row.receiptLineId) ?: return@mapNotNull null
+            if (line.paidPriceSourceRejection() != null) return@mapNotNull null
             val stockProof = if (line.versionId == null) {
                 val entry = dao.receiptBooking(line.id) ?: return@mapNotNull null
                 dao.operation(entry.operationId) ?: return@mapNotNull null

@@ -18,15 +18,17 @@ internal fun LocalPlanningScreen(state: LocalDataState, blocked: Boolean, operat
     val currentOperation = rememberUpdatedState(operationId)
     val ui by model.planning.collectAsStateWithLifecycle()
     val shoppingError by model.shoppingNavigationError.collectAsStateWithLifecycle()
-    var starts by rememberSaveable { mutableStateOf(AppCalendar.today().toString()) }
-    var horizon by rememberSaveable { mutableStateOf("7 Tage") }
-    Heading("Planung & Bedarf", "Gemeinsame Einträge für Tag, Woche und acht Wochen")
+    val applied = remember(model) { model.appliedPlanningRange() }
+    var starts by rememberSaveable { mutableStateOf(applied.first) }
+    var horizon by rememberSaveable { mutableStateOf(PlanningHorizons.labelForRange(applied.first, applied.second).orEmpty()) }
+    Heading("Planung & Bedarf", "Gemeinsame Einträge für einen Tag, eine Woche und vier bis acht Wochen")
     Hint("Planen verändert keinen Bestand und zählt nicht zur Ernährung. Alle aktiven Pläne teilen sich rechnerisch denselben Vorrat. Neue Versionen ersetzen nur die bisherige Planung.", Sage)
     Field("Ansicht ab JJJJ-MM-TT", starts, { starts = it },modifier = Modifier.testTag("planning_start_input"))
-    WrappingChoices(listOf("1 Tag", "7 Tage", "56 Tage"), horizon, "plan_horizon_") { horizon = it }
-    Action("Planungszeitraum anzeigen", true) {
-        model.showPlanning(starts, when (horizon) { "1 Tag" -> 1L; "56 Tage" -> 56L; else -> 7L })
-    }
+    WrappingChoices(PlanningHorizons.labels, horizon, "plan_horizon_") { horizon = it }
+    val days = PlanningHorizons.daysByLabel[horizon]
+    if (days != null) Action("Planungszeitraum anzeigen", true) {
+        model.showPlanning(starts, days)
+    } else Text("Zeitraum auswählen.")
     ui.error?.let { Hint(it) }
     val report = ui.report
     if (report == null) {

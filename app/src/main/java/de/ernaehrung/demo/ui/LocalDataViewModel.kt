@@ -47,7 +47,9 @@ internal data class RecipeDraftContextUiState(
     val context: RecipeTypedContext? = null,
     val busy: Boolean = false,
     val error: String? = null,
-    val localStock: LocalRecipeStock? = null
+    val localStock: LocalRecipeStock? = null,
+    /** Re-read only the Room sources selected for this exact request. */
+    val recheckForReply: (suspend () -> Boolean)? = null
 )
 
 /** A host-bound preview and the result of its separate, explicit UI action. */
@@ -215,9 +217,8 @@ class LocalDataViewModel internal constructor(
     internal fun prepareShoppingForPlanning(start: String,end: String): Boolean {
         val visible = planning.value
         val report = visible.report
-        val days = runCatching { java.time.temporal.ChronoUnit.DAYS.between(java.time.LocalDate.parse(start),java.time.LocalDate.parse(end)) + 1L }.getOrNull()
         if (visible.error != null || report == null || report.startsOn != start || report.endsOn != end ||
-            planRange.value != (start to end) || days !in listOf(1L,7L,56L)) {
+            planRange.value != (start to end) || PlanningHorizons.labelForRange(start, end) == null) {
             shoppingNavigationMessage.value = "Planungszeitraum geändert oder noch nicht lesbar. Aktuelle Ansicht abwarten und erneut öffnen."
             return false
         }
@@ -294,6 +295,7 @@ class LocalDataViewModel internal constructor(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ExecutionUiState())
     fun showExecution(entryId: String) { chosenExecutionEntry.value = entryId }
     private val planRange = MutableStateFlow(AppCalendar.today().let { it.toString() to it.plusDays(6).toString() })
+    internal fun appliedPlanningRange() = planRange.value
     val planning: StateFlow<PlanningUiState> = planRange.flatMapLatest { (start, end) ->
         store.watchPlanning(start, end).map { PlanningUiState(it) }.onStart { emit(PlanningUiState()) }
             .catch { emit(PlanningUiState(error = "Planung konnte nicht gelesen werden: ${it.message}")) }
@@ -327,6 +329,8 @@ class LocalDataViewModel internal constructor(
     val saveState = saving.asStateFlow()
     fun newOperation() { if (!saving.value.busy) saving.value = SaveState() }
     suspend fun operationDetails(id: String) = store.operationDetails(id)
+    internal suspend fun previewTimedMealStock(versionId: String, amount: Long, date: String, occurredAt: Long) =
+        store.previewTimedMealStock(versionId, amount, date, occurredAt)
 
     fun save(operationId: String, action: suspend FoodStore.() -> String) {
         if (saving.value.busy || saving.value.succeeded) return
@@ -377,7 +381,8 @@ class LocalDataViewModel internal constructor(
                 else null
                 val (context, localStock) = store.readLocalRecipeContext(flags, scope)
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                recipeContext.value = RecipeDraftContextUiState(flags, context, localStock = localStock)
+                recipeContext.value = RecipeDraftContextUiState(flags, context, localStock = localStock,
+                    recheckForReply = { recipeReplyContextMatches(flags, scope, context) })
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
@@ -386,6 +391,17 @@ class LocalDataViewModel internal constructor(
                     "Lokaler Rezeptkontext nicht verfügbar: ${e.message}")
             }
         }
+    }
+
+    private suspend fun recipeReplyContextMatches(flags: RecipeGate.Flags, scope: ShoppingScope?, original: RecipeTypedContext): Boolean {
+        val binding = original.contentBinding ?: return false
+        if (recipeContext.value.context !== original) return false
+        val fresh = store.readRecipeTypedContext(flags, scope)
+        val checkedAt = fresh.contentBinding?.snapshotAt ?: return false
+        // A new read has its own capture instant. Compare its actual scope, revisions and rows at the original instant.
+        return recipeContext.value.context === original && !checkedAt.isBefore(binding.snapshotAt) &&
+            ContextBinding.matches(binding, flags, fresh.stock?.copy(capturedAt = binding.snapshotAt),
+                fresh.shopping?.copy(capturedAt = binding.snapshotAt), fresh.offers?.copy(capturedAt = binding.snapshotAt))
     }
 
     internal fun clearRecipeDraftContext() {

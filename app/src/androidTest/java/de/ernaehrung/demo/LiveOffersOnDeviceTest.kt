@@ -90,7 +90,7 @@ class LiveOffersOnDeviceTest {
         val line = ShoppingLine(need, null, emptyList(), day.toString(), day.toString(), null, null, null, null, null,
             setOf(ShoppingIssue.UNKNOWN_REQUIREMENT, ShoppingIssue.NO_OFFER), false, false, id, id)
         val report = ShoppingReport(ShoppingScope(day.toString(), day.toString(), day.toString()), Instant.now().toString(),
-            listOf(line), emptyList(), emptyList(), null, null, true, ShoppingBudget(null, null, null, null))
+            listOf(line), emptyList(), emptyList(), null, null, true, ShoppingBudget(null, null, null, null), hasUnresolvedPlanRequirements = true)
         val displayedReport = androidx.compose.runtime.mutableStateOf(report)
         val before = dao.operationCount(); val stock = dao.stockMovementSnapshotRows(); val paid = dao.allPaidPrices()
         val health = db.healthDao().history("com.sec.android.app.shealth"); val bodies = db.bodyDao().versions()

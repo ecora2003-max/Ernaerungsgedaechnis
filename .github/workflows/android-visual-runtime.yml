@@ -3,12 +3,20 @@ on:
   workflow_dispatch:
     inputs:
       scenario:
-        description: 'Standard: Katalog, Sicherung und Fitness. All ergänzt Tastatur-Scrollen, Körperwertkorrektur und Trainingsverlauf.'
+        description: 'Standard: Katalog, Sicherung und Fitness. All ergänzt Tastatur-Scrollen, Körperwertkorrektur, Trainingsverlauf, Planung/Einkauf, Bon, Rezeptentwurf, Ernährungstagebuch, Budgetunsicherheit, Datenqualität, gewogene Stückmenge, zeitgenaue Lagerentnahme Start-Aufgabenübersicht, historische Barcode-Fassung und Mahlzeit ohne Artikel.'
         type: choice
-        options: [standard, all, catalog, backup, fitness, catalog-ime-scroll, body-correction, workout-history]
+        options: [standard, all, catalog, backup, fitness, catalog-ime-scroll, body-correction, workout-history, planning-shopping, receipt-review, recipe-checkpoint, nutrition-diary, shopping-budget-unresolved, data-quality-handoff, recipe-piece-review, timed-fefo-meal, home-tasks, barcode-history, unidentified-meal]
         default: standard
       render_control:
         description: 'Katalog auf frischem Emulator ohne Video zum Rendervergleich wiederholen'
+        type: boolean
+        default: false
+      startup_diagnostic:
+        description: 'Separat drei normale Launcher-Starts auf frischem API-35-Emulator messen'
+        type: boolean
+        default: false
+      trace_cold_start:
+        description: 'Zusätzlich isolierten Kaltstart ohne Bildabtastung im Launcher-Diagnosejob tracen'
         type: boolean
         default: false
   pull_request:
@@ -18,6 +26,12 @@ on:
       - 'tools/test_visual_apk_provenance.py'
       - 'tools/resource_evidence.py'
       - 'tools/test_resource_evidence.py'
+      - 'tools/runner_resource_observation.py'
+      - 'tools/test_runner_resource_observation.py'
+      - 'tools/check_runner_resource_observation.py'
+      - 'tools/test_check_runner_resource_observation.py'
+      - 'tools/check_kvm_capability.py'
+      - 'tools/test_check_kvm_capability.py'
       - 'tools/visual_runtime/**'
       - 'tools/visual_reference/**'
       - 'app/src/main/**'
@@ -66,12 +80,15 @@ jobs:
         run: |
           python3 -m unittest discover -s tools -p 'test_visual_apk_provenance.py'
           python3 -m unittest discover -s tools -p 'test_resource_evidence.py'
+          python3 -m unittest discover -s tools -p 'test_runner_resource_observation.py'
+          python3 -m unittest discover -s tools -p 'test_check_runner_resource_observation.py'
+          python3 -m unittest discover -s tools -p 'test_check_kvm_capability.py'
           if ! command -v ffmpeg || ! command -v ffprobe; then sudo apt-get update && sudo apt-get install -y ffmpeg; fi
           python3 -m unittest discover -s tools/visual_runtime -p 'test_*.py'
           if ! /usr/bin/python3 -c 'from PIL import Image'; then sudo apt-get update && sudo apt-get install -y python3-pil; fi
           /usr/bin/python3 -m unittest discover -s tools/visual_reference -p 'test_*.py'
       - name: Assemble debug app and instrumentation APKs once
-        run: ./gradlew --no-daemon --max-workers=2 :app:assembleDebug :app:assembleDebugAndroidTest
+        run: python3 tools/runner_resource_observation.py build "$RUNNER_TEMP/runner-resource/build.json" -- ./gradlew --no-daemon --max-workers=2 :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Bind APK hashes to the checkout and producer attempt
         id: provenance
         run: python3 tools/visual_apk_provenance.py build "$RUNNER_TEMP/visual-apks"
@@ -84,6 +101,37 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+      - name: Bind build observation to the actual producer manifest and artifact ID
+        continue-on-error: true # Telemetry only; the actual APK producer and installation gates stay strict.
+        if: ${{ !cancelled() && steps.upload.outcome == 'success' }}
+        env:
+          PRODUCER_ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          PRODUCER_MANIFEST_SHA: ${{ steps.provenance.outputs.manifest-sha256 }}
+        run: |
+          test -f "$RUNNER_TEMP/runner-resource/build.json" || { echo "::warning::No sampled build observation"; exit 1; }
+          cp "$RUNNER_TEMP/visual-apks/visual-build.json" "$RUNNER_TEMP/runner-resource/visual-build.json"
+          python3 - <<'PYTHON'
+          import hashlib, json, os
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"]) / "runner-resource"
+          file = root / "visual-build.json"
+          digest = hashlib.sha256(file.read_bytes()).hexdigest()
+          if digest != os.environ["PRODUCER_MANIFEST_SHA"]:
+              raise SystemExit("Resource archive producer manifest mismatch")
+          (root / "producer.json").write_text(json.dumps({
+              "artifactId": os.environ["PRODUCER_ARTIFACT_ID"],
+              "manifestSha256": digest
+          }, indent=2) + "\n")
+          PYTHON
+      - name: Upload sampled build resource observation separately
+        continue-on-error: true
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: visual-runner-build-resource-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runner-resource/
+          if-no-files-found: ignore
+          retention-days: 30
   visual-api35:
     needs: build-apks
     name: Visual API 35 (${{ matrix.scenario }})
@@ -92,12 +140,24 @@ jobs:
       matrix:
         scenario: >-
           ${{ fromJSON((inputs.scenario && inputs.scenario != 'standard' && inputs.scenario != 'all' && format('["{0}"]', inputs.scenario))
-              || format('["catalog","backup","fitness"{0}{1}{2}]',
+              || format('["catalog","backup","fitness"{0}{1}{2}{3}{4}{5}{6}{7}{8}{9}{10}{11}{12}{13}]',
                   (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[ime-scroll]'))) && ',"catalog-ime-scroll"' || '',
                   (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[body-correction]'))) && ',"body-correction"' || '',
-                  (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[workout-history]'))) && ',"workout-history"' || '')) }}
+                  (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[workout-history]'))) && ',"workout-history"' || '',
+                  (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[planning-shopping]'))) && ',"planning-shopping"' || '',
+                  (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[receipt-review]'))) && ',"receipt-review"' || '',
+                  (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[recipe-checkpoint]'))) && ',"recipe-checkpoint"' || '',
+                  (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[nutrition-diary]'))) && ',"nutrition-diary"' || '',
+                  (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[shopping-budget-unresolved]'))) && ',"shopping-budget-unresolved"' || '',
+                  (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[data-quality-handoff]'))) && ',"data-quality-handoff"' || '',
+                  (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[recipe-piece-review]'))) && ',"recipe-piece-review"' || '',
+                  (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[timed-fefo-meal]'))) && ',"timed-fefo-meal"' || '',
+                  (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[home-tasks]'))) && ',"home-tasks"' || '',
+                  (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[barcode-history]'))) && ',"barcode-history"' || '',
+                  (inputs.scenario == 'all' || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[unidentified-meal]'))) && ',"unidentified-meal"' || '')) }}
     env:
       EG_VISUAL_SCENARIO: ${{ matrix.scenario }}
+      EG_VISUAL_PAIRED: ${{ matrix.scenario == 'catalog' && (inputs.render_control || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[render-control]'))) }}
       EG_APK_ARTIFACT_ID: ${{ needs.build-apks.outputs.artifact-id }}
       EG_APK_MANIFEST_SHA: ${{ needs.build-apks.outputs.manifest-sha256 }}
       EG_APK_BUILD_ATTEMPT: ${{ needs.build-apks.outputs.build-attempt }}
@@ -135,13 +195,18 @@ jobs:
           profile: pixel_6
           disable-animations: false
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
-          script: python3 tools/visual_runtime/capture.py "$EG_VISUAL_SCENARIO"
+          # Emulator-runner executes each script line in a separate shell; fold
+          # this flag construction and invocation into one shell command.
+          script: >-
+            set -- "$EG_VISUAL_SCENARIO";
+            if [ "$EG_VISUAL_PAIRED" = true ]; then set -- "$@" --paired-recording; fi;
+            python3 tools/runner_resource_observation.py capture "$RUNNER_TEMP/runner-resource/capture.json" -- python3 tools/visual_runtime/capture.py "$@"
       - name: Bind recorded installation hashes to the shared build
         if: ${{ !cancelled() && steps.verified.outcome == 'success' && (steps.recording.outcome == 'success' || steps.recording.outcome == 'failure') }}
         run: python3 tools/visual_apk_provenance.py bind "$RUNNER_TEMP/visual-apk-input.json" app/build/outputs/visual-runtime/capture.json
       - name: Align recorded frames with device-clock events and export original frames
         if: ${{ always() }}
-        run: python3 tools/visual_runtime/analyze.py app/build/outputs/visual-runtime "$EG_VISUAL_SCENARIO"
+        run: python3 tools/runner_resource_observation.py analysis "$RUNNER_TEMP/runner-resource/analysis.json" -- python3 tools/visual_runtime/analyze.py app/build/outputs/visual-runtime "$EG_VISUAL_SCENARIO"
       - name: Check independently reviewed catalog navigation references
         if: ${{ always() && matrix.scenario == 'catalog' }}
         run: |
@@ -181,7 +246,11 @@ jobs:
           avd-name: catalog_render_control
           disable-animations: false
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
-          script: python3 tools/visual_runtime/capture.py catalog --render-control
+          script: python3 tools/runner_resource_observation.py render-control "$RUNNER_TEMP/runner-resource/render-control.json" -- python3 tools/visual_runtime/capture.py catalog --render-control
+      - name: Observe host SDK KVM usability outside the catalog measurement windows
+        continue-on-error: true # Diagnostic only; never replace real native or visual evidence.
+        if: ${{ !cancelled() && (steps.render_control.outcome == 'success' || steps.render_control.outcome == 'failure') }}
+        run: python3 tools/check_kvm_capability.py app/build/outputs/catalog-render-control/kvm-capability.json
       - name: Bind unrecorded installation hashes to the shared build
         if: ${{ !cancelled() && (steps.render_control.outcome == 'success' || steps.render_control.outcome == 'failure') }}
         run: |
@@ -196,5 +265,77 @@ jobs:
         with:
           name: render-control-catalog-api35-${{ github.run_attempt }}
           path: app/build/outputs/catalog-render-control/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Upload independent sampled capture and analysis resource observations
+        continue-on-error: true
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: visual-runner-resource-${{ matrix.scenario }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runner-resource/
+          if-no-files-found: ignore
+          retention-days: 30
+
+  startup-diagnostic:
+    name: Launcher startup diagnostic (API 35)
+    if: ${{ inputs.startup_diagnostic || inputs.trace_cold_start || (github.event_name == 'pull_request' && (contains(github.event.pull_request.body, '[startup-diagnostic]') || contains(github.event.pull_request.body, '[startup-trace]'))) }}
+    needs: build-apks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      EG_TRACE_COLD_START: ${{ inputs.trace_cold_start || (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[startup-trace]')) }}
+      EG_APK_ARTIFACT_ID: ${{ needs.build-apks.outputs.artifact-id }}
+      EG_APK_MANIFEST_SHA: ${{ needs.build-apks.outputs.manifest-sha256 }}
+      EG_APK_BUILD_ATTEMPT: ${{ needs.build-apks.outputs.build-attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.EG_VISUAL_HEAD }}
+          persist-credentials: false
+      - name: Require the producer's immutable artifact ID
+        run: '[[ "$EG_APK_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build-apks.outputs.artifact-id }}
+          path: ${{ runner.temp }}/visual-apks
+          digest-mismatch: error
+      - name: Verify and stage the same producer APKs for the diagnostic
+        run: python3 tools/visual_apk_provenance.py stage "$RUNNER_TEMP/visual-apks" "$RUNNER_TEMP/visual-apk-input.json"
+      - name: Prepare KVM and lossless screenshot sampling
+        run: |
+          sudo chmod 666 /dev/kvm
+          if ! /usr/bin/python3 -c 'from PIL import Image'; then sudo apt-get update && sudo apt-get install -y python3-pil; fi
+      - name: Measure actual launcher activity and first sampled home content
+        id: measurement
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          avd-name: launcher_startup_diagnostic
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -wipe-data -noaudio -no-boot-anim -camera-back none -camera-front none
+          # Each emulator-runner script line has its own POSIX shell. Keep the
+          # option and the invocation together, then independently check evidence.
+          script: >-
+            set --;
+            if [ "$EG_TRACE_COLD_START" = true ]; then set -- --trace-cold-start; fi;
+            /usr/bin/python3 tools/visual_runtime/startup_diagnostic.py "$@"
+      - name: Bind installed APKs and preserve the original diagnostic evidence
+        if: ${{ !cancelled() && (steps.measurement.outcome == 'success' || steps.measurement.outcome == 'failure') }}
+        run: |
+          out=app/build/outputs/launcher-startup
+          status=0
+          python3 tools/visual_apk_provenance.py bind "$RUNNER_TEMP/visual-apk-input.json" "$out/startup.json" || status=$?
+          python3 tools/visual_runtime/verify_startup_evidence.py "$out" "$EG_TRACE_COLD_START" || status=$?
+          (cd "$out" && find . -type f ! -name sha256sums.txt -printf '%P\0' | sort -z | xargs -0 -r sha256sum -- >sha256sums.txt)
+          exit "$status"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && (steps.measurement.outcome == 'success' || steps.measurement.outcome == 'failure') }}
+        with:
+          name: launcher-startup-api35-${{ github.run_attempt }}
+          path: app/build/outputs/launcher-startup/
           if-no-files-found: error
           retention-days: 30

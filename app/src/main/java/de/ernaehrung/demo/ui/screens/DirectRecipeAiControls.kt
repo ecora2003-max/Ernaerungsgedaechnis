@@ -66,16 +66,19 @@ internal fun DirectRecipeAiFeedback(model: DirectRecipeAiViewModel, state: Direc
 
 @Composable
 internal fun DirectRecipeGenerationControls(model: DirectRecipeAiViewModel, state: DirectRecipeAiState,
-    request: RecipeAiExchange.Prepared, currentInputBinding: String?, editingEnabled: Boolean) {
+    request: RecipeAiExchange.Prepared, currentInputBinding: String?, editingEnabled: Boolean,
+    bindDestination: () -> Unit) {
     var cloudConsent by remember(request.requestId, currentInputBinding, state.binding, editingEnabled) { mutableStateOf(false) }
     if (state.mode == DirectRecipeMode.CLOUD) {
         Check("Diesen angezeigten Wunsch und ausgewählten Kontext jetzt an Google senden; mögliche API-Kosten akzeptieren",
             cloudConsent) { cloudConsent = it }
     }
     Button({
+        if (!model.state.value.ready) return@Button
         val consent = if (state.mode == DirectRecipeMode.CLOUD) GeminiCloudConsent(request.requestId, request.inputBinding,
             state.revision, state.selectedCloudModel.orEmpty(), cloudConsent) else null
         cloudConsent = false
+        bindDestination()
         model.generate(request, currentInputBinding.orEmpty(), consent)
     }, enabled = editingEnabled && state.ready && currentInputBinding == request.inputBinding &&
         (state.mode != DirectRecipeMode.CLOUD || cloudConsent), modifier = Modifier.testTag("direct_ai_generate")) {

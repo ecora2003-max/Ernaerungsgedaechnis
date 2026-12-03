@@ -43,6 +43,71 @@ class ShoppingDatabaseTest {
         try { action(); fail("Expected rejected write") } catch (_: IllegalArgumentException) { }
     }
 
+    @Test fun shoppingReportKeepsItsPurchaseDayDemandAndBudgetWhenBerlinMidnightPasses() = runBlocking {
+        val v = product()
+        store.savePlan("plan", plan(v))
+        val offer = store.savePrice("price", price(v))
+        mark("choose", v, offer)
+        val budget = store.saveBudget("budget", BudgetInput("Tagesbudget", day, day, 500, true, "Geprüft"))
+        val expenses = store.expenseReport(ExpenseScope(day, day))
+        store.setExpenseStatus("reconciled", ExpenseStatusInput(expenses.scope, true, expenses.snapshot,
+            "Ausgaben vollständig geprüft"), true)
+        val budgetScope = scope.copy(budgetId = budget)
+        val operations = dao.operationCount()
+        val lastMillisecond = Instant.parse("2026-10-30T22:59:59.999Z").toEpochMilli()
+        var reads = 0
+        val steppingStore = FoodStore(db) { if (reads++ == 0) lastMillisecond else lastMillisecond + 1 }
+        val result = steppingStore.shoppingReport(budgetScope)
+        assertEquals(day, result.asOf)
+        assertEquals("The requested day's two packs still cost 398 cents", 398L, result.estimatedTotalCents)
+        assertEquals(350_000L, result.items.single().need.knownMissing)
+        assertEquals(day, result.budget.expensesThroughOn)
+        assertEquals(102L, result.budget.afterPlannedCents)
+        assertEquals(1, reads)
+        assertEquals(operations, dao.operationCount())
+        // A genuinely new report after midnight must still reject yesterday's purchase date.
+        rejects { steppingStore.shoppingReport(budgetScope) }
+    }
+
+    @Test fun midnightCannotTransferAnApprovedCheckToANewQuantityAfterReopening() = runBlocking {
+        db.close()
+        val name = "shopping-mark-${UUID.randomUUID()}.db"
+        try {
+            db = Room.databaseBuilder(context, FoodDatabase::class.java, name).build()
+            store = FoodStore(db) { clock }
+            val v = product()
+            val tomorrow = "2026-10-31"
+            val nextScope = scope.copy(purchaseOn = tomorrow)
+            val originalPlan = plan(v, 100_000L)
+            val first = originalPlan.entries.single()
+            store.savePlan("two-needs", originalPlan.copy(entries = listOf(first, first.copy(key = "next", date = tomorrow))))
+            val offer = store.savePrice("pack", price(v, amount = 100_000L))
+            val reviewed = report(nextScope).items.single()
+            assertEquals(200_000L, reviewed.need.knownMissing)
+            val input = ShoppingMarkInput(nextScope, v, offer, true, reviewed.snapshot)
+            val before = dao.operationCount()
+            val lastMillisecond = Instant.parse("2026-10-30T22:59:59.999Z").toEpochMilli()
+            var reads = 0
+            val stepping = FoodStore(db) { if (reads++ == 0) lastMillisecond else lastMillisecond + 1 }
+            val saved = stepping.markShopping("reviewed", input)
+            val checkedForOriginalQuantity = report(nextScope).items.single().checked
+            assertEquals(saved, stepping.markShopping("reviewed", input))
+            db.close()
+            db = Room.databaseBuilder(context, FoodDatabase::class.java, name).build()
+            store = FoodStore(db) { lastMillisecond + 1 }
+            val changed = report(nextScope).items.single()
+            assertEquals(100_000L, changed.need.knownMissing)
+            assertEquals(offer, changed.offer?.id)
+            assertFalse("Approval of 200 g must not check the new 100 g line", changed.checked)
+            assertTrue(changed.staleCheck)
+            assertTrue(checkedForOriginalQuantity)
+            assertEquals(lastMillisecond, dao.operation("reviewed")!!.recordedAt)
+            assertEquals(1, reads)
+            rejects { store.markShopping("stale", input) }
+            assertEquals(before + 1, dao.operationCount())
+        } finally { db.close(); context.deleteDatabase(name) }
+    }
+
     @Test fun chosenWholePacksRoundKnownShortageAndCheckingCreatesNoPurchaseExpenseOrStock() = runBlocking {
         val v = product(); store.savePlan("plan", plan(v)); val offer = store.savePrice("price", price(v))
         assertNull(report().items.single().exactPackCount) // no silent offer selection
@@ -96,6 +161,22 @@ class ShoppingDatabaseTest {
         assertTrue(ShoppingIssue.PURCHASE_TOO_LATE in report(late).items.single().issues)
         assertEquals(398L, report(late).knownSubtotalCents); assertNull(report(late).estimatedTotalCents)
         rejects { report(scope.copy(purchaseOn = "2026-10-29")) }
+    }
+    @Test fun observedPriceAndOperationUseTheSameInstantThatValidatedTheObservationDay() = runBlocking {
+        val version = product()
+        val endOfFriday = Instant.parse("2026-10-30T22:59:59Z").toEpochMilli()
+        val startOfSaturday = endOfFriday + 1_000L
+        var reads = 0
+        val changingClock = FoodStore(db) { if (reads++ == 0) startOfSaturday else endOfFriday }
+        val input = price(version).copy(observedOn = "2026-10-31")
+        val id = changingClock.savePrice("saturday-price", input)
+        val observation = dao.prices().single()
+        assertEquals(input.observedOn, observation.observedOn)
+        assertEquals(startOfSaturday, observation.recordedAt)
+        assertEquals(startOfSaturday, requireNotNull(dao.operation("saturday-price")).recordedAt)
+        assertEquals(id, changingClock.savePrice("saturday-price", input))
+        assertEquals(1, reads)
+        assertEquals(1, dao.prices().size)
     }
     @Test fun priceReplacementPreservesHistoryInvalidatesChecksAndRequiresFreshExplicitSelection() = runBlocking {
         val v = product(); store.savePlan("plan", plan(v)); val firstInput = price(v)
@@ -229,7 +310,7 @@ class ShoppingDatabaseTest {
             } finally { job.cancelAndJoin(); channel.close() }
             val before = report(); db.close()
             db = Room.databaseBuilder(context, FoodDatabase::class.java, name).build(); store = FoodStore(db) { clock }
-            assertEquals(before, report()); assertEquals(20, db.openHelper.readableDatabase.version)
+            assertEquals(before, report()); assertEquals(21, db.openHelper.readableDatabase.version)
         } finally { db.close(); context.deleteDatabase(name) }
     }
 }

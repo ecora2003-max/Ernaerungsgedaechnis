@@ -130,6 +130,72 @@ class RecipeRoomStockSnapshotTest {
         assertEquals(before + 2, db.foodDao().operationCount())
     }
 
+    @Test fun aConfirmedStockReplyCannotCreateItsFirstRecipeOnTheNextBerlinDayEvenWithUnchangedStock() = runBlocking {
+        val midnight = Instant.parse("2026-11-01T23:00:00Z")
+        var now = midnight.minusMillis(100)
+        val clocked = signedRecipeStore(db) { now.toEpochMilli() }
+        val original = requireNotNull(clocked.readRecipeRoomStockSnapshot())
+        suspend fun approvedSave(key: String): suspend () -> String {
+            val (context, _) = clocked.readLocalRecipeContext(flags)
+            val timestamp = now.atOffset(java.time.ZoneOffset.UTC)
+            val exchange = RecipeAiExchange.prepare(RecipeAiExchange.Input("Reis", 2, emptySet(),
+                RecipeRequestPreferences(), listOf(RecipeAiExchange.Product(versionId, "Reis", "g")),
+                flags, context), key, timestamp)
+            val response = json.replace(at.toString(), now.toString())
+                .replace("room-stock-test", key).replace("\"room-stock\"", "\"$key\"")
+            RecipeAiExchange.inspectResponse(exchange, exchange.inputBinding, response, timestamp)
+            val facts = confirmations().mapValues { (_, line) -> line.copy(confirmedAt = now.toEpochMilli()) }
+            val preview = clocked.previewRecipeDraftV1(response, request, facts, states, context, timestamp)
+            assertEquals(Gate.Status.READY_FOR_EXPLICIT_SAVE, preview.status)
+            assertEquals(preview.approvalBasisDigest, clocked.recordSignedRecipeTestConsent(key, response,
+                request, facts, states, preview, true, context, timestamp))
+            return { clocked.saveReviewedRecipeDraftV1(key, response, request, facts, states, preview, true, context, timestamp) }
+        }
+
+        val completedSave = approvedSave("saved-before-midnight")
+        val completedId = completedSave()
+        val pendingSave = approvedSave("pending-at-midnight")
+        val before = db.foodDao().operationCount()
+        now = midnight
+        val freshStock = requireNotNull(clocked.readRecipeRoomStockSnapshot())
+        assertEquals(original, freshStock.copy(capturedAt = original.capturedAt))
+        assertEquals(completedId, completedSave())
+        val attempt = runCatching { pendingSave() }
+        assertTrue("Expected a stale-stock rejection, got $attempt", attempt.exceptionOrNull() is IllegalArgumentException)
+        assertNull(db.foodDao().operation("pending-at-midnight"))
+        assertEquals(before, db.foodDao().operationCount())
+        assertEquals(listOf(completedId), db.foodDao().currentRecipes().map { it.id })
+
+        val freshId = approvedSave("fresh-after-midnight").invoke()
+        assertNotNull(db.foodDao().recipeVersion(freshId))
+        assertEquals(before + 2, db.foodDao().operationCount())
+        assertEquals(2_000L, db.foodDao().balance(batchId))
+        assertEquals(0, db.foodDao().consumptionCount())
+    }
+
+    @Test fun aStockReplyReviewedBeforeBerlinMidnightCannotAcquireItsFirstConsentOnTheNextDay() = runBlocking {
+        var now = Instant.parse("2026-11-01T22:59:59.900Z")
+        val clocked = signedRecipeStore(db) { now.toEpochMilli() }
+        val (context, _) = clocked.readLocalRecipeContext(flags)
+        val timestamp = now.atOffset(java.time.ZoneOffset.UTC)
+        val response = json.replace(at.toString(), now.toString())
+        val facts = confirmations().mapValues { (_, line) -> line.copy(confirmedAt = now.toEpochMilli()) }
+        suspend fun review() = clocked.previewRecipeDraftV1(response, request, facts, states, context, timestamp)
+        val old = review()
+        assertEquals(Gate.Status.READY_FOR_EXPLICIT_SAVE, old.status)
+        val count = db.foodDao().operationCount()
+        now = now.plusMillis(100)
+        val stale = review()
+        assertEquals(Gate.Status.REVIEW_REQUIRED, stale.status)
+        assertTrue("ROOM_STOCK_SNAPSHOT_STALE_OR_CHANGED" in stale.gaps)
+        assertNull(stale.approvalBasisDigest)
+        val attempt = runCatching { clocked.recordSignedRecipeTestConsent("first-consent", response,
+            request, facts, states, old, true, context, timestamp) }
+        assertTrue("Expected the new checkpoint to be rejected, got $attempt", attempt.exceptionOrNull() is IllegalArgumentException)
+        assertEquals(count, db.foodDao().operationCount())
+        assertTrue(db.foodDao().currentRecipes().isEmpty())
+    }
+
     @Test fun missingOriginReceiptMovementCannotMasqueradeAsKnownZeroStock() = runBlocking {
         val original = requireNotNull(store.readRecipeRoomStockSnapshot())
         val origin = requireNotNull(db.foodDao().batch(batchId)).originOperationId

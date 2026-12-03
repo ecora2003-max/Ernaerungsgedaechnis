@@ -11,6 +11,8 @@ import org.jsoup.nodes.Element
  * JSON and visible product tiles only; execute no JS,
  * hydrate no graph and fetch no scripts/images, cookies or private context. */
 internal object AldiSuedPublicOfferDecoder {
+    private val pricePerKilogram = Regex("([0-9]+[,.][0-9]{2}\\s*€)\\s*/\\s*1\\s+kg")
+
     private fun invalid(): Nothing = throw OfferSourceFailure(OfferSourceFailureCode.UNSUPPORTED_SOURCE_SCHEMA)
     fun decode(html: String, sourceId: String, fetchedAt: Instant, sourceUrl: String): List<LiveOffer> {
         require(sourceUrl == "https://www.aldi-sued.de/angebote")
@@ -58,25 +60,33 @@ internal object AldiSuedPublicOfferDecoder {
             val number = field(price, if ("amountRelevant" in price) "amountRelevant" else "amount")
             val cents = if (euro && number != null) OfferJson.integer(number)?.takeIf { it in 0L..1_000_000_000_000L } ?: invalid() else null
             val display = OfferJson.text(field(price, "amountRelevantDisplay"))
-            if (cents != null && (visibleCents(tile) != cents || (display != null && OfferJson.euroCents(display) != cents))) invalid()
+            val rendered = if (cents != null) visiblePrice(tile) else null
+            // The index can omit the denominator from the amount display. A visible
+            // per-kilogram rate corroborates the indexed cents but supplies no pack price.
+            val perKilogram = rendered?.let(pricePerKilogram::matchEntire)
+            val shownCents = OfferJson.euroCents(perKilogram?.groupValues?.get(1) ?: rendered)
+            if (cents != null && (shownCents != cents || (display != null && OfferJson.euroCents(display) != cents))) invalid()
+            val merchandise = cents.takeIf { perKilogram == null }
+            val comparison = OfferJson.text(field(price, "comparisonDisplay"))
+            val unitPrice = if (perKilogram != null) rendered else comparison
             val depositNumber = field(price, "bottleDeposit")
             val deposit = if (euro && depositNumber != null) OfferJson.integer(depositNumber)?.takeIf { it in 0L..1_000_000_000_000L } ?: invalid() else null
             val depositDisplay = OfferJson.text(field(price, "bottleDepositDisplay"))
             if (deposit != null && depositDisplay != null && OfferJson.euroCents(depositDisplay) != deposit) invalid()
-            val offer = LiveOffer("$sourceId:$sku", sourceId, LiveRetailer.ALDI_SUED, name, sku, null, cents, deposit,
+            val offer = LiveOffer("$sourceId:$sku", sourceId, LiveRetailer.ALDI_SUED, name, sku, null, merchandise, deposit,
                 null, null, null, LiveOfferKind.UNKNOWN, null, null, null, fetchedAt, null, null, null,
                 LiveOfferApplicability.CHAIN_REPORTED,
                 "Öffentliche Angebotsseite; konkrete Filiale, Verfügbarkeit und Artikelgültigkeit ungeprüft. Keine Onlinebestellung.",
                 false, sourceUrl, OfferJson.text(field(row, "sellingSize")),
                 LivePriceDetails(brand = OfferJson.text(field(row, "brandName")),
                     previousDisplay = OfferJson.text(field(price, "wasPriceDisplay")),
-                    unitPriceDisplay = OfferJson.text(field(price, "comparisonDisplay"))), productPageUrl = page.toString())
+                    unitPriceDisplay = unitPrice), productPageUrl = page.toString())
             if (sku in result && result[sku] != offer) invalid()
             result[sku] = offer
         }
         return result.values.toList()
     }
-    private fun visibleCents(tile: Element): Long? {
+    private fun visiblePrice(tile: Element): String {
         val discounted = tile.select("ins.base-price__discounted").filter { it.text().isNotBlank() }
         val prices = if (discounted.isNotEmpty()) discounted else tile.select("span.base-price__regular").filter { it.text().isNotBlank() }
         if (prices.size != 1) invalid()
@@ -84,6 +94,6 @@ internal object AldiSuedPublicOfferDecoder {
         // only identified DOM footnote elements, never digits from a price.
         val price = prices.single().clone()
         price.select(".base-price__superscript").remove()
-        return OfferJson.euroCents(price.text())
+        return price.text()
     }
 }
