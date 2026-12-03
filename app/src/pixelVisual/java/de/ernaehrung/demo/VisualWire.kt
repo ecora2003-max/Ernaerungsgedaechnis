@@ -59,7 +59,7 @@ private fun OutputStream.line(message: String) {
     flush()
 }
 
-internal fun serveVisual(socketId: String, key: ByteArray, endpoint: VisualEndpoint) {
+internal fun serveVisual(socketId: String, key: ByteArray, endpoint: VisualEndpoint, onReady: () -> Unit) {
     check(nonce.matches(socketId))
     // The timer also interrupts blocked writes and clients that dribble their handshake.
     val deadlines = Executors.newSingleThreadScheduledExecutor()
@@ -69,6 +69,8 @@ internal fun serveVisual(socketId: String, key: ByteArray, endpoint: VisualEndpo
             fd = server.fileDescriptor
             events = OsConstants.POLLIN.toShort()
         }
+        endpoint.checkSession()
+        onReady()
         while (true) {
             endpoint.checkSession()
             if (Os.poll(arrayOf(listener), 200) == 0) continue

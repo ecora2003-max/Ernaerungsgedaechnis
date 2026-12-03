@@ -53,7 +53,9 @@ jobs:
           assert runner.get(ns + 'targetPackage') == pkg
           app = subject.find('application')
           assert app is not None and app.get(name) == 'de.ernaehrung.demo.VisualSandboxApplication'
-          main, = app.findall('activity')
+          activities = app.findall('activity')
+          assert len(activities) == 1, [a.get(name) for a in activities]
+          main = activities[0]
           assert main.get(name) == 'de.ernaehrung.demo.MainActivity'
           assert main.get(ns + 'exported') == 'false' and not main.findall('intent-filter')
           assert all(e.get(ns + 'exported') == 'false' for e in app if e.tag == 'provider')

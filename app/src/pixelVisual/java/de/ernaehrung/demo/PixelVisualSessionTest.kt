@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.hardware.display.DisplayManager
 import android.os.Build
+import android.os.Bundle
 import android.os.PowerManager
 import android.os.SystemClock
 import android.os.UserManager
@@ -42,7 +43,8 @@ internal class DeviceScope(private val context: Context, private val displayId: 
     private val expires = SystemClock.elapsedRealtime() + 30 * 60_000L
 
     fun checkDevice() {
-        check(SystemClock.elapsedRealtime() < expires)
+        check(SystemClock.elapsedRealtime() < expires && context.deviceId == Context.DEVICE_ID_DEFAULT)
+        check(displays.getDisplay(Display.DEFAULT_DISPLAY)?.state == Display.STATE_ON)
         check(users.isSystemUser && users.isUserForeground && users.isUserUnlocked)
         check(power.isInteractive && !lock.isDeviceLocked && !lock.isKeyguardLocked)
         val display = checkNotNull(displays.getDisplay(displayId))
@@ -121,7 +123,9 @@ class PixelVisualSessionTest {
                 check(!focusLost.get())
                 scope.checkActivity(activity)
             }
-            serveVisual(socket, key, window)
+            serveVisual(socket, key, window) {
+                instrumentation.sendStatus(1, Bundle().apply { putString("egVisualReady", "1") })
+            }
         } finally {
             key.fill(0)
             instrumentation.ui {
