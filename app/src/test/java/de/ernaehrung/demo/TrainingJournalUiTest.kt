@@ -187,9 +187,9 @@ class TrainingJournalUiTest {
         tap("workspace_tab_MORE")
         tap("workspace_go_TRAINING")
         waitTag("training_legacy_page-20")
-        val more = compose.onNodeWithText("Weitere Trainings anzeigen")
+        val more = compose.onNodeWithTag("training_more_legacy")
         compose.onNodeWithTag("training_legacy_page-0").assertDoesNotExist()
-        more.performScrollTo().performClick()
+        more.performScrollTo().assertTextEquals("Weitere frühere Trainings anzeigen").performClick()
         compose.onNodeWithTag("training_legacy_page-0").assertExists()
         more.assertDoesNotExist()
 
@@ -206,5 +206,61 @@ class TrainingJournalUiTest {
         more.assertDoesNotExist()
         assertEquals(21, db.foodDao().legacyTrainingEvents().size)
         assertEquals(row, db.manualWorkoutDao().versions().single().id)
+    }
+
+    @Test fun journalLoadsMoreOnlyInTheSelectedSourceSection() = runBlocking {
+        val db = FoodDatabase.localSandbox(compose.activity.applicationContext)
+        val now = Instant.parse("2025-11-02T12:00:00Z").toEpochMilli()
+        val store = FoodStore(db) { now }
+        val imported = (1..21).map { day ->
+            val start = now - day * 90_000L
+            healthWorkout().copy(externalId = "section-import-$day", startAt = start, endAt = start + 60_000L,
+                sourceModifiedAt = now - 1L)
+        }
+        val source = SyntheticHealthSource(healthSnapshot(now, imported, aggregate = null))
+        store.enableFitnessImport("section-import-enable", true, true)
+        store.syncFitness("section-import-sync", source)
+        store.enableFitnessImport("section-import-stop", false, true)
+        for (day in 1..21) {
+            val key = "section-manual-$day"
+            val date = "2021-03-${day.toString().padStart(2, '0')}"
+            store.beginManualWorkout(key)
+            store.saveManualWorkout(key, ManualWorkoutInput("Synthetischer Lauf", FitnessTimestampInput(date)),
+                null, null, true)
+            db.openHelper.writableDatabase.execSQL(
+                """INSERT INTO training_events (id,occurredAt,sport,source,quality,recordedAt)
+                   VALUES (?,?,'Synthetisches früheres Training','USER','UNKNOWN',?)""",
+                arrayOf("section-legacy-$day", day.toLong(), day.toLong()))
+        }
+        val snapshot = store.trainingJournal().first()
+        val visibleImports = snapshot.imported.filter { it.visible }
+        assertEquals(21, visibleImports.size)
+        assertEquals(21, snapshot.manualLatest.size)
+        assertEquals(21, snapshot.legacy.size)
+        val pages = listOf(
+            "training_more_imported" to "training_imported_${visibleImports.last().externalId}",
+            "training_more_manual" to "training_manual_${snapshot.manualLatest.last().id}",
+            "training_more_legacy" to "training_legacy_${snapshot.legacy.last().id}"
+        )
+        val foodBefore = db.foodDao().operationCount()
+
+        tap("workspace_tab_MORE")
+        tap("workspace_go_TRAINING")
+        pages.forEach { (button, hiddenRow) ->
+            waitTag(button)
+            compose.onNodeWithTag(hiddenRow).assertDoesNotExist()
+        }
+        pages.forEachIndexed { index, (button, hiddenRow) ->
+            tap(button)
+            compose.onNodeWithTag(hiddenRow).assertExists()
+            compose.onNodeWithTag(button).assertDoesNotExist()
+            pages.drop(index + 1).forEach { (otherButton, otherRow) ->
+                compose.onNodeWithTag(otherButton).assertExists()
+                compose.onNodeWithTag(otherRow).assertDoesNotExist()
+            }
+        }
+        assertEquals(1, source.reads.get())
+        assertEquals(foodBefore, db.foodDao().operationCount())
+        assertEquals(snapshot, store.trainingJournal().first())
     }
 }

@@ -75,7 +75,10 @@ internal fun TrainingJournalScreen(onOpenFitness: () -> Unit,
         correctionToReveal = nextOperation.takeIf { correctionOperation }
         operation = nextOperation
     }
-    var shown by remember { mutableIntStateOf(20) }
+    val pageSize = 20
+    var shownImported by remember { mutableIntStateOf(pageSize) }
+    var shownManual by remember { mutableIntStateOf(pageSize) }
+    var shownLegacy by remember { mutableIntStateOf(pageSize) }
     val current = snapshot?.imported.orEmpty().filter { it.visible }
     val manual = snapshot?.manualLatest.orEmpty()
     val intervals = remember(current, manual) { current.map { row ->
@@ -151,7 +154,7 @@ internal fun TrainingJournalScreen(onOpenFitness: () -> Unit,
                     else "Automatische Übernahme ist ausgeschaltet. Die gespeicherte Kopie bleibt lesbar.")
                 health.message?.let { Text(it, Modifier.testTag("training_duration_message")) }
                 Text("${current.size} in der lokalen Kopie sichtbare Trainings", Modifier.testTag("training_imported_count"))
-                current.take(shown).forEach { row ->
+                current.take(shownImported).forEach { row ->
                     OutlinedCard(Modifier.fillMaxWidth().testTag("training_imported_${row.externalId}")) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(row.title?.takeIf { it.isNotBlank() } ?: "Training aus Samsung Health", style = MaterialTheme.typography.titleSmall)
@@ -176,6 +179,8 @@ internal fun TrainingJournalScreen(onOpenFitness: () -> Unit,
                         }
                     }
                 }
+                if (current.size > shownImported) OutlinedButton({ shownImported += pageSize },
+                    Modifier.testTag("training_more_imported")) { Text("Weitere importierte Trainings anzeigen") }
                 val deferred = snapshot.imported.count {
                     !it.visible && it.visibilityReason == FitnessRecordVisibility.DEFERRED_END_AFTER_CAPTURE
                 }
@@ -189,7 +194,7 @@ internal fun TrainingJournalScreen(onOpenFitness: () -> Unit,
                 Text("Manuell erfasste Trainings", style = MaterialTheme.typography.titleMedium)
                 if (manual.isEmpty() && snapshot.legacy.isEmpty())
                     Text("Noch keine manuellen oder früheren Trainings gespeichert.", Modifier.testTag("workout_empty"))
-                manual.take(shown).forEach { row ->
+                manual.take(shownManual).forEach { row ->
                     OutlinedCard(Modifier.fillMaxWidth().testTag("training_manual_${row.id}")) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             ManualWorkoutDetails(row, snapshot.manualSets)
@@ -221,12 +226,14 @@ internal fun TrainingJournalScreen(onOpenFitness: () -> Unit,
                         }
                     }
                 }
+                if (manual.size > shownManual) OutlinedButton({ shownManual += pageSize },
+                    Modifier.testTag("training_more_manual")) { Text("Weitere manuelle Trainings anzeigen") }
                 Text("Früher erfasste Trainings", style = MaterialTheme.typography.titleMedium)
                 val uncorrectedLegacy = remember(snapshot.legacy, snapshot.manualVersions) {
                     val corrected = snapshot.correctedLegacyIds
                     snapshot.legacy.filterNot { it.id in corrected }
                 }
-                uncorrectedLegacy.take(shown).forEach { row ->
+                uncorrectedLegacy.take(shownLegacy).forEach { row ->
                     OutlinedCard(Modifier.fillMaxWidth().testTag("training_legacy_${row.id}")) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(row.sport, style = MaterialTheme.typography.titleSmall)
@@ -247,8 +254,9 @@ internal fun TrainingJournalScreen(onOpenFitness: () -> Unit,
                         }
                     }
                 }
+                if (uncorrectedLegacy.size > shownLegacy) OutlinedButton({ shownLegacy += pageSize },
+                    Modifier.testTag("training_more_legacy")) { Text("Weitere frühere Trainings anzeigen") }
                 if (current.isEmpty() && snapshot.legacy.isEmpty() && manual.isEmpty()) Text("Noch keine lokalen Trainings gespeichert.", Modifier.testTag("training_empty"))
-                if (current.size > shown || uncorrectedLegacy.size > shown || manual.size > shown) OutlinedButton({ shown += 20 }) { Text("Weitere Trainings anzeigen") }
                 if (snapshot.manualVersions.isNotEmpty() || snapshot.legacy.isNotEmpty()) {
                     var deleteApproved by remember(snapshot.manualVersions, snapshot.manualSets, snapshot.legacy, snapshot.sets) { mutableStateOf(false) }
                     Row {
