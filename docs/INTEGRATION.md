@@ -1,10 +1,10 @@
 # Integration der Fachmodule in die Android-Haupt-App
 
-Stand 01.11.2026; Steuerung seit 03.11.2026 gemäß [funktionsorientiertem Ausführungsplan](INTEGRATION_EXECUTION_PLAN.md) mit zwei zeitversetzten Integratoren und jeweils genau einem aktiven End-to-End-Meilenstein. Die bestehenden Host-Schnittstellen bleiben unverändert. Verbindliche Abnahmekriterien: [ACCEPTANCE.md](ACCEPTANCE.md); laufender, commitgenauer Nachweis: [STATUS.md](STATUS.md). Diese Datei beschreibt **Schnittstellen und Grenzen**, keine produktive Freigabe.
+Architekturstand vom 01.11.2026. Die folgenden Schnittstellenangaben haben diesen Zeitbezug. Die laufende Entwicklung richtet sich nach [AGENTS](../AGENTS.md), dem [Arbeitsstand](NOW.md) und den [Abnahmekriterien](ACCEPTANCE.md).
 
 ## Architektur und Schreibhoheit
 
-- Einziges Schreibrepository: `ecora2003-max/Ernaerungsgedaechnis`. `EG-Architecture`, `EG-Preisdaten`, `EG-Produktdaten`, `EG-Einkaufsintelligenz` und `EG-Rezept-KI` bleiben nur lesbar.
+- Schreibrepository für den Android-Produktcode: `ecora2003-max/Ernaerungsgedaechnis`. `EG-Architecture`, `EG-Preisdaten`, `EG-Produktdaten`, `EG-Einkaufsintelligenz` und `EG-Rezept-KI` bleiben nur lesbar.
 - Vertragsbasis: `EG-Architecture@27bfe89b934a5776f698cf0b7f360354bfe4d086` (gelesener HEAD 01.11.2026; Schema-Blobs unverändert), `contracts/v1` = `1.0.0-draft`, Schema-Blob `bedde4677342817fe6b883962c8dfbbd60100072`. `contracts/v1.1` = `1.1.0-draft`, Schema-Blob `dca777d219307a90bf3d4dff6189fbf12476c508`, **nicht automatisch aktiviert oder STABLE**.
 - Reine Kotlin-Fachkerne und lesende Vorschläge dürfen keine Ist-Buchungen auslösen. Zahlung, Lager, Produktion, Verzehr und Storno laufen ausschließlich über bestätigte, transaktionale und idempotente `FoodStore`-Operationen. Kein privater Google-Sheets-Import, keine zweite schreibbare Datenwahrheit.
 - Die Haupt-App besitzt inzwischen **Room 8 (36 Tabellen)**. Das additive private `paid_price_observations`-Ledger bleibt von der bestehenden `price_observations`-Tabelle für andere Preisbeobachtungen getrennt. Versionierte Schemas 1–8, befüllte 1→8 bis 7→8-Migrationstests; keine destruktiven Migrationen.
