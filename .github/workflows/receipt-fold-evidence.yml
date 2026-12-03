@@ -1,0 +1,106 @@
+name: Focused API 35 receipt-correction evidence
+on:
+  push:
+    branches: [codex/evidence-receipt-fold-api35]
+    paths: ['.github/workflows/receipt-fold-evidence.yml']
+permissions:
+  contents: read
+jobs:
+  receipt:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout exact correction source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 160938d724812ce97c0f755d2453d89d5c975d1c
+          persist-credentials: false
+      - name: Check required test sources before Gradle (static only)
+        run: |
+          python3 -m unittest discover -s tools -p 'test_acceptance_source_inventory.py'
+          python3 tools/check_acceptance_source_inventory.py --target-schema 21
+      - name: Set up JDK 17
+        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+          cache-dependency-path: |
+            **/*.gradle.kts
+            gradle.properties
+            gradle/wrapper/gradle-wrapper.properties
+            tools/prepare_android_test_runtime.gradle
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
+      - name: Enable emulator KVM
+        run: |
+          test -e /dev/kvm
+          sudo chmod 666 /dev/kvm
+      - name: Prepare Android test runtime and APKs before starting the emulator
+        # These are the same APKs connectedDebugAndroidTest installs. Keep the
+        # heavy compiler off the emulator's boot/launcher CPU time, no upload.
+        run: >-
+          python3 tools/runner_resource_observation.py build "app/build/outputs/device-diagnostics/runner-resource/build.json" --
+          ./gradlew --no-daemon --max-workers=2 --init-script tools/prepare_android_test_runtime.gradle
+          :app:prepareAndroidTestRuntime :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Exercise receipt correction on offline disposable API 35 emulator
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        env:
+          EG_ANDROID_TEST_CLASS: de.ernaehrung.demo.RecognitionOnDeviceTest#correctingAManuallySelectedReceiptLineKeepsTheOtherAliasAndThePaidAmountAfterRoomReopen
+          EG_FOCUSED_TEST: de.ernaehrung.demo.RecognitionOnDeviceTest#correctingAManuallySelectedReceiptLineKeepsTheOtherAliasAndThePaidAmountAfterRoomReopen
+          EG_EXPECTED_SDK: 35
+          # #326 executed 61 cases in 942 s. The additional required
+          # recording/stock regressions must not fail at the old fixed budget.
+          EG_ANDROID_TEST_TIMEOUT: 24m
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back emulated -camera-front none
+          script: |
+            chmod +x gradlew
+            # Ephemeral emulator only: exercise Android's real credential Activity
+            # and auth-bound Keystore, never a synthetic RESULT_OK callback.
+            adb shell locksettings set-pin 2468
+            # Keep the API 35 emulator awake throughout instrumentation.
+            # After provisioning a PIN, explicitly dismiss any newly displayed
+            # lock screen before instrumentation launches MainActivity. Otherwise
+            # Compose has no visible hierarchy and credential UI tests time out.
+            adb shell settings put system screen_off_timeout 1800000
+            adb shell svc power stayon true
+            adb shell input keyevent KEYCODE_WAKEUP
+            adb shell wm dismiss-keyguard
+            adb shell cmd connectivity airplane-mode enable
+            adb shell svc wifi disable
+            adb shell svc data disable
+            bash tools/run_android_device_tests.sh && mkdir -p app/build/outputs/receipt-evidence/1 && cp app/build/outputs/androidTest-results/connected/debug/TEST-*.xml app/build/outputs/receipt-evidence/1/
+            bash tools/run_android_device_tests.sh && mkdir -p app/build/outputs/receipt-evidence/2 && cp app/build/outputs/androidTest-results/connected/debug/TEST-*.xml app/build/outputs/receipt-evidence/2/
+            bash tools/run_android_device_tests.sh && mkdir -p app/build/outputs/receipt-evidence/3 && cp app/build/outputs/androidTest-results/connected/debug/TEST-*.xml app/build/outputs/receipt-evidence/3/
+      - name: Validate three original XML results
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          expected = 'de.ernaehrung.demo.RecognitionOnDeviceTest#correctingAManuallySelectedReceiptLineKeepsTheOtherAliasAndThePaidAmountAfterRoomReopen'.split('#')
+          for run in (1, 2, 3):
+              files = list(Path(f'app/build/outputs/receipt-evidence/{run}').glob('TEST-*.xml'))
+              assert len(files) == 1, (run, files)
+              root = ET.parse(files[0]).getroot()
+              assert root.get('tests') == '1' and all(root.get(key, '0') == '0' for key in ('failures', 'errors', 'skipped')), root.attrib
+              case, = root.findall('testcase')
+              assert [case.get('classname'), case.get('name')] == expected
+              assert not list(case)
+              print(f'Run {run}: {case.get("name")} passed in {case.get("time")} s')
+          PY
+      - name: Preserve original XML only
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: receipt-fold-api35-evidence
+          path: app/build/outputs/receipt-evidence/*/TEST-*.xml
+          if-no-files-found: warn
+          retention-days: 7
