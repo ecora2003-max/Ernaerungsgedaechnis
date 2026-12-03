@@ -19,7 +19,9 @@ internal data class LiveArticleReviewDraft(val productVersionId: String, val foo
     val amountPerPack: Long, val packageCount: Long, val basis: String, val organic: Boolean?,
     val validFrom: LocalDate, val validUntil: LocalDate, val attributes: Map<String, String>,
     val identityConfirmed: Boolean, val packageConfirmed: Boolean, val conditionsConfirmed: Boolean,
-    val depositForWholeOfferConfirmed: Boolean = false)
+    val depositForWholeOfferConfirmed: Boolean = false) {
+    val reviewConfirmed: Boolean get() = identityConfirmed && packageConfirmed && conditionsConfirmed
+}
 
 internal data class LiveNeedQuote(val packs: PackCalculation, val depositCents: Long?, val goodsWithDepositCents: Long?)
 
@@ -55,7 +57,7 @@ internal class LiveArticleReviewSession(
         require(at.atZone(ZoneId.of("Europe/Berlin")).toLocalDate() <= scope.purchaseOn) {
             "Neue Preiskenntnis darf keinen vergangenen Einkauf bewerten."
         }
-        require(input.identityConfirmed && input.packageConfirmed && input.conditionsConfirmed) { "Artikel, Gebinde und Preisbedingungen ausdrücklich prüfen." }
+        require(input.reviewConfirmed) { "Artikel, Gebinde und Preisbedingungen ausdrücklich prüfen." }
         require(!input.depositForWholeOfferConfirmed || offer.depositCents != null) { "Keine Pfandangabe für dieses Angebot vorhanden." }
         val label = input.foodTypeLabel.trim(); require(label.isNotBlank() && label.length <= 120) { "Produkttyp selbst benennen; keine Zuordnung aus dem Angebotsnamen." }
         require(input.attributes.keys.all { it in criticalAttributes })
