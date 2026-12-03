@@ -29,9 +29,9 @@ jobs:
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
         with:
           packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
-      - name: Compile the offline profile and verify model identity and freshness
+      - name: Compile the offline diagnostic profile and run focused host tests
         run: >
-          bash gradlew --no-daemon --max-workers=2 -PegPixelNanoProbe=true
+          bash gradlew --no-daemon --max-workers=2 -PegPixelNanoProbe=true -PegPixelNanoProbeDiagnostics=true
           :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest
           --tests 'de.ernaehrung.demo.DirectRecipeModelsTest'
           --tests 'de.ernaehrung.nano.NanoRecipeFreshnessTest'
@@ -48,7 +48,7 @@ jobs:
           import xml.etree.ElementTree as ET
           app, tests = (ET.parse(path).getroot() for path in sys.argv[1:])
           ns = "{http://schemas.android.com/apk/res/android}"
-          package = "de.ernaehrung.demo.localrunner.nano"
+          package = "de.ernaehrung.demo.localrunner.nano.diagnostic"
           for root, name, permissions in [
               (app, package, {"android.permission.ACCESS_NETWORK_STATE", "com.google.android.apps.aicore.service.BIND_SERVICE"}),
               (tests, package + ".test", set())

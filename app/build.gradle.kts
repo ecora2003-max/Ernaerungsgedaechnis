@@ -5,8 +5,10 @@ plugins {
     id("com.google.devtools.ksp")
 }
 val pixelNanoProbe = providers.gradleProperty("egPixelNanoProbe").orNull == "true"
+val pixelNanoProbeDiagnostics = providers.gradleProperty("egPixelNanoProbeDiagnostics").orNull == "true"
 val pixelUiSmoke = providers.gradleProperty("egPixelUiSmoke").orNull == "true"
 
+check(!pixelNanoProbeDiagnostics || pixelNanoProbe) { "Nano diagnostics require the isolated Nano probe" }
 check(!pixelNanoProbe || (!pixelUiSmoke && providers.gradleProperty("egWatchSpike").orNull != "true")) {
     "Select one isolated hardware profile"
 }
@@ -32,7 +34,8 @@ android {
             // Explicit isolated hardware-test build; never replaces the user's
             // installed sandbox or its signing identity/data. Default unchanged.
             if (pixelNanoProbe) {
-                applicationIdSuffix = ".localrunner.nano"
+                applicationIdSuffix = if (pixelNanoProbeDiagnostics) ".localrunner.nano.diagnostic"
+                    else ".localrunner.nano"
                 manifestPlaceholders["appLabel"] = "EG · Pixel Nano-Test"
             } else if (pixelUiSmoke) {
                 check(providers.gradleProperty("egWatchSpike").orNull != "true") { "Select one isolated test package" }

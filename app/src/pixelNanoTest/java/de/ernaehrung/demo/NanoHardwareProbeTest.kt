@@ -34,7 +34,8 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class NanoHardwareProbeTest {
-    private val subject = "de.ernaehrung.demo.localrunner.nano"
+    private val baselineSubject = "de.ernaehrung.demo.localrunner.nano"
+    private val diagnosticSubject = "de.ernaehrung.demo.localrunner.nano.diagnostic"
 
     @Test fun probe(): Unit = runBlocking {
         val args = InstrumentationRegistry.getArguments()
@@ -52,7 +53,11 @@ class NanoHardwareProbeTest {
         val runner = InstrumentationRegistry.getInstrumentation()
         val target = runner.targetContext
         check(runner.componentName.className == "androidx.test.runner.AndroidJUnitRunner")
-        check(runner.componentName.packageName == "$subject.test")
+        val subject = when (runner.componentName.packageName) {
+            "$baselineSubject.test" -> baselineSubject
+            "$diagnosticSubject.test" -> diagnosticSubject
+            else -> error("Unexpected Nano probe instrumentation package")
+        }
         verifyPackage(target, subject, setOf(Manifest.permission.ACCESS_NETWORK_STATE,
             "com.google.android.apps.aicore.service.BIND_SERVICE"))
         verifyPackage(runner.context, "$subject.test", emptySet())
@@ -127,12 +132,19 @@ class NanoHardwareProbeTest {
                     checkEnvironment()
                     check(reply.verifiedModel == name) { "NANO_MODEL_CHANGED" }
                     val draft = try {
-                        NanoProbeDraftDiagnostics.inspect(request, binding, reply.text, OffsetDateTime.now()).draft
+                        val inspectedAt = OffsetDateTime.now()
+                        if (subject == diagnosticSubject) {
+                            NanoProbeDraftDiagnostics.inspect(request, binding, reply.text, inspectedAt).draft
+                        } else {
+                            RecipeAiExchange.inspectResponse(request, binding, reply.text, inspectedAt).draft
+                        }
                     } catch (rejection: NanoProbeDraftRejected) {
                         runner.addResults(Bundle().apply {
                             putString("egNanoFailureCategory", rejection.category.name)
                         })
                         throw rejection
+                    } catch (_: IllegalArgumentException) {
+                        throw AssertionError("NANO_INVALID_PINNED_RECIPE_V1")
                     }
                     check(draft.title != "Eigener Rezeptvorschlag" && draft.steps != "Zubereitung beschreiben." &&
                         draft.lines.none { it.label == "Zutat ersetzen" }) { "NANO_UNCHANGED_TEMPLATE" }
