@@ -1,0 +1,71 @@
+name: Build isolated Pixel recipe UI profile
+on:
+  pull_request:
+    paths:
+      - 'app/src/pixelNanoRecipeUiTest/**'
+      - 'app/src/pixelUiTest/AndroidManifest.xml'
+      - 'app/src/main/java/de/ernaehrung/demo/ui/screens/RecipeAiExchangePanel.kt'
+      - 'app/src/main/java/de/ernaehrung/demo/ui/screens/DirectRecipeAiControls.kt'
+      - 'app/src/main/java/de/ernaehrung/demo/ui/screens/RecipeDraftImportPanel.kt'
+      - 'app/build.gradle.kts'
+      - '.github/workflows/pixel-nano-recipe-ui-build.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-profile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
+      - name: Compile the UI and verify its request and response checks
+        run: >
+          bash gradlew --no-daemon --max-workers=2 -PegPixelNanoRecipeUi=true
+          :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest
+          --tests 'de.ernaehrung.demo.NanoRecipeUiEvidenceTest'
+      - name: Verify launcher, runner and permission boundary
+        run: |
+          set -eu
+          subject=app/build/outputs/apk/debug/app-debug.apk
+          tests=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          apkanalyzer manifest print "$subject" > "$RUNNER_TEMP/subject.xml"
+          apkanalyzer manifest print "$tests" > "$RUNNER_TEMP/tests.xml"
+          python3 - "$RUNNER_TEMP/subject.xml" "$RUNNER_TEMP/tests.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          app, tests = (ET.parse(path).getroot() for path in sys.argv[1:])
+          ns = "{http://schemas.android.com/apk/res/android}"
+          package = "de.ernaehrung.demo.localrunner.nanorecipeui"
+          for root, name, permissions in [
+              (app, package, {"com.google.android.apps.aicore.service.BIND_SERVICE"}),
+              (tests, package + ".test", set())
+          ]:
+              assert root.get("package") == name
+              declared = {p.get(ns + "name") for p in root if p.tag.startswith("uses-permission")}
+              assert declared - {name + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"} == permissions, declared
+          launchers = [a for a in app.findall("application/activity") if any(
+              f.find("action[@" + ns + "name='android.intent.action.MAIN']") is not None and
+              f.find("category[@" + ns + "name='android.intent.category.LAUNCHER']") is not None
+              for f in a.findall("intent-filter"))]
+          activity, = launchers
+          assert activity.get(ns + "name") == "de.ernaehrung.demo.MainActivity" and activity.get(ns + "exported") == "true"
+          assert app.find("queries/package[@" + ns + "name='com.google.android.aicore']") is not None
+          runner, = tests.findall("instrumentation")
+          assert (runner.get(ns + "name"), runner.get(ns + "targetPackage")) == ("androidx.test.runner.AndroidJUnitRunner", package)
+          assert not any(child.tag in {"activity", "activity-alias", "provider", "service", "receiver"}
+                         for child in tests.find("application"))
+          PY
+          sha256sum "$subject" "$tests"
