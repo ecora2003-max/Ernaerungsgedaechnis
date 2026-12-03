@@ -29,9 +29,12 @@ jobs:
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
         with:
           packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
+      - name: Prepare pinned Robolectric SDKs
+        run: bash tools/prepare_robolectric_sdks.sh "$RUNNER_TEMP/robolectric-sdks"
       - name: Compile the offline diagnostic profile and run focused host tests
         run: >
-          bash gradlew --no-daemon --max-workers=2 -PegPixelNanoProbe=true -PegPixelNanoProbeDiagnostics=true
+          bash gradlew --no-daemon --max-workers=2 -ProbolectricSdkDir="$RUNNER_TEMP/robolectric-sdks"
+          -PegPixelNanoProbe=true -PegPixelNanoProbeDiagnostics=true
           :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest
           --tests 'de.ernaehrung.demo.DirectRecipeModelsTest'
           --tests 'de.ernaehrung.nano.NanoRecipeFreshnessTest'
