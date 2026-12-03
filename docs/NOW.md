@@ -1,5 +1,14 @@
 # Laufender Arbeitsstand
 
+**Aktiver Stand 03.12.2026:** [PR #338](https://github.com/ecora2003-max/Ernaerungsgedaechnis/pull/338) ist als Main-Merge `bc0bb785e16bf69a713315ca48dd8b5a5ee09e8e` integriert. Der geprüfte Head `4215adc4ea49694f6c93a9921e5901c1cc8bcffd` und Main unterscheiden sich im Git-Compare in 0 Dateien; #335–337 sind enthalten und geschlossen. [Unabhängige Prüfung](https://github.com/ecora2003-max/Ernaerungsgedaechnis/pull/338#issuecomment-7385759885): 1160 Host inkl. 20 Migrationen, 44/81 Native plus Neustart und echter verschlüsselter Reinstall/Restore, 17 animierte Szenarien mit 462/462 Markern und 24/24 Bewegungsphasen, acht positive Händlerprofile/472 Zeilen und Netto HTTP403. Noch keine neue veröffentlichte Beta und keine vollständige physische Abnahme.
+
+**Nächster Meilenstein: nutzbare Pixel-Beta.** Der private Windows-/Pixel-Runner funktioniert; der alte Hybridlauf scheiterte am Zertifikatsparser nach erfolgreichen APK-Builds. Der private [Reparatur-PR #1](https://github.com/ecora2003-max/EG-Local-Runner/pull/1) ist integriert. [Neuer Hybridlauf 47157290698](https://github.com/ecora2003-max/EG-Local-Runner/actions/runs/47157290698) nutzt exakt den geprüften Head mit zwei isolierten synthetischen Testmethoden (ausstehende Auswertung). Parallel konkrete P0-Preisreferenzkorrektur, nichtdestruktiver opt-in Pixel-UI-Smoke, P1 und §25. [Aktiver Aufgaben- und Wiederaufnahmestand #339](https://github.com/ecora2003-max/Ernaerungsgedaechnis/issues/339). Keine zeitgesteuerten Chat-/API-Automationen; Nutzer setzt bei Unterbrechung manuell fort.
+
+---
+
+**Historische Kontrollpunkte der Vorläufer – keine neuen Arbeitsaufträge:**
+
+
 **Folgestand nach #337.** Plan, Host, Händler und die vollständige Geräteprüfung sind auf `be440270` grün. API26 44/44 und API35 81/81 jeweils mit Prozessneustart. Die lokale verschlüsselte Sicherung nach vollständiger Neuinstallation ist unabhängig für §24 abgenommen. Von 17 animierten Szenarien bestanden 16 auf #337. Die Budget-Szene bestand gezielt auf dem Folgezweig mit allen 24 Markern. Der gezielte Katalog-Rendervergleich bestätigt gleiche Startpositionen und Gesten in beiden Richtungen. [Wiederaufnahmestand](INTEGRATION_IDLE_RECOVERY.md)
 
 **Folgestand nach #336.** Plan, 1159 Hostfälle und der Händlerlauf sind auf #336 grün. API26 bestand 44/44 mit echtem Neustart. API35 brach mit geänderter ADB-Transport-ID während des Kamerafalls ab. Kamera und die drei fehlenden Trainingsfälle bestanden anschließend gezielt auf dem Folgezweig. Die beiden roten Animationsszenen Tagebuch und Datenqualität sind dort ebenfalls grün. Die neue gemeinsame Abnahme bleibt erforderlich. [Wiederaufnahmestand](INTEGRATION_IDLE_RECOVERY.md)
