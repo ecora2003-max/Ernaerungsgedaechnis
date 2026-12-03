@@ -31,6 +31,8 @@ import java.time.temporal.ChronoUnit
 internal fun BodyTrendSection(series: BodyRawSeries, start: LocalDate?, end: LocalDate?) {
     Fold("7-Tage-Median · ${series.measure.name ?: series.measure.metric.label}") {
         val result = remember(series) { BodyTrend.summarize(series) }
+        val first = remember(series, start) { start ?: series.points.minOfOrNull { LocalDate.parse(it.input.localDate) } }
+        val last = remember(series, end) { end ?: series.points.maxOfOrNull { LocalDate.parse(it.input.localDate) } }
         Text("Pro Messtag zählt ein Median. Aus sieben aufeinanderfolgenden Tagen mit gleicher Methode, Geräteangabe, Qualität und gleichen Messbedingungen entsteht ein Trendpunkt. Fehlende Tage unterbrechen den Verlauf.")
         if (result.ineligible > 0)
             Text("Unberücksichtigte Rohmessungen: ${result.ineligible}. Gründe sind fehlende Werte, ein Ausschluss, eigene Schätzungen oder fehlende Angaben zu Methode, Gerät, Bedingungen oder Qualität.")
@@ -46,7 +48,7 @@ internal fun BodyTrendSection(series: BodyRawSeries, start: LocalDate?, end: Loc
             } else {
                 val unit = series.measure.unit
                 Text("Trendpunkte: ${group.points.size} · belegte Messtage: ${group.observedDays}")
-                BodyTrendChart(group, start, end, unit)
+                BodyTrendChart(group, checkNotNull(first), checkNotNull(last), unit)
                 Text("Letzter Median am ${latest.date}: ${latest.median.display()} $unit. " +
                     "${latest.observations} Messungen in sieben Tagen, beobachtete Spanne " +
                     "${latest.lowestObserved.display()} bis ${latest.highestObserved.display()} $unit.")
@@ -70,10 +72,8 @@ internal fun BodyTrendSection(series: BodyRawSeries, start: LocalDate?, end: Loc
 }
 
 @Composable
-private fun BodyTrendChart(group: BodyTrendGroup, start: LocalDate?, end: LocalDate?, unit: String) {
+private fun BodyTrendChart(group: BodyTrendGroup, first: LocalDate, last: LocalDate, unit: String) {
     val points = group.points
-    val first = start ?: points.first().date.minusDays((BodyTrend.WINDOW_DAYS - 1).toLong())
-    val last = end ?: points.last().date
     val days = ChronoUnit.DAYS.between(first, last)
     val low = points.minOf { it.median }
     val high = points.maxOf { it.median }
