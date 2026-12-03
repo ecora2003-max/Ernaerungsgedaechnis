@@ -19,7 +19,13 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
       - name: Verify the exact upgraded Pixel app sources
-        run: git diff --exit-code a0a290b23b889af612994779f574b44cd4341158 -- app gradle nano-runtime tools
+        run: |
+          set -euo pipefail
+          source=a0a290b23b889af612994779f574b44cd4341158
+          if ! git cat-file -e "$source^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$source"
+          fi
+          git diff --exit-code "$source" -- app gradle nano-runtime tools build.gradle.kts settings.gradle.kts gradle.properties gradlew gradlew.bat
       - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad
         with:
           distribution: temurin
