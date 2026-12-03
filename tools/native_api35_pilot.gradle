@@ -1,0 +1,36 @@
+// The pilot stages complete AGP APK outputs from the immutable producer bundle.
+// Connected instrumentation may consume them, but no task may recreate them.
+if (System.getenv('EG_NATIVE_PILOT_PREBUILT') == 'true') {
+    def connected = ':app:connectedDebugAndroidTest'
+    if (gradle.startParameter.taskNames != [connected]) {
+        throw new GradleException('Prebuilt APK mode accepts only the connected debug test task')
+    }
+    def packaging = [':app:packageDebug', ':app:packageDebugAndroidTest']
+    gradle.startParameter.offline = true
+    gradle.taskGraph.whenReady { graph ->
+        // AGP's mapped APK Directory providers must see their producer tasks
+        // completed. Keep those nodes in the graph and disable their actions.
+        if (!graph.hasTask(connected) || !packaging.every { graph.hasTask(it) }) {
+            throw new GradleException('The connected task graph cannot resolve the prebuilt APK providers')
+        }
+        graph.allTasks.findAll { packaging.contains(it.path) }.each { it.enabled = false }
+        def app = gradle.rootProject.project(':app')
+        def protectedOutputs = ['debug', 'androidTest/debug'].collect { variant ->
+            app.file("build/outputs/apk/${variant}").canonicalFile.toPath()
+        }
+        graph.allTasks.findAll { !packaging.contains(it.path) }.each { task ->
+            task.outputs.files.files.each { output ->
+                def path = output.canonicalFile.toPath()
+                if (protectedOutputs.any { root -> path.startsWith(root) || root.startsWith(path) }) {
+                    throw new GradleException("Task ${task.path} declares an output in the staged APK pair")
+                }
+            }
+        }
+        logger.lifecycle('Native pilot: connected UTP using the immutable prebuilt APK pair')
+    }
+    gradle.taskGraph.afterTask { task, state ->
+        if (packaging.contains(task.path) && (!state.skipped || state.didWork || state.failure != null)) {
+            throw new GradleException("The prebuilt APK package task did not skip: ${task.path}")
+        }
+    }
+}

@@ -1,0 +1,53 @@
+{
+  "timingArtifact": 15771469205,
+  "shards": {
+    "shard-1": [
+      "de.ernaehrung.demo.BodyRawMissingSourceOnDeviceTest",
+      "de.ernaehrung.demo.DeviceFailureEvidenceOnDeviceTest",
+      "de.ernaehrung.demo.FitnessImportOnDeviceTest",
+      "de.ernaehrung.demo.LiveOffersOnDeviceTest",
+      "de.ernaehrung.demo.ManualWorkoutOnDeviceTest",
+      "de.ernaehrung.demo.MultiBatchProductionOnDeviceTest",
+      "de.ernaehrung.demo.PhotoPickerOnDeviceTest",
+      "de.ernaehrung.demo.RecipeAiExchangeOnDeviceTest",
+      "de.ernaehrung.demo.RecipeOnDeviceEndToEndTest",
+      "de.ernaehrung.demo.RecognitionOnDeviceTest",
+      "de.ernaehrung.demo.StockEventsOnDeviceTest",
+      "de.ernaehrung.demo.StorageCapacityOnDeviceTest",
+      "de.ernaehrung.demo.TrainingJournalOnDeviceTest"
+    ],
+    "shard-2": [
+      "de.ernaehrung.demo.BodyRawHistoryOnDeviceTest",
+      "de.ernaehrung.demo.BodyTrendCalendarOnDeviceTest",
+      "de.ernaehrung.demo.DataQualityOnDeviceTest",
+      "de.ernaehrung.demo.FitnessNutritionOnDeviceTest",
+      "de.ernaehrung.demo.NutritionDayConfirmationOnDeviceTest",
+      "de.ernaehrung.demo.OcrPrivacyOnDeviceTest",
+      "de.ernaehrung.demo.PlanExecutionOnDeviceTest",
+      "de.ernaehrung.demo.PublishedDatabaseMigrationOnDeviceTest",
+      "de.ernaehrung.demo.RecipeAiLifecycleOnDeviceTest",
+      "de.ernaehrung.demo.RecipeDeviceCredentialUiTest",
+      "de.ernaehrung.demo.RecipeLibraryOnDeviceTest",
+      "de.ernaehrung.demo.StockHistoryOnDeviceTest",
+      "de.ernaehrung.demo.StorageLocationOnDeviceTest",
+      "de.ernaehrung.demo.SystemCameraOnDeviceTest"
+    ],
+    "shard-3": [
+      "de.ernaehrung.demo.ActualEventApprovalOnDeviceTest",
+      "de.ernaehrung.demo.BackupOnDeviceTest",
+      "de.ernaehrung.demo.BatchReviewOnDeviceTest",
+      "de.ernaehrung.demo.BodyMeasurementOnDeviceTest",
+      "de.ernaehrung.demo.DirectRecipeAiOnDeviceTest",
+      "de.ernaehrung.demo.HealthConnectReadApiOnDeviceTest",
+      "de.ernaehrung.demo.LocalWorkspaceOnDeviceTest",
+      "de.ernaehrung.demo.MultiBatchMealOnDeviceTest",
+      "de.ernaehrung.demo.NutritionGoalOnDeviceTest",
+      "de.ernaehrung.demo.PersonalRestrictionOnDeviceTest",
+      "de.ernaehrung.demo.ProductSourceReviewOnDeviceTest",
+      "de.ernaehrung.demo.ShoppingOnDeviceEndToEndTest",
+      "de.ernaehrung.demo.StockOverviewOnDeviceTest",
+      "de.ernaehrung.demo.WorkoutEnduranceHistoryOnDeviceTest",
+      "de.ernaehrung.demo.WorkoutExerciseHistoryOnDeviceTest"
+    ]
+  }
+}
