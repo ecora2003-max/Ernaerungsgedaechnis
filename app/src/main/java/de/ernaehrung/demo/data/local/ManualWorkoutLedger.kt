@@ -76,13 +76,11 @@ internal class ManualWorkoutOperations(private val db: FoodDatabase, private val
     }
 
     suspend fun save(key: String, original: ManualWorkoutInput, previousId: String?, legacyId: String?, confirmed: Boolean): String {
-        val frozen = original.copy(sets = original.sets.toList())
+        val input = original.copy(sets = original.sets.toList())
         return db.withTransaction {
             require(confirmed) { "Dieses tatsächlich abgeschlossene Training ausdrücklich bestätigen." }
             require(key.isNotBlank() && key.length <= 200) { "Vorgangskennung fehlt." }
             require(previousId == null || legacyId == null) { "Entweder aktuelle Version oder ursprünglichen Alteintrag korrigieren." }
-            val at = now().also { require(it >= 0L) }
-            val n = ManualWorkoutRules.normalize(frozen, Instant.ofEpochMilli(at)); val input = n.input
             val hash = WriteRules.fingerprint("MANUAL_WORKOUT_V1", input.sport, input.time.localDate,
                 input.time.localTime, input.time.zoneId, input.time.explicitOffset, input.durationMinutes,
                 input.distanceMetres, input.intensity, input.effort, input.device, input.conditions, input.note,
@@ -94,6 +92,8 @@ internal class ManualWorkoutOperations(private val db: FoodDatabase, private val
                 return@withTransaction requireNotNull(intent.resultId)
             }
             require(intent.kind == "OPEN") { "Vorgang abgeschlossen oder aus Datenschutzgründen gesperrt. Neuen Vorgang beginnen." }
+            val at = now().also { require(it >= 0L) }
+            val n = ManualWorkoutRules.normalize(input, Instant.ofEpochMilli(at))
             val previous = previousId?.let { id -> requireNotNull(dao.version(id)) { "Vorversion fehlt; Verlauf neu öffnen." }.also {
                 require(dao.latest(it.seriesId)?.id == id) { "Training wurde inzwischen korrigiert. Aktuelle Version neu prüfen." }
             } }

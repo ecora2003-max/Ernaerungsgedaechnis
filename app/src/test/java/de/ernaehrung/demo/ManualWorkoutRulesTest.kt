@@ -52,4 +52,33 @@ class ManualWorkoutRulesTest {
         val n = ManualWorkoutRules.normalize(input().copy(time = FitnessTimestampInput("2026-10-25", "10:00", explicitOffset = "Z"), durationMinutes = "0"), now)
         assertEquals(n.time.utc, n.endUtc); assertEquals("0", n.durationMinutes)
     }
+    @Test fun unresolvedLocalClockRejectsOnlyAnImpossibleStartOrDurationWithoutInventingUtc() {
+        // At noon UTC, even the maximum supported offset (+18) reaches only 06:00 on the following day.
+        val boundary = input().copy(time = FitnessTimestampInput("2026-11-06", "06:00"))
+        reject(boundary.copy(time = boundary.time.copy(localTime = "06:00:00.000000001")))
+        reject(boundary.copy(durationMinutes = "0.0000000001"))
+        val earlier = boundary.copy(time = boundary.time.copy(localTime = "05:59"), durationMinutes = "1,0000")
+        for (possible in listOf(earlier, boundary, boundary.copy(durationMinutes = "0"))) {
+            val result = ManualWorkoutRules.normalize(possible, now)
+            assertEquals(possible, result.input)
+            assertNull(result.time.utc)
+            assertNull(result.endUtc)
+        }
+    }
+
+    @Test fun dateOnlyDurationUsesRealElapsedTimeAcrossBothClockChanges() {
+        // Local midnight to 00:00 the following day is 23 hours in March and 25 hours in October.
+        for ((date, end, minutes) in listOf(Triple("2026-03-29", "2026-03-29T22:00:00Z", 1380),
+                Triple("2026-10-25", "2026-10-25T23:00:00Z", 1500))) {
+            val time = FitnessTimestampInput(date, zoneId = "Europe/Berlin")
+            val possible = input().copy(time = time, durationMinutes = minutes.toString())
+            val latest = Instant.parse(end)
+            val result = ManualWorkoutRules.normalize(possible, latest)
+            assertNull(result.time.utc)
+            assertNull(result.endUtc)
+            assertThrows(IllegalArgumentException::class.java) {
+                ManualWorkoutRules.normalize(possible, latest.minusNanos(1))
+            }
+        }
+    }
 }
