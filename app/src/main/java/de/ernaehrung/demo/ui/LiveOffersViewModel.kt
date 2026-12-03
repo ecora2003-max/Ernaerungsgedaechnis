@@ -80,11 +80,17 @@ internal class LiveOffersViewModel(context: Context, runtime: LiveOfferRuntime? 
     }
     private fun eligibleCatalog(versions: List<ProductVersionEntity>): List<ProductVersionEntity> {
         val now = System.currentTimeMillis()
+        val currentIds = versions.asSequence()
+            .filter { it.recordedAt <= now }
+            .groupBy { it.productId }
+            .mapValues { (_, history) ->
+                val latestRevision = history.maxOf { it.revision }
+                history.singleOrNull { it.revision == latestRevision }?.id
+            }
         return versions.filter { version ->
-            version.source != Source.DEMO && version.quality in setOf(Quality.CONFIRMED, Quality.SOURCED) &&
-                version.baseUnit in setOf(BaseUnit.GRAM, BaseUnit.MILLILITRE) && version.recordedAt <= now &&
-                versions.filter { it.productId == version.productId && it.recordedAt <= now }
-                    .let { known -> known.filter { it.revision == known.maxOfOrNull { row -> row.revision } }.singleOrNull()?.id == version.id }
+            version.recordedAt <= now && currentIds[version.productId] == version.id &&
+                version.source != Source.DEMO && version.quality in setOf(Quality.CONFIRMED, Quality.SOURCED) &&
+                version.baseUnit in setOf(BaseUnit.GRAM, BaseUnit.MILLILITRE)
         }.sortedBy { it.name }
     }
     private fun reviewedIds(value: LiveOffersUiState, versions: List<ProductVersionEntity>): Set<String> {
