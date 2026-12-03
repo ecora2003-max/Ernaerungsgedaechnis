@@ -16,6 +16,8 @@ internal fun RecipeLibrary(state: LocalDataState, blocked: Boolean, model: Local
     var coveredOnly by remember { mutableStateOf(false) }
     var mealPrepOnly by remember { mutableStateOf(false) }
     var favoritesOnly by remember { mutableStateOf(false) }
+    // Search and filters apply to the entire library, not just rendered cards.
+    var visibleLimit by remember(query,coveredOnly,mealPrepOnly,favoritesOnly) { mutableIntStateOf(20) }
     val favorites by model.recipeFavoriteState.collectAsStateWithLifecycle()
     val favoriteSave by model.recipeFavoriteSaveState.collectAsStateWithLifecycle()
     val planHandoff by model.recipePlanHandoffState.collectAsStateWithLifecycle()
@@ -49,46 +51,57 @@ internal fun RecipeLibrary(state: LocalDataState, blocked: Boolean, model: Local
     if (favoritesOnly && !favoriteReady) Text("Ohne lesbaren Favoritenstand keine Favoritenauswahl ableitbar.")
     else if (selected.isEmpty()) Text(if (entries.isEmpty()) "Noch keine eigene Rezeptversion gespeichert." else
         "Kein Rezept entspricht dieser Suche und Auswahl. Fehlende oder ungeklärte Zutaten unter allen Rezepten prüfen.")
-    selected.forEach { entry ->
+    if ((!favoritesOnly || favoriteReady) && selected.size > 20) {
+        Text("${minOf(visibleLimit,selected.size)} von ${selected.size} Treffern angezeigt",
+            Modifier.testTag("recipe_library_visible_count"))
+    }
+    selected.take(visibleLimit).forEach { entry ->
         val recipe = entry.recipe
-        Panel(Modifier.testTag("recipe_library_${recipe.id}")) {
-            Section(recipe.name,"Version ${recipe.revision} · ${Amounts.format(recipe.yieldPortions)} Soll-Portionen${if (recipe.mealPrep) " · Meal Prep" else ""}")
-            val isFavorite = recipe.recipeId in favoriteRecipeIds
-            val favoritePrevious = favorites.snapshot?.latest?.get(recipe.recipeId)?.id
-            OutlinedButton({ model.setRecipeFavorite(RecipeFavoriteInput(recipe.id,favoritePrevious,!isFavorite)) },
-                enabled = favoriteReady && !favoriteSave.busy,modifier = Modifier.testTag("recipe_favorite_${recipe.id}")) {
-                Text(if (!favoriteReady) "Favoritenstand unbekannt" else if (isFavorite) "Favorit entfernen" else "Als Favorit merken")
-            }
-            Text(if (entry.stock.complete) "Zutaten für den gesamten Soll-Ansatz vorhanden." else
-                "Zutatenbestand für den gesamten Soll-Ansatz nicht vollständig belegt.",Modifier.testTag("recipe_library_stock_${recipe.id}"))
-            entry.ingredients.forEachIndexed { index,line ->
-                KV(entry.ingredientNames[index],line.amount?.let { "${Amounts.format(it)} ${line.unit.label}" } ?: "Menge unbekannt")
-            }
-            if (!entry.stock.complete) Fold("Fehlende oder ungeklärte Zutaten · ${recipe.name}") {
-                entry.stock.issue?.let { Text(it) }
-                entry.stock.ingredients.forEach { ingredient ->
-                    val name = state.versions.single { it.id == ingredient.versionId }.name
-                    val stock = ingredient.stock
-                    Text("$name · benötigt ${Amounts.format(ingredient.amount)} ${ingredient.unit.label}")
-                    stock.issue?.let { Text(it) }
-                    stock.missing?.takeIf { it > 0L }?.let { Text("Fehlend: ${Amounts.format(it)} ${ingredient.unit.label}") }
-                    stock.excluded.forEach { Text("Nicht angerechnet: ${Amounts.format(it.amount)} ${ingredient.unit.label} · ${it.reason.label}") }
+        key(recipe.id) {
+            Panel(Modifier.testTag("recipe_library_${recipe.id}")) {
+                Section(recipe.name,"Version ${recipe.revision} · ${Amounts.format(recipe.yieldPortions)} Soll-Portionen${if (recipe.mealPrep) " · Meal Prep" else ""}")
+                val isFavorite = recipe.recipeId in favoriteRecipeIds
+                val favoritePrevious = favorites.snapshot?.latest?.get(recipe.recipeId)?.id
+                OutlinedButton({ model.setRecipeFavorite(RecipeFavoriteInput(recipe.id,favoritePrevious,!isFavorite)) },
+                    enabled = favoriteReady && !favoriteSave.busy,modifier = Modifier.testTag("recipe_favorite_${recipe.id}")) {
+                    Text(if (!favoriteReady) "Favoritenstand unbekannt" else if (isFavorite) "Favorit entfernen" else "Als Favorit merken")
                 }
+                Text(if (entry.stock.complete) "Zutaten für den gesamten Soll-Ansatz vorhanden." else
+                    "Zutatenbestand für den gesamten Soll-Ansatz nicht vollständig belegt.",Modifier.testTag("recipe_library_stock_${recipe.id}"))
+                entry.ingredients.forEachIndexed { index,line ->
+                    KV(entry.ingredientNames[index],line.amount?.let { "${Amounts.format(it)} ${line.unit.label}" } ?: "Menge unbekannt")
+                }
+                if (!entry.stock.complete) Fold("Fehlende oder ungeklärte Zutaten · ${recipe.name}") {
+                    entry.stock.issue?.let { Text(it) }
+                    entry.stock.ingredients.forEach { ingredient ->
+                        val name = state.versions.single { it.id == ingredient.versionId }.name
+                        val stock = ingredient.stock
+                        Text("$name · benötigt ${Amounts.format(ingredient.amount)} ${ingredient.unit.label}")
+                        stock.issue?.let { Text(it) }
+                        stock.missing?.takeIf { it > 0L }?.let { Text("Fehlend: ${Amounts.format(it)} ${ingredient.unit.label}") }
+                        stock.excluded.forEach { Text("Nicht angerechnet: ${Amounts.format(it.amount)} ${ingredient.unit.label} · ${it.reason.label}") }
+                    }
+                }
+                if (recipe.steps.isNotBlank()) Fold("Zubereitung · ${recipe.name}") { Text(recipe.steps) }
+                RecipePreparationNotes(recipe,"library")
+                Fold("Nährwerte pro Rezeptportion · Vorschau") {
+                    val calculated by remember(model,recipe.id) { model.recipeNutrition(recipe.id) }.collectAsStateWithLifecycle()
+                    calculated.error?.let { Hint(it) }
+                    calculated.report?.let { nutrition ->
+                        NutrientLines(nutrition,"recipe_${recipe.id}"); QualityNotes(nutrition)
+                        Text("Soll-Rezept, keine tatsächliche Mahlzeit. Ein realer Ansatz kann andere Mengen und Ausbeuten haben.")
+                    } ?: if (calculated.error == null) CircularProgressIndicator() else Unit
+                }
+                OutlinedButton({ model.prepareProductionForRecipe(recipe.id) },enabled = !blocked,
+                    modifier = Modifier.testTag("recipe_library_prepare_${recipe.id}")) { Text("Herstellung dieser Rezeptfassung vorbereiten") }
+                if (onPlanRecipe != null) OutlinedButton({ onPlanRecipe(recipe.id) },enabled = !blocked,
+                    modifier = Modifier.testTag("recipe_library_plan_${recipe.id}")) { Text("Neuen Kochplan mit dieser Fassung vorbereiten") }
             }
-            if (recipe.steps.isNotBlank()) Fold("Zubereitung · ${recipe.name}") { Text(recipe.steps) }
-            RecipePreparationNotes(recipe,"library")
-            Fold("Nährwerte pro Rezeptportion · Vorschau") {
-                val calculated by remember(model,recipe.id) { model.recipeNutrition(recipe.id) }.collectAsStateWithLifecycle()
-                calculated.error?.let { Hint(it) }
-                calculated.report?.let { nutrition ->
-                    NutrientLines(nutrition,"recipe_${recipe.id}"); QualityNotes(nutrition)
-                    Text("Soll-Rezept, keine tatsächliche Mahlzeit. Ein realer Ansatz kann andere Mengen und Ausbeuten haben.")
-                } ?: if (calculated.error == null) CircularProgressIndicator() else Unit
-            }
-            OutlinedButton({ model.prepareProductionForRecipe(recipe.id) },enabled = !blocked,
-                modifier = Modifier.testTag("recipe_library_prepare_${recipe.id}")) { Text("Herstellung dieser Rezeptfassung vorbereiten") }
-            if (onPlanRecipe != null) OutlinedButton({ onPlanRecipe(recipe.id) },enabled = !blocked,
-                modifier = Modifier.testTag("recipe_library_plan_${recipe.id}")) { Text("Neuen Kochplan mit dieser Fassung vorbereiten") }
+        }
+    }
+    if ((!favoritesOnly || favoriteReady) && selected.size > visibleLimit) {
+        OutlinedButton({ visibleLimit += 20 },modifier = Modifier.testTag("recipe_library_more")) {
+            Text("Weitere Rezepte anzeigen")
         }
     }
 }

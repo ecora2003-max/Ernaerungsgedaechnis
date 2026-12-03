@@ -36,6 +36,9 @@ class ScenarioRegistryTest(unittest.TestCase):
                               ["standard", "all", *SCENARIOS])
         consumer = workflow.split("  visual-api35:\n", 1)[1].split("    env:", 1)[0]
         self.assertIn('["catalog","backup","fitness"', consumer)
+        self.assertIn("github.event.pull_request.draft && contains(github.event.pull_request.body, '[focus-recipe-pagination]') && '[\"recipe-pagination\"]'", consumer)
+        self.assertIn("ready_for_review", workflow.split("  pull_request:", 1)[1].split("    paths:", 1)[0])
+        self.assertIn("contains(github.event.pull_request.body, '[recipe-pagination]') || contains(github.event.pull_request.body, '[focus-recipe-pagination]')", consumer)
         for scenario in set(SCENARIOS) - {"catalog", "backup", "fitness"}:
             with self.subTest(scenario=scenario):
                 marker = "ime-scroll" if scenario == "catalog-ime-scroll" else scenario

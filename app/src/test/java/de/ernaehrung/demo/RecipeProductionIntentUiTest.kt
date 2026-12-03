@@ -23,6 +23,11 @@ class RecipeProductionIntentUiTest {
     private fun waitTag(tag: String) = compose.waitUntil(25_000) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().size == 1 }
     private fun tag(tag: String) = compose.onNodeWithTag(tag).performScrollTo().performClick()
     private fun fold() = compose.onNodeWithText("Tatsächliche Herstellung buchen").performScrollTo().performClick()
+    private fun findRecipe(token: String, recipe: String) {
+        waitTag("recipe_library_search")
+        compose.onNodeWithTag("recipe_library_search").performScrollTo().performTextReplacement(token)
+        waitTag("recipe_library_prepare_$recipe")
+    }
     @Test fun consumedRecipeSelectionCannotReopenOrOverwriteTheFormAfterRestartAndANewExplicitSelectionStillOpensFreshly() = runBlocking {
         val db = FoodDatabase.localSandbox(compose.activity.applicationContext)
         val store = FoodStore(db)
@@ -34,7 +39,7 @@ class RecipeProductionIntentUiTest {
         val batches = db.foodDao().planningBatches()
         val meals = db.foodDao().activeConsumptionCount()
         compose.onNodeWithTag("workspace_tab_MORE").performClick(); tag("workspace_go_KITCHEN")
-        waitTag("recipe_library_prepare_$recipe"); tag("recipe_library_prepare_$recipe")
+        findRecipe(token,recipe); tag("recipe_library_prepare_$recipe")
         waitTag("production_portions_input")
         compose.onNodeWithTag("production_portions_input",useUnmergedTree = true).performScrollTo().performTextReplacement("3")
         compose.onNodeWithTag("production_storage_note_input",useUnmergedTree = true).performScrollTo().performTextReplacement("Noch ungespeicherte eigene Notiz")
@@ -42,7 +47,7 @@ class RecipeProductionIntentUiTest {
         fold()
         compose.onNodeWithTag("production_portions_input").assertDoesNotExist()
         compose.activityRule.scenario.recreate()
-        waitTag("workspace_page_KITCHEN"); waitTag("recipe_library_prepare_$recipe")
+        waitTag("workspace_page_KITCHEN"); findRecipe(token,recipe)
         compose.onNodeWithTag("production_portions_input").assertDoesNotExist()
         fold(); waitTag("production_portions_input")
         compose.onNodeWithTag("production_portions_input",useUnmergedTree = true).assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText,AnnotatedString("3")))
