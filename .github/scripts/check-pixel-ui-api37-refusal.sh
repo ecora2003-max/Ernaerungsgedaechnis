@@ -38,19 +38,54 @@ else
     fence_line=36
 fi
 
-phase=package-manager
-packages=''
-for attempt in {1..10}; do
-    if packages="$(timeout 5 adb -s "$serial" shell cmd package list packages --user 0 "$subject" 2>&1)" &&
-        [[ -z "${packages//$'\r'/}" || "$packages" == package:* ]]; then
-        break
+service_snapshot() {
+    timeout 8 adb -s "$serial" shell -T sh -s "$subject" 2>&1 <<'ANDROID'
+set -eu
+pid="$(pidof system_server)"
+case "$pid" in ''|*[!0-9]*) exit 1 ;; esac
+printf 'system_server=%s\n' "$pid"
+test "$(getprop sys.boot_completed)" = 1
+volumes="$(sm list-volumes private)"
+printf 'storage=%s\n' "$volumes"
+printf '%s\n' "$volumes" | grep -Eq '^private[[:space:]]+mounted([[:space:]]|$)'
+packages="$(cmd package list packages --user 0 "$1")"
+if [ -n "$packages" ]; then
+    printf 'packages=%s\n' "$packages"
+fi
+test "$pid" = "$(pidof system_server)"
+ANDROID
+}
+
+phase=android-services
+previous_pid=''
+ready_samples=0
+for attempt in {1..18}; do
+    if snapshot="$(service_snapshot)"; then
+        snapshot="${snapshot//$'\r'/}"
+        pid="$(sed -n 's/^system_server=\([0-9][0-9]*\)$/\1/p' <<< "$snapshot")"
+        [[ "$pid" =~ ^[0-9]+$ ]] || die 'system_server did not return one PID.'
+        if grep -q '^packages=' <<< "$snapshot"; then
+            die "Pixel UI test packages must be absent before install: $snapshot"
+        fi
+        if [[ "$pid" == "$previous_pid" ]]; then
+            ready_samples=$((ready_samples + 1))
+        else
+            previous_pid="$pid"
+            ready_samples=1
+        fi
+        printf 'API37_ANDROID_SERVICES_SAMPLE phase=%s sample=%s response=%q\n' "$phase" "$ready_samples" "$snapshot"
+        if (( ready_samples == 3 )); then
+            break
+        fi
+    else
+        previous_pid=''
+        ready_samples=0
+        printf 'API37_WAITING_FOR_ANDROID_SERVICES attempt=%s response=%q\n' "$attempt" "${snapshot:0:400}"
     fi
-    printf 'API37_WAITING_FOR_PACKAGE_MANAGER attempt=%s response=%q\n' "$attempt" "${packages:0:300}"
-    [[ "$attempt" != 10 ]] || die 'PackageManager did not return a valid listing.'
-    sleep 1
+    [[ "$attempt" != 18 ]] || die 'PackageManager and mounted internal storage did not stabilize under one system_server PID.'
+    sleep 2
 done
-[[ -z "${packages//$'\r'/}" ]] || die "Visual test packages must be absent before install: $packages"
-printf 'API37_PACKAGE_MANAGER_READY\n'
+printf 'API37_ANDROID_SERVICES_READY system_server=%s\n' "$previous_pid"
 
 phase=install-subject
 test -s "$subject_apk"
