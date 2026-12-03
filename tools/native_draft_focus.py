@@ -16,6 +16,9 @@ FOCUSES = {
         "ManualWorkoutOnDeviceTest#offlineActualManualTrainingCorrectionRecreationAndPrivacyPurgePreserveBodyFoodAndImportedWorkout",
         "WorkoutExerciseHistoryOnDeviceTest#selectedExerciseKeepsOriginalSetsFromCurrentSessionsAndLegacyRecordsSeparate",
     ),
+    "receipt-correction": (
+        "RecognitionOnDeviceTest#correctingAManuallySelectedReceiptLineKeepsTheOtherAliasAndThePaidAmountAfterRoomReopen",
+    ),
     "recipe-ai": (
         "DirectRecipeAiOnDeviceTest#syntheticCloudTransportThroughActualRecipeUiRejectsLateResponseAndRequiresFreshConsentBeforePinnedImport",
         "RecipeAiLifecycleOnDeviceTest#offlineSharedAiReplyThroughRealDeviceApprovalProductionAndSeparateEatingPersistsWithoutDuplicateBookings",
