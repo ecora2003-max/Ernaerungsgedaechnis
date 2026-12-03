@@ -110,4 +110,21 @@ class ManualWorkoutRoomTest {
         assertEquals(1, db.manualWorkoutDao().versions().size); assertEquals(2, db.manualWorkoutDao().sets().size)
         assertEquals(0, db.foodDao().operationCount())
     }
+    @Test fun dateOnlyWorkoutRejectsAnImpossibleDurationButPreservesAnIdenticalRecordedRetry() = runBlocking {
+        val atNoon = input().copy(time = FitnessTimestampInput("2026-11-05", zoneId = "Europe/Berlin"),
+            durationMinutes = "780") // Thirteen elapsed hours since midnight in Berlin.
+        val id = save("recorded", atNoon)
+        val earlier = FoodStore(db) { at - 1L }
+        earlier.beginManualWorkout("new")
+        rejected { earlier.saveManualWorkout("new", atNoon, null, null, true) }
+        assertEquals("OPEN", earlier.manualWorkoutRun("new")!!.kind)
+        assertEquals(id, earlier.saveManualWorkout("recorded", atNoon, null, null, true))
+        rejected { earlier.saveManualWorkout("recorded", atNoon.copy(durationMinutes = "779"), null, null, true) }
+        val row = db.manualWorkoutDao().versions().single()
+        assertEquals(id, row.id)
+        assertEquals("780", row.rawDurationMinutes)
+        assertNull(row.utc)
+        assertNull(row.endUtc)
+        assertEquals(0, db.foodDao().operationCount())
+    }
 }
