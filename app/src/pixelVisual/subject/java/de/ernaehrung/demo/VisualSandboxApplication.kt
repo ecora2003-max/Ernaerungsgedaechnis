@@ -13,6 +13,10 @@ class VisualSandboxApplication : Application() {
     private val sessionRoot by lazy {
         File(cacheDir, "visual-$session").also { check(it.mkdir()) }
     }
+    // Recipe checkpoint and model configuration readers use applicationContext.noBackupFilesDir.
+    private val privateFiles by lazy { File(sessionRoot, "no_backup").also { check(it.mkdir()) } }
+
+    override fun getNoBackupFilesDir(): File = privateFiles
 
     override fun getDatabasePath(name: String): File {
         require(name.matches(Regex("[A-Za-z0-9._-]{1,120}")) && name != "." && name != "..")

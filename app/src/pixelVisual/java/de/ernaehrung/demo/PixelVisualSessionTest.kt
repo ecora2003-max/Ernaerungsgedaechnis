@@ -92,6 +92,9 @@ class PixelVisualSessionTest {
         val app = target.applicationContext as VisualSandboxApplication
         val expected = app.getDatabasePath(FoodDatabase.TEST_DATABASE_NAME)
         check(expected.parentFile?.parentFile?.canonicalFile == app.cacheDir.canonicalFile)
+        val privateFiles = app.noBackupFilesDir.canonicalFile
+        check(privateFiles == File(expected.parentFile, "no_backup").canonicalFile)
+        check(privateFiles.list()?.isEmpty() == true)
         check(!expected.exists())
         val db = FoodDatabase.localSandbox(app)
         check(File(checkNotNull(db.openHelper.writableDatabase.path)).canonicalFile == expected.canonicalFile)

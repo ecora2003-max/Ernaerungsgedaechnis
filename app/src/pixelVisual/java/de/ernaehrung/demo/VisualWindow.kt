@@ -22,12 +22,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private val pages = listOf("HOME", "STOCK", "SCAN", "PLAN", "MORE", "CATALOG")
-    .map { "workspace_page_$it" }.toSet()
-private val buttons = setOf("workspace_tab_HOME", "workspace_tab_STOCK", "workspace_tab_SCAN",
-    "workspace_tab_PLAN", "workspace_tab_MORE", "workspace_go_CATALOG", "workspace_back")
-
-private data class Target(val id: Int, val tag: String, val bounds: ComposeRect)
+private data class Target(val id: Int, val tag: String, val bounds: ComposeRect, val ownerPage: String?)
 private data class Layout(val crop: Rect, val page: Target, val buttons: List<Target>)
 private data class Snapshot(val layout: Layout, val nodes: Map<Int, SemanticsNode>)
 private data class Ticket(val created: Long, val layout: Layout)
@@ -67,22 +62,25 @@ internal class VisualWindow(
         val crop = Rect(offset[0], offset[1], offset[0] + content.width, offset[1] + content.height)
         val nodes = mutableMapOf<Int, SemanticsNode>()
         val visible = mutableListOf<Target>()
-        fun walk(node: SemanticsNode) {
+        fun walk(node: SemanticsNode, ownerPage: String?) {
             val tag = node.config.getOrNull(SemanticsProperties.TestTag)
-            if (tag != null && (tag in pages || tag in buttons) &&
+            val isPage = tag?.startsWith("workspace_page_") == true
+            if (tag != null && (isPage || VisualNavigation.isButton(ownerPage, tag)) &&
                 !node.config.contains(SemanticsProperties.Disabled)) {
                 val b = node.boundsInWindow
                 if (b.width > 0 && b.height > 0 &&
                     listOf(b.left, b.top, b.right, b.bottom).all(Float::isFinite)) {
                     nodes[node.id] = node
-                    visible.add(Target(node.id, tag, b))
+                    visible.add(Target(node.id, tag, b, ownerPage))
                 }
             }
-            node.children.forEach(::walk)
+            node.children.forEach { walk(it, if (isPage) tag else ownerPage) }
         }
-        walk(owner.semanticsOwner.rootSemanticsNode)
-        val page = visible.singleOrNull { it.tag in pages } ?: return null
-        val buttonsNow = visible.filter { it.tag in buttons }
+        walk(owner.semanticsOwner.rootSemanticsNode, null)
+        // A second workspace page during a transition also blocks a frame when that page is unsupported.
+        val page = visible.singleOrNull { it.tag.startsWith("workspace_page_") } ?: return null
+        if (!VisualNavigation.supportsPage(page.tag)) return null
+        val buttonsNow = visible.filter { VisualNavigation.canTap(page.tag, it.ownerPage, it.tag) }
         if (buttonsNow.map { it.tag }.distinct().size != buttonsNow.size) return null
         return Snapshot(Layout(crop, page, buttonsNow), nodes)
     }
