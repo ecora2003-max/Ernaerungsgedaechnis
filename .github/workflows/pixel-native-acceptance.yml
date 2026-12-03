@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   verify-profile:
-    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/pixel37-native-acceptance'
+    if: github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'codex/pixel37-native-acceptance' || github.head_ref == 'codex/pixel37-daily-acceptance')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
