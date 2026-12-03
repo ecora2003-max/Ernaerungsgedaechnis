@@ -418,6 +418,7 @@ internal class LiveOffersViewModel(context: Context, runtime: LiveOfferRuntime? 
     }
     private fun compareReviewed(value: LiveOffersUiState, target: LiveOffer, targetScope: LiveOfferScope,
         alternative: LiveOffer, alternativeScope: LiveOfferScope, usesReference: Boolean = false) {
+        if (!target.isComparisonCandidate(targetScope) || !alternative.isComparisonCandidate(alternativeScope)) return
         comparisonUsesReference = usesReference
         val ids = target.id to alternative.id
         val singles = value.needPreviews.filter { it.alternative == null }
@@ -443,6 +444,7 @@ internal class LiveOffersViewModel(context: Context, runtime: LiveOfferRuntime? 
         val value = currentForAction() ?: return
         val scope = value.scope ?: return
         val offer = value.result?.batch?.offers?.singleOrNull { it.id == id } ?: return
+        if (!offer.isComparisonCandidate(scope)) return
         if (value.result.cachePermitted != true) {
             mutable.value = value.copy(message = "Die Quelle erlaubt kein Behalten für einen Anbieterwechsel. Vergleich innerhalb der geladenen Liste bleibt möglich.")
             return

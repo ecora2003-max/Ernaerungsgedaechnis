@@ -169,6 +169,40 @@ class LiveOffersAuthorizationViewModelTest {
         assertEquals(second, vm.state.value.reference!!.scope)
     }
 
+    @Test fun ineligibleSourceRowsCannotDisplaceAUsableReferenceOrComparison(): Unit = runBlocking {
+        val sourceId = firstGrant.sourceId
+        val valid = row(first, sourceId, "valid")
+        val alternative = row(first, sourceId, "alternative")
+        val partial = row(first, sourceId, "partial").copy(validFrom = null)
+        val invalid = listOf(
+            valid.copy(id = "chain", storeId = null, applicability = LiveOfferApplicability.CHAIN_REPORTED),
+            valid.copy(id = "expired", validFrom = null, validUntil = day.minusDays(1)),
+            valid.copy(id = "upcoming", validFrom = day.plusDays(1), validUntil = null),
+            valid.copy(id = "unpriced", merchandiseCents = null)
+        )
+        val feed = object : AuthorizedOfferSource {
+            override val endpoint = URI("https://feed.example.test/offers")
+            override suspend fun fetch(scope: LiveOfferScope) =
+                LiveOfferBatch(sourceId, scope, clock, listOf(valid, alternative, partial) + invalid)
+        }
+        runtime = LiveOfferRuntime(mapOf(first.retailer to feed), LivePermissionRegistry { firstGrant }) { clock }
+        val vm = model()
+        idle(vm)
+        load(vm, first)
+        vm.rememberReference(partial.id)
+        assertEquals(partial, vm.state.value.reference?.offer)
+        vm.rememberReference(valid.id)
+        vm.compareWithReference(alternative.id)
+        val comparisonIds = valid.id to alternative.id
+        assertEquals(comparisonIds, vm.state.value.comparedOfferIds)
+        for (offer in invalid) {
+            vm.rememberReference(offer.id)
+            assertEquals(offer.id, valid, vm.state.value.reference?.offer)
+            vm.compareWithReference(offer.id)
+            assertEquals(offer.id, comparisonIds, vm.state.value.comparedOfferIds)
+        }
+    }
+
     @Test fun staleButtonCallbacksCannotRememberOrComparePricesUnderAReplacementGrant(): Unit = runBlocking {
         val vm = model(); idle(vm); load(vm, first)
         firstGrant = firstGrant.copy(evidenceRef = "synthetic-independent-review-v2")

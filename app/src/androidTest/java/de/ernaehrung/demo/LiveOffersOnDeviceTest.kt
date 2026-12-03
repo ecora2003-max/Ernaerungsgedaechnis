@@ -529,7 +529,9 @@ class LiveOffersOnDeviceTest {
             compose.waitUntil(25_000) { model.state.value.result?.status == LiveRefreshStatus.LOADED && !model.state.value.busy }
             compose.onNodeWithText("Synthetisches ALDI-Nord-Angebot").performScrollTo().assertExists()
             compose.onNodeWithText("Kettenweite Angabe · Filiale ungeprüft · keine genaue Zuordnung").performScrollTo().assertExists()
-            assertNull(model.state.value.result!!.batch!!.offers.single().quantityMilli)
+            val chainOffer = model.state.value.result!!.batch!!.offers.single()
+            assertNull(chainOffer.quantityMilli)
+            compose.onNodeWithTag("live_remember_${chainOffer.id}").assertIsNotEnabled()
             assertEquals(listOf(nord), requests.map { it.uri })
             tap("Angebotsanbieter"); tap("choose_KAUFLAND"); ready()
             compose.onNodeWithTag("live_store_input").performScrollTo().performTextReplacement("DE1234")
@@ -541,6 +543,8 @@ class LiveOffersOnDeviceTest {
             compose.waitUntil(25_000) { model.state.value.result?.status == LiveRefreshStatus.LOADED && !model.state.value.busy }
             compose.onNodeWithText("Synthetisches Kaufland-Angebot } {").performScrollTo().assertExists()
             compose.onNodeWithText("Filialbezug bestätigt · DE1234").performScrollTo().assertExists()
+            val storeOffer = model.state.value.result!!.batch!!.offers.single()
+            compose.onNodeWithTag("live_remember_${storeOffer.id}").assertIsEnabled()
             assertEquals(listOf(nord, kauf, availability), requests.map { it.uri })
             requests.forEach { assertEquals("GET", it.method); assertNull(it.body) }
             assertNull(model.state.value.result!!.batch!!.offers.single().quantityMilli)

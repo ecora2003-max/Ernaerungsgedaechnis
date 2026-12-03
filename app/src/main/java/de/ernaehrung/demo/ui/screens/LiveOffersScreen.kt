@@ -320,9 +320,10 @@ internal fun LiveOffersScreen(providedModel: LiveOffersViewModel? = null, onOpen
                     if (offer.merchandiseCents != null) {
                         Text(if (offer.id in state.reviewedOffers) "Artikel und Gebinde für diese Sitzung gerätegebunden bestätigt. Bei jeder Aktion erneut geprüft."
                             else "Produktfassung und Gebinde noch nicht unabhängig bestätigt.", Modifier.testTag("live_article_status_$rowTag"))
-                        val scopeConfirmed = offer.matchesLocation(batch.scope)
-                        if (!scopeConfirmed) Text("Für den Filialpreisvergleich fehlt eine bestätigte Zuordnung dieser Angabe zu einer Filiale oder Region.")
-                        OutlinedButton({ articleToReview = offer.id to false }, enabled = !state.busy && scopeConfirmed,
+                        val eligible = offer.isComparisonCandidate(batch.scope)
+                        if (!offer.matchesLocation(batch.scope)) Text("Für den Filialpreisvergleich fehlt eine bestätigte Zuordnung dieser Angabe zu einer Filiale oder Region.")
+                        else if (!eligible) Text("Die veröffentlichte Gültigkeit schließt den gewählten Einkaufstag aus.")
+                        OutlinedButton({ articleToReview = offer.id to false }, enabled = !state.busy && eligible,
                             modifier = Modifier.testTag("live_review_$rowTag")) { Text("Mit eigenem Produkt abgleichen") }
                         if (articleToReview == (offer.id to false)) OfferArticleReviewPanel(model, offer, batch.scope,
                             state.articleCatalog, !state.busy, onOpenCatalog) { articleToReview = null }
@@ -348,9 +349,9 @@ internal fun LiveOffersScreen(providedModel: LiveOffersViewModel? = null, onOpen
                         if (shopping != null) OutlinedButton({ model.previewShoppingNeed(offer.id, shopping) },
                             enabled = !state.busy && offer.id in state.reviewedOffers,
                             modifier = Modifier.testTag("live_need_$rowTag")) { Text("Livepreis auf bekannten Einkaufsbedarf anwenden") }
-                        OutlinedButton({ model.rememberReference(offer.id) }, enabled = !state.busy,
+                        OutlinedButton({ model.rememberReference(offer.id) }, enabled = !state.busy && eligible,
                             modifier = Modifier.testTag("live_remember_${offer.id}")) { Text("Als Vergleichsreferenz wählen") }
-                        if (state.reference != null) OutlinedButton({ model.compareWithReference(offer.id) }, enabled = !state.busy,
+                        if (state.reference != null) OutlinedButton({ model.compareWithReference(offer.id) }, enabled = !state.busy && eligible,
                             modifier = Modifier.testTag("live_reference_compare_${offer.id}")) { Text("Mit Sitzungsreferenz vergleichen") }
                     }
                 } }
