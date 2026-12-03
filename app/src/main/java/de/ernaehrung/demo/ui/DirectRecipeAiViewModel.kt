@@ -76,8 +76,13 @@ internal class DirectRecipeAiViewModel(context: Context,
             "INCOMPLETE_REPLY" -> "Das Modell hat keine vollständige Antwort geliefert. Versuch es bei Bedarf mit einem kürzeren Auftrag."
             else -> "Der Modellaufruf konnte nicht abgeschlossen werden."
         }
-        mutable.value = mutable.value.copy(info = DirectModelInfo(DirectModelStatus.ERROR, code = code),
-            message = "$message Fehlercode $code.")
+        val current = mutable.value
+        val refreshModelList = code == "CLOUD_MODEL_VERSION_MISMATCH" || code == "CLOUD_MODEL_NOT_AVAILABLE"
+        mutable.value = current.copy(
+            cloudModels = if (refreshModelList) emptyList() else current.cloudModels,
+            info = DirectModelInfo(DirectModelStatus.ERROR, code = code),
+            message = "$message Fehlercode $code."
+        )
     }
     fun choose(mode: DirectRecipeMode) = action(configuration = true) { expected ->
         val settings = withContext(Dispatchers.IO) { store.mode(mode) }

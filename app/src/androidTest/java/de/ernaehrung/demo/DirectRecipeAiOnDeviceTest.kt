@@ -27,6 +27,7 @@ import de.ernaehrung.demo.ui.screens.RecipeAiExchangePanel
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
@@ -129,12 +130,17 @@ class DirectRecipeAiOnDeviceTest {
             "baseModelId" to "gemini-synthetic-ui", "version" to "001",
             "supportedGenerationMethods" to listOf("generateContent"))
         val posts = AtomicInteger(); val requests = CopyOnWriteArrayList<OfferHttpRequest>()
+        val modelAvailable = AtomicBoolean(true)
+        val modelListPath = "/v1beta/models"
         val releaseFirst = CompletableDeferred<Unit>()
         val accepted = CopyOnWriteArrayList<RecipeDraftV1Import.Imported>()
         val http = OfferHttp { request ->
             requests += request
+            if (request.method == "GET" && request.uri.path == "/v1beta/$id" && !modelAvailable.get()) {
+                return@OfferHttp OfferHttpReply(404, emptyMap(), "{}")
+            }
             val response = if (request.method == "GET") {
-                if (request.uri.path.endsWith("/models")) mapOf("models" to listOf(metadata)) else metadata
+                if (request.uri.path == modelListPath) mapOf("models" to listOf(metadata)) else metadata
             } else {
                 val number = posts.incrementAndGet()
                 val body = OfferJson.read(requireNotNull(request.body).toString(Charsets.UTF_8))
@@ -191,6 +197,29 @@ class DirectRecipeAiOnDeviceTest {
             compose.onNodeWithTag("direct_ai_message").assertTextContains("Gemini meldet eine Modellversion", substring = true)
             assertEquals(listOf("GET", "GET", "POST", "GET", "POST", "GET", "POST"), requests.map { it.method })
             compose.onNodeWithTag("direct_ai_generate").assertIsNotEnabled()
+            compose.onNodeWithTag("Offizielles Gemini-Cloud-Modell").assertDoesNotExist()
+            assertEquals(id, config.read().model)
+
+            tap("direct_ai_check")
+            compose.waitUntil(25_000) { model.state.value.ready }
+            compose.onNodeWithTag("Offizielles Gemini-Cloud-Modell").assertExists()
+            compose.onNodeWithTag("direct_ai_generate").assertIsNotEnabled()
+            assertEquals(2, requests.count { it.uri.path == modelListPath })
+            assertEquals(3, posts.get())
+            text(consent); tap("direct_ai_generate")
+            compose.waitUntil(25_000) { accepted.size == 2 }; ready()
+            assertEquals("Synthetischer direkter Entwurf 4", accepted.last().draft.title)
+
+            modelAvailable.set(false)
+            text(consent); tap("direct_ai_generate")
+            compose.waitUntil(25_000) { model.state.value.info.code == "CLOUD_MODEL_NOT_AVAILABLE" && !model.state.value.busy }
+            compose.onNodeWithTag("Offizielles Gemini-Cloud-Modell").assertDoesNotExist()
+            compose.onNodeWithTag("direct_ai_generate").assertIsNotEnabled()
+            assertEquals(id, config.read().model)
+            assertEquals(2, requests.count { it.uri.path == modelListPath })
+            assertEquals(4, posts.get())
+            assertEquals(2, accepted.size)
+
             assertEquals("", compose.onNodeWithTag("direct_ai_key").fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
             compose.onNodeWithTag("recipe_ai_share").assertIsNotEnabled()
             assertEquals(operations, dao.operationCount()); assertEquals(movements, dao.stockMovementSnapshotRows())
