@@ -122,6 +122,11 @@ jobs:
           assert proof['sourceRepliesInjected'] is False and 0<proof['offerCount']<=256
           assert proof['uidRxDelta']>0 and proof['uidTxDelta']>0
           assert proof['sourceHost']=='www.penny.de' and proof['storeId']=='4030085'
+          berlin=proof['berlinComparison']
+          assert berlin['sourceId']=='kaufland-de1850-public' and berlin['storeId']=='DE1850'
+          assert berlin['primaryStoreId']==proof['storeId'] and 0<berlin['offerCount']<=256
+          assert berlin['uidRxDelta']>0 and berlin['uidTxDelta']>0 and berlin['bothGoodsPricesShown']
+          assert berlin['requiresArticleReview'] and berlin['primaryAutomaticEnabled']
           expected={
               'aldi-nord-public-week':('ALDI_NORD','www.aldi-nord.de',None,False),
               'aldi-sued-public-offers':('ALDI_SUED','www.aldi-sued.de',None,False),
@@ -172,7 +177,7 @@ jobs:
           for refusal in refusals:
               refusal.update({key:proof[key] for key in ('subjectApkSha256','testApkSha256')})
               (root/f"refused-{refusal['profileId']}.json").write_text(json.dumps(refusal,indent=2)+'\n')
-          print('REAL_PUBLIC_RETAILER_UI',json.dumps({'liveProfiles':1+len(sources),
+          print('REAL_PUBLIC_RETAILER_UI',json.dumps({'liveProfiles':2+len(sources),
               'accessRefusedProfiles':[row['profileId'] for row in refusals]}))
           PY
       - name: Upload original evidence only; no supplier response archive or APK

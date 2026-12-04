@@ -37,6 +37,15 @@ class DirectRecipeModelsTest {
         JsonOutput.encode(mapOf("modelVersion" to "gemini-synthetic-test-001", "candidates" to listOf(mapOf(
             "finishReason" to finish, "content" to mapOf("parts" to (extraPart?.let { listOf(it) }.orEmpty() +
                 mapOf("text" to text, "thoughtSignature" to "synthetic-opaque-state")))))))
+    @Test fun nano4FastRequiresAnExplicitFastVariantInTheReportedName() {
+        for (name in listOf("nano-4-fast", "models/gemini-nano-v4-fast", "GEMINI NANO 4 FAST")) {
+            assertTrue(name, NanoModelIdentity.matches(DirectRecipeMode.NANO4_FAST, name))
+        }
+        for (name in listOf("nano-4", "nano-4-slow", "nano-4-preview", "nano-4-fast-full")) {
+            assertFalse(name, NanoModelIdentity.matches(DirectRecipeMode.NANO4_FAST, name))
+        }
+    }
+
     @Test fun actualVersionFamilyIsRequiredAndPreviewPreferenceDoesNotSilentlyTurnNano3IntoNano4() {
         assertTrue(NanoModelIdentity.matches(DirectRecipeMode.NANO3, "gemini-nano-v3"))
         assertTrue(NanoModelIdentity.matches(DirectRecipeMode.NANO4_FAST, "models/gemini-nano-v4-fast"))

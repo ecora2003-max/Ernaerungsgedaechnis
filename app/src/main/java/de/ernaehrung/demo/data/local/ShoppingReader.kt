@@ -33,11 +33,23 @@ internal class ShoppingReader(private val db: FoodDatabase, private val now: () 
         // Marks are deliberately excluded: checking one item must not invalidate every other item or itself.
         val context = WriteRules.fingerprint("SHOPPING_CONTEXT_1", dao.shoppingContextOperations(), scope.startsOn, scope.endsOn,
             scope.purchaseOn, planning.asOf, planning.hasUnknownRequirements)
+        val planTitles = planning.plans.associate { it.version.id to it.version.title }
+        val demandsByVersion = buildMap<String, MutableList<ShoppingDemand>> {
+            for (result in planning.entries) {
+                val label = result.entry.label ?: when (result.entry.kind) {
+                    PlanKind.PREPARATION -> result.name
+                    else -> planTitles[result.planId] ?: result.name
+                }
+                for (line in result.demands) {
+                    if (line.missing == 0L) continue
+                    getOrPut(line.versionId) { mutableListOf() }.add(
+                        ShoppingDemand(result.entry.date, label, line.required, line.covered, line.missing))
+                }
+            }
+        }
         val items = planning.shopping.map { need ->
-            val relevant = planning.entries.filter { result -> result.demands.any {
-                it.versionId == need.versionId && (it.required == null || (it.missing ?: 0) > 0)
-            } }
-            val first = relevant.minOfOrNull { it.entry.date }; val last = relevant.maxOfOrNull { it.entry.date }
+            val demands = demandsByVersion.getValue(need.versionId)
+            val first = demands.minOf { it.date }; val last = demands.maxOf { it.date }
             val alternatives = prices.filter { it.versionId == need.versionId && it.id !in replacedPrices }
                 .sortedWith(compareBy({ it.merchant ?: "" }, { it.observedOn }, { it.id }))
             val mark = marks[need.versionId]
@@ -51,7 +63,7 @@ internal class ShoppingReader(private val db: FoodDatabase, private val now: () 
             ShoppingLine(need, offer, alternatives, first, last, selected.packsForKnownNeed, selected.exactPackCount,
                 selected.purchasedAmount, selected.surplus, selected.costCents, selected.issues, currentCheck,
                 mark?.checked == true && !currentCheck,
-                WriteRules.fingerprint("SHOPPING_APPROVAL_1", token, mark?.operationId, mark?.checked, mark?.itemToken), token, quotes)
+                WriteRules.fingerprint("SHOPPING_APPROVAL_1", token, mark?.operationId, mark?.checked, mark?.itemToken), token, quotes, demands)
         }
         val sum = items.fold(BigInteger.ZERO) { total, item -> total + BigInteger.valueOf(item.calculatedCostCents ?: 0) }
         val subtotal = sum.takeIf { it <= BigInteger.valueOf(Money.MAX_CENTS) }?.toLong()

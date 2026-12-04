@@ -5,6 +5,10 @@ plugins {
     id("com.google.devtools.ksp")
 }
 val pixelNativeAcceptanceToken = providers.gradleProperty("egPixelNativeAcceptance").orNull
+val pixelNanoRecipeAcceptance = providers.gradleProperty("egPixelNanoRecipeAcceptance").orNull
+check(pixelNanoRecipeAcceptance == null || (pixelNanoRecipeAcceptance == "true" && pixelNativeAcceptanceToken != null)) {
+    "The Nano recipe acceptance overlay requires an isolated Pixel run and attempt token"
+}
 val watchSpike = providers.gradleProperty("egWatchSpike").orNull == "true"
 if (pixelNativeAcceptanceToken != null) {
     check(pixelNativeAcceptanceToken.matches(Regex("r[1-9][0-9]{0,15}a[1-9][0-9]{0,4}"))) {
@@ -35,7 +39,7 @@ android {
             // installed sandbox or its signing identity/data. Default unchanged.
             if (pixelNativeAcceptanceToken != null) {
                 applicationIdSuffix = ".localrunner.acceptance.$pixelNativeAcceptanceToken"
-                manifestPlaceholders["appLabel"] = "EG · Pixel-UI-Test"
+                manifestPlaceholders["appLabel"] = if (pixelNanoRecipeAcceptance == "true") "EG · Pixel-Nano-Test" else "EG · Pixel-UI-Test"
             } else if (watchSpike) {
                 applicationIdSuffix = ".watchspike"
                 manifestPlaceholders["appLabel"] = "EG · Watch-Test"
@@ -53,7 +57,8 @@ android {
     sourceSets["androidTest"].java.srcDir("src/sharedTest/java")
     sourceSets["androidTest"].assets.srcDir("schemas")
     if (pixelNativeAcceptanceToken != null) {
-        sourceSets["debug"].manifest.srcFile("src/pixelNativeAcceptance/subject/AndroidManifest.xml")
+        val subject = if (pixelNanoRecipeAcceptance == "true") "pixelNanoRecipeAcceptance" else "pixelNativeAcceptance"
+        sourceSets["debug"].manifest.srcFile("src/$subject/subject/AndroidManifest.xml")
         sourceSets["androidTest"].apply {
             java.setSrcDirs(listOf("src/pixelNativeAcceptance/java"))
             assets.setSrcDirs(emptyList<String>())

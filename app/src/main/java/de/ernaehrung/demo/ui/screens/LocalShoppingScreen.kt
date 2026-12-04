@@ -61,6 +61,18 @@ internal fun LocalShoppingScreen(data: LocalDataState, blocked: Boolean, operati
     purchaseHandoff.error?.let { Hint(it) }
     if (report == null) { if (ui.error == null) CircularProgressIndicator(); return }
     Text("Angezeigt: Bedarf ${report.scope.startsOn}–${report.scope.endsOn}, Einkauf ${report.scope.purchaseOn}, Bestandsstand ${report.asOf}",Modifier.testTag("shopping_applied_scope"))
+    val firstNeed = report.items.mapNotNull { it.firstNeededOn }.minOrNull()
+    if (firstNeed != null && firstNeed < report.scope.purchaseOn) {
+        Text("Erster offener Bedarf am $firstNeed, vor dem geplanten Einkauf am ${report.scope.purchaseOn}.",
+            Modifier.testTag("shopping_early_need"))
+        val scope = report.scope
+        val appliedForm = start.trim() == scope.startsOn && purchase.trim() == scope.purchaseOn &&
+            horizon == PlanningHorizons.labelForRange(scope.startsOn, scope.endsOn) && budget == scope.budgetId.orEmpty()
+        if (days != null) Action("Einkaufstag auf $firstNeed vorziehen", appliedForm, "shopping_use_first_need") {
+            purchase = firstNeed
+            model.showShopping(scope.startsOn, days, firstNeed, scope.budgetId)
+        }
+    }
     androidx.compose.runtime.key(operationId) {
         ShoppingPriceEditor(data, rememberUpdatedState(report), guard, operation, model)
         ShoppingBudgetEditor(rememberUpdatedState(report), guard, operation, model)
@@ -115,6 +127,7 @@ private fun ShoppingItem(line: ShoppingLine, report: ShoppingReport, blocked: St
         val item = current.value
         Section(item.need.name, "${item.firstNeededOn ?: "Termin ungeklärt"} bis ${item.lastNeededOn ?: "Termin ungeklärt"}")
         Text("Bekannte Fehlmenge: ${Amounts.format(item.need.knownMissing)} ${item.need.unit.label}${if (item.need.unknownRequirements > 0) " + weitere Menge ungeklärt" else ""}",Modifier.testTag("shopping_need_${item.need.versionId}"))
+        ShoppingDemandSchedule(item, scope.purchaseOn)
         if (onOpenPurchase != null) Action("Neuen bezahlten Einkauf mit diesem Artikel erfassen",!blocked.value,
             "shopping_record_purchase_${item.need.versionId}") { onOpenPurchase(item,scope) }
         Text(if (item.checked) "Gespeichert: auf Liste abgehakt · kein Kauf" else "Gespeichert: nicht abgehakt", Modifier.testTag("shopping_checked_${item.need.versionId}"))
@@ -205,5 +218,25 @@ private fun ShoppingItem(line: ShoppingLine, report: ShoppingReport, blocked: St
             val input = ShoppingMarkInput(scope, item.need.versionId, selected.takeIf(String::isNotEmpty), checked, item.snapshot)
             model.save(key) { markShopping(key, input) }
         }
+    }
+}
+
+@Composable
+private fun ShoppingDemandSchedule(item: ShoppingLine, purchaseOn: String) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    TextButton(onClick = { expanded = !expanded }, modifier = Modifier.testTag("shopping_demand_dates_${item.need.versionId}")) {
+        Text(if (expanded) "Bedarf je Plantermin ausblenden" else "Bedarf je Plantermin anzeigen")
+    }
+    if (!expanded) return
+    for (demand in item.demands) {
+        val unit = item.need.unit.label
+        Text("${demand.date} · ${demand.label}", style = MaterialTheme.typography.titleSmall)
+        if (demand.required == null || demand.missing == null) {
+            Text("Bedarf und Fehlmenge ungeklärt")
+        } else {
+            Text("Bedarf ${Amounts.format(demand.required)} $unit · aus Vorrat ${Amounts.format(demand.covered)} $unit · " +
+                "fehlen ${Amounts.format(demand.missing)} $unit")
+        }
+        if (demand.date < purchaseOn) Text("Vor dem geplanten Einkauf fällig")
     }
 }

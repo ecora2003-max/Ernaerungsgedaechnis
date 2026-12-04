@@ -1,11 +1,10 @@
 package de.ernaehrung.demo
 
-import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.os.Build
-import android.view.WindowInsets
-import android.view.inputmethod.InputMethodManager
+import android.os.SystemClock
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -13,10 +12,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusManager
-import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -24,7 +27,6 @@ import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import androidx.test.uiautomator.UiDevice
 import de.ernaehrung.demo.data.local.*
 import de.ernaehrung.demo.data.recognition.AndroidPhotoRecognition
 import de.ernaehrung.demo.data.recognition.CaptureFiles
@@ -52,24 +54,32 @@ class ShoppingOnDeviceEndToEndTest {
     @Before fun unlockFixtureDevice() = prepareUnlockedTestDevice()
     private var models = ViewModelStore()
     private var mounted: LocalDataViewModel? = null
-    private var appFocus: FocusManager? = null
+    private val formFocus = FocusRequester()
+    private var formFocused = false
 
     private fun finishEditing() {
-        // A native keyboard resize can outlive Compose idleness and move the
-        // checkbox between scroll and tap. Finish editing before the gesture;
-        // never retry a consent or bypass the actual confirmation requirement.
-        compose.runOnUiThread {
-            appFocus?.clearFocus(force = true)
+        // A pending IME show can arrive after the hide request and move the
+        // target between scroll and tap. Move focus out of the editor and wait
+        // for the window and layout to stay settled before the next gesture.
+        val decorView = compose.runOnUiThread {
+            formFocus.requestFocus()
             val window = compose.activity.window
-            (compose.activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
-                .hideSoftInputFromWindow(window.decorView.windowToken, 0)
+            val view = window.decorView
+            WindowCompat.getInsetsController(window, view).hide(WindowInsetsCompat.Type.ime())
+            view
         }
+        var settledSince: Long? = null
         compose.waitUntil(5_000) {
-            Build.VERSION.SDK_INT < 30 || compose.activity.window.decorView.rootWindowInsets
-                ?.isVisible(WindowInsets.Type.ime()) != true
+            val settled = compose.runOnUiThread {
+                formFocused && decorView.hasWindowFocus() && !decorView.isLayoutRequested &&
+                    (Build.VERSION.SDK_INT < 30 || ViewCompat.getRootWindowInsets(decorView)
+                        ?.isVisible(WindowInsetsCompat.Type.ime()) == false)
+            }
+            val now = SystemClock.uptimeMillis()
+            settledSince = if (settled) settledSince ?: now else null
+            settledSince?.let { now - it >= 500L } == true
         }
         compose.waitForIdle()
-        UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).waitForIdle(1_500L)
     }
 
     private fun tap(text: String) {
@@ -129,11 +139,18 @@ class ShoppingOnDeviceEndToEndTest {
         mounted = model
         val generation = UUID.randomUUID().toString()
         compose.runOnUiThread {
+            formFocused = false
             compose.activity.setContent {
                 DemoTheme {
                     key(generation) {
-                        appFocus = LocalFocusManager.current
-                        Column(Modifier.systemBarsPadding().imePadding().verticalScroll(rememberScrollState())) {
+                        Column(
+                            Modifier.focusRequester(formFocus)
+                                .onFocusChanged { formFocused = it.isFocused }
+                                .focusable()
+                                .systemBarsPadding()
+                                .imePadding()
+                                .verticalScroll(rememberScrollState())
+                        ) {
                             LocalDataContent(model, section, "Bon & OCR")
                         }
                     }
@@ -169,7 +186,7 @@ class ShoppingOnDeviceEndToEndTest {
         try {
             var store = FoodStore(db, reviewClock)
             val version = store.rememberProduct("device-tofu", ProductInput(
-                "Gerätetest-Tofu", source = Source.USER, quality = Quality.CONFIRMED,
+                "Gerätetest-Tofu", packageAmount = 100_000L, source = Source.USER, quality = Quality.CONFIRMED,
                 metadata = ProductMetadataInput("4006381333931", null, null, null)))
             val location = store.addLocation("device-kitchen", "Testkühlschrank", true)
             store.reviewStorageCapacity("device-shopping-space", StorageCapacityInput(location, null,
@@ -216,7 +233,9 @@ class ShoppingOnDeviceEndToEndTest {
             tap("Geprüften Bon als bezahlten Einkauf übernehmen")
             saved(model, false)
             assertTrue(db.foodDao().purchases().isEmpty())
-            tap("Bonangaben geprüft und diesen Einkauf tatsächlich bezahlt · kein Lagerzugang")
+            val paidConfirmation = "Bonangaben geprüft und diesen Einkauf tatsächlich bezahlt · kein Lagerzugang"
+            tap(paidConfirmation)
+            compose.onNodeWithText(paidConfirmation).assertIsOn()
             tap("Geprüften Bon als bezahlten Einkauf übernehmen")
             saved(model)
             assertEquals(1, db.foodDao().purchases().size)
@@ -245,16 +264,18 @@ class ShoppingOnDeviceEndToEndTest {
             tap("Position ins Lager buchen $suffix")
             choose("Kauf-Produktversion $suffix", version)
             choose("Kauf-Lagerort $suffix", location)
-            field("Nutzbarer Zugang in g $suffix", "200")
-            field("Mengenbasis der Position $suffix", "200 g nutzbares Nettogewicht")
+            tap("Menge in Packungen erfassen $suffix")
+            field("Anzahl Packungen $suffix", "2")
+            compose.onNodeWithTag("purchase_pack_amount_${line.id}").assertTextContains("2 × 100 g = 200 g", substring = true)
             field("MHD der Kaufposition $suffix · optional", end)
-            tap("Nutzbare Menge und Einheit dieser Position geprüft $suffix")
+            tap("Nutzbaren Inhalt je Packung und Packungsanzahl geprüft $suffix")
             tap("Charge dieser Kaufposition ausdrücklich freigeben $suffix")
             field("Grund des Positionszugangs $suffix", "Tatsächlichen Inhalt geprüft")
             tap("Diesen tatsächlichen Lagerzugang bestätigen $suffix")
             tap("Kaufposition buchen $suffix")
             saved(model)
             val stock = requireNotNull(db.foodDao().receiptBooking(line.id))
+            assertEquals("Geprüfte Packungen: 2 × 100 g = 200 g", stock.basisDescription)
             val batch = db.foodDao().planningBatches().single().batch
             assertEquals(200_000L, db.foodDao().balance(batch.id))
             assertTrue(db.foodDao().allPaidPrices().isEmpty())
@@ -357,6 +378,25 @@ class ShoppingOnDeviceEndToEndTest {
             assertEquals(1, db.foodDao().allPaidPrices().size) // Historical record preserved.
             assertTrue(store.historicalPaidComparison(HistoricalPaidComparisonScope(
                 version, day, System.currentTimeMillis())).references.isEmpty())
+            tap("Käufe")
+            tap("Bezahlten Einkauf erfassen")
+            choose("Produktversion Belegposition 1", version)
+            tap("Weitere Belegposition")
+            val merchant = "Manueller Einkauf mit Produktzuordnung"
+            field("Händler · optional", merchant)
+            field("Grund / Herkunft der Kauferfassung", "Tatsächlichen Testeinkauf geprüft")
+            tap("Tatsächlich bezahlten Einkauf mit diesen Angaben bestätigen · noch kein Lagerzugang")
+            tap("Bezahlten Einkauf speichern")
+            saved(model)
+            val manual = db.foodDao().receipts().single { it.merchant == merchant }
+            val assigned = db.foodDao().receiptLines(manual.id).single()
+            assertEquals(version, assigned.versionId)
+            assertNull(assigned.originalText); assertNull(assigned.interpretedName); assertNull(assigned.totalCents)
+            assertNull(assigned.amount); assertNull(assigned.unit); assertNull(manual.totalCents)
+            assertEquals(0L, db.foodDao().balance(batch.id))
+            val title = "Zugeordnet: Gerätetest-Tofu · Position ${assigned.id.take(8)}"
+            compose.waitUntil(25_000) { compose.onAllNodesWithText(title).fetchSemanticsNodes().size == 1 }
+            compose.onNodeWithText(title).performScrollTo().assertIsDisplayed()
             assertEquals(0, target.applicationInfo.flags and ApplicationInfo.FLAG_ALLOW_BACKUP)
         } catch (failure: Throwable) {
             captureDeviceFailureEvidence("shopping-flow")

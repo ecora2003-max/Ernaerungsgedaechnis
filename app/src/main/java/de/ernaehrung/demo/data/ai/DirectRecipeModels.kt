@@ -25,13 +25,17 @@ internal data class DirectModelReply(val text: String, val verifiedModel: String
 internal class DirectModelFailure(val code: String) : Exception(code)
 
 internal object NanoModelIdentity {
-    /** Configuration alone never pins a version. Only explicit version-family
-     * names are accepted; an unknown future identifier remains unverified. */
+    // The FAST preference requests a variant. Only an explicit SDK name verifies it.
+    private val nano4Fast = Regex("(?i)(?:models/)?(?:gemini[- _])?nano[- _]?v?4[- _]fast")
+    private val nano3 = Regex("(?i)(?:models/)?(?:gemini[- _])?nano[- _]?(?:v(?:ersion)?[- _]?)?3(?:$|[-._ /].*)")
+
     fun matches(mode: DirectRecipeMode, raw: String): Boolean {
-        if (mode == DirectRecipeMode.CLOUD || raw.length !in 1..160 || raw.any(Char::isISOControl)) return false
-        val version = if (mode == DirectRecipeMode.NANO4_FAST) 4 else 3
-        return Regex("(?i)^(?:models/)?(?:gemini[- _])?nano[- _]?(?:v(?:ersion)?[- _]?)?$version(?:$|[-._ /].*)").matches(raw) &&
-            (mode != DirectRecipeMode.NANO4_FAST || !raw.contains("full", ignoreCase = true))
+        if (raw.length !in 1..160 || raw.any(Char::isISOControl)) return false
+        return when (mode) {
+            DirectRecipeMode.NANO4_FAST -> nano4Fast.matches(raw)
+            DirectRecipeMode.NANO3 -> nano3.matches(raw)
+            DirectRecipeMode.CLOUD -> false
+        }
     }
 }
 internal suspend fun <T> CompletableFuture<T>.awaitDirect(): T = suspendCancellableCoroutine { continuation ->
@@ -94,17 +98,21 @@ internal class NanoRecipeEngine(private val factory: (Boolean) -> NanoRuntime = 
             if (limit !in 512..1_000_000) throw DirectModelFailure("UNKNOWN_TOKEN_LIMIT")
             val output = minOf(2048, limit / 2)
             requireCurrentRequest()
-            val input = client.countTokens(request.nanoPrompt, output).awaitDirect()
+            val fast = mode == DirectRecipeMode.NANO4_FAST
+            val prompt = if (fast) request.nano4FastPrompt else request.nanoPrompt
+            val input = client.countTokens(prompt, output).awaitDirect()
             if (input < 0 || input.toLong() + output > limit) throw DirectModelFailure("REQUEST_TOO_LARGE")
             requireCurrentRequest()
-            val reply = client.generate(request.nanoPrompt, output).awaitDirect()
+            val fastCall = if (fast) NanoRecipeExchange.FastCall.start(request, client, output) else null
+            val reply = (fastCall?.pending ?: client.generate(prompt, output)).awaitDirect()
             if (!reply.complete) throw DirectModelFailure("INCOMPLETE_REPLY")
             if (client.modelName().awaitDirect() != name) throw DirectModelFailure("MODEL_CHANGED")
             requireCurrentRequest()
             val receivedAt = now()
             val response = try {
                 withContext(Dispatchers.Default) {
-                    NanoRecipeExchange.response(request, reply.text, receivedAt)
+                    if (fastCall != null) fastCall.response(reply, receivedAt)
+                    else NanoRecipeExchange.response(request, reply.text, receivedAt)
                 }
             } catch (rejected: NanoRecipeExchange.Rejected) {
                 throw DirectModelFailure("NANO_REPLY_${rejected.reason.name}")

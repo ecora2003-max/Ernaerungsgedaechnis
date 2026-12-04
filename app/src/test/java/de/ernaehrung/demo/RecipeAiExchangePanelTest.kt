@@ -23,6 +23,8 @@ import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.room.Room
 import de.eg.recipe.JsonOutput
+import de.ernaehrung.demo.data.ai.DirectRecipeMode
+import de.ernaehrung.demo.data.ai.PrivateGeminiSettings
 import de.ernaehrung.demo.data.integration.RecipeDraftBoundedJson
 import de.ernaehrung.demo.data.local.AppCalendar
 import de.ernaehrung.demo.data.local.BatchInput
@@ -97,12 +99,20 @@ internal class PausedRecipeDecoder {
     }
 }
 
+/** A saved Fast selection, with no platform keystore required in this host-only panel case. */
+@Implements(PrivateGeminiSettings::class, isInAndroidSdk = false)
+internal class SavedFastPanelSettings {
+    @Implementation fun read() = PrivateGeminiSettings.Settings(mode = DirectRecipeMode.NANO4_FAST,
+        revision = "synthetic-fast-panel")
+}
+
 /** Replace the SDK boundary only. The normal generation, decoding and destination callbacks still run. */
 @Implements(NanoRuntime::class, isInAndroidSdk = false)
 internal class DelayedPanelNanoRuntime {
     companion object {
         var response = CompletableFuture<NanoRuntime.Reply>()
         @Volatile var reportedModelName = "nano-3"
+        @Volatile var fastToken: Any? = null
         val calls = AtomicInteger()
         val statusChecks = AtomicInteger()
         val sdkPrompts = CopyOnWriteArrayList<String>()
@@ -110,18 +120,20 @@ internal class DelayedPanelNanoRuntime {
         fun reset() {
             response = CompletableFuture()
             reportedModelName = "nano-3"
+            fastToken = null
             calls.set(0)
             statusChecks.set(0)
             sdkPrompts.clear()
         }
 
         fun complete(text: String) {
-            val constructor = NanoRuntime.Reply::class.java.getDeclaredConstructor(String::class.java, Int::class.javaObjectType)
+            val constructor = NanoRuntime.Reply::class.java.getDeclaredConstructor(
+                String::class.java, Int::class.javaObjectType, Any::class.java)
             constructor.isAccessible = true
-            check(response.complete(constructor.newInstance(text, 0)))
+            check(response.complete(constructor.newInstance(text, 0, fastToken)))
         }
     }
-    @Implementation fun __constructor__(previewFast: Boolean) { check(!previewFast) }
+    @Implementation fun __constructor__(previewFast: Boolean) { check(!previewFast || reportedModelName == "nano-4-fast") }
     @Implementation fun checkStatus(): CompletableFuture<Int> {
         statusChecks.incrementAndGet()
         return CompletableFuture.completedFuture(NanoRuntime.AVAILABLE)
@@ -136,6 +148,10 @@ internal class DelayedPanelNanoRuntime {
         sdkPrompts += prompt
         calls.incrementAndGet()
         return response
+    }
+    @Implementation fun generateBound(prompt: String, outputTokens: Int, token: Any): CompletableFuture<NanoRuntime.Reply> {
+        fastToken = token
+        return generate(prompt, outputTokens)
     }
     @Implementation fun close() = Unit
 }
@@ -471,6 +487,35 @@ class RecipeAiExchangePanelTest {
         rule.onNodeWithTag("direct_ai_model_name").assertDoesNotExist()
         rule.onNodeWithTag("direct_ai_generate").assertIsNotEnabled()
         rule.onNodeWithText("Entwurf: Nano-Linsenpfanne nach erneutem Versuch · 2 Soll-Portionen").assertExists()
+    }
+
+    @Test
+    @Config(shadows = [DelayedPanelNanoRuntime::class, PausedRecipeDecoder::class, SavedFastPanelSettings::class])
+    fun fastModelUsesOnlyTheDisplayedRecipeContentAndLeavesTheReturnedDraftUnconfirmed() {
+        DelayedPanelNanoRuntime.reset()
+        DelayedPanelNanoRuntime.reportedModelName = "nano-4-fast"
+        mount()
+        waitFor(hasTestTag("direct_ai_check") and isEnabled())
+        tap("direct_ai_check")
+        waitFor(hasText("Status: Gewähltes Modell bereit"))
+        prepare()
+        val shown = rule.onNodeWithTag("recipe_ai_nano_prompt").fetchSemanticsNode()
+            .config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text
+        val content = RecipeDraftBoundedJson.decode(shown.substringAfter("ANTWORTVORLAGE:\n"))
+        assertEquals(setOf("title", "ingredients", "steps", "warnings"), content.keys)
+        val raw = JsonOutput.encode(content + mapOf(
+            "title" to "Nano-Fast Reis mit Erbsen",
+            "ingredients" to listOf(mapOf("label" to "Reis", "amount" to 75, "unit" to "g", "basis" to "NET")),
+            "steps" to listOf("Reis und Erbsen garen.")
+        ))
+        tap("direct_ai_generate")
+        rule.waitUntil(5_000) { DelayedPanelNanoRuntime.calls.get() == 1 }
+        assertEquals(listOf(shown, shown), DelayedPanelNanoRuntime.sdkPrompts.toList())
+        DelayedPanelNanoRuntime.complete(raw)
+        waitFor(hasText("Entwurf: Nano-Fast Reis mit Erbsen · 2 Soll-Portionen"))
+        rule.onNodeWithTag("recipe_draft_manual_review_checkbox").assertIsOff()
+        rule.onNodeWithTag("recipe_draft_save_confirmed").assertDoesNotExist()
+        assertEquals(1, DelayedPanelNanoRuntime.calls.get())
     }
 
     @Test fun validatedReplyWaitsForStartedOwnerBeforeChangingTheDraft() {

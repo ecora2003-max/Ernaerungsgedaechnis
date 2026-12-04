@@ -113,6 +113,8 @@ class VisualWorkoutHistoryOnDeviceTest {
             sets = listOf(ManualWorkoutSetInput("Zug", "0", null))))
         save("rowing", ManualWorkoutInput("Rudern", FitnessTimestampInput("2025-03-30"),
             distanceMetres = "01234,00", device = "Synthetisches Rudergerät", sets = listOf(ManualWorkoutSetInput("Zug", null, "0,0"))))
+        save("rowing-pace", ManualWorkoutInput("Rudern", FitnessTimestampInput("2025-03-27"),
+            durationMinutes = "6,5", distanceMetres = "1300", device = "Synthetisches Rudergerät"))
     }
 
     @Test fun inspectCorrectedSetsAcrossExerciseSelections() = runBlocking {
@@ -138,12 +140,12 @@ class VisualWorkoutHistoryOnDeviceTest {
         try {
             seed(store)
             val records = store.trainingJournal().first()
-            assertEquals(4, records.manualVersions.size)
-            assertEquals(3, records.manualLatest.size)
+            assertEquals(5, records.manualVersions.size)
+            assertEquals(4, records.manualLatest.size)
             assertEquals(15, records.manualSets.size)
             val runs = records.manualVersions.map { requireNotNull(db.manualWorkoutDao().run(it.runId)) }
             val operations = db.foodDao().operationCount()
-            assertEquals(4L, runCount())
+            assertEquals(5L, runCount())
             config.waitForIdleTimeout = 250
             val launch = requireNotNull(target.packageManager.getLaunchIntentForPackage(pkg))
             mark("workout_history_launch_begin")
@@ -213,11 +215,12 @@ class VisualWorkoutHistoryOnDeviceTest {
                     device.awaitVisualNode(text("2025-03-30 · Uhrzeit unbekannt · Manuell · Version 1"), timeout)
                     assertNull(bounds(text(strengthDuration)))
                     mark("workout_history_sport_rowing_ready")
+                    reveal("Durchschnittstempo: 5:00 min/km")
                     tap(By.pkg(pkg).desc("Zurück"), "workout_history_back")
                     // The menu can restore its previous scroll offset or show its first options.
                     device.awaitVisualMenuAction(By.pkg(pkg).text(Pattern.compile("Trainingsjournal|Katalog")), timeout)
                     assertEquals(records, store.trainingJournal().first())
-                    assertEquals(4L, runCount())
+                    assertEquals(5L, runCount())
                     assertEquals(runs, runs.map { db.manualWorkoutDao().run(it.id) })
                     assertEquals(operations, db.foodDao().operationCount())
                     mark("workout_history_return_ready")
