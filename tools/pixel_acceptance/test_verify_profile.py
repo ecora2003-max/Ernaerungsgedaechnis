@@ -1,7 +1,7 @@
 import unittest
 from xml.etree import ElementTree as ET
 
-from verify_profile import ANDROID, verify_profile
+from verify_profile import ANDROID, NANO_PERMISSIONS, verify_profile
 
 
 TOKEN = "r47195003189a1"
@@ -52,6 +52,33 @@ class VerifyProfileTest(unittest.TestCase):
             permission = ET.SubElement(root, element, {ANDROID + "name": "android.permission.INTERNET"})
             with self.assertRaisesRegex(ValueError, "Unexpected permission"):
                 verify_profile(TOKEN, self.app, self.test)
+            root.remove(permission)
+
+    def enable_nano_recipe(self):
+        for permission in sorted(NANO_PERMISSIONS):
+            ET.SubElement(self.app, "uses-permission", {ANDROID + "name": permission})
+        queries = ET.SubElement(self.app, "queries")
+        ET.SubElement(queries, "package", {ANDROID + "name": "com.google.android.aicore"})
+
+    def test_nano_recipe_requires_explicit_opt_in_and_exact_permissions(self):
+        with self.assertRaisesRegex(ValueError, "Missing permission"):
+            verify_profile(TOKEN, self.app, self.test, nano_recipe=True)
+        self.enable_nano_recipe()
+        self.assertEqual(verify_profile(TOKEN, self.app, self.test, nano_recipe=True), PACKAGE)
+        with self.assertRaisesRegex(ValueError, "Unexpected permission"):
+            verify_profile(TOKEN, self.app, self.test)
+        self.app.remove(self.app.find("queries"))
+        with self.assertRaisesRegex(ValueError, "AICore package visibility missing"):
+            verify_profile(TOKEN, self.app, self.test, nano_recipe=True)
+
+    def test_nano_recipe_rejects_extra_permissions_in_either_package(self):
+        self.enable_nano_recipe()
+        for root, name in ((self.app, "android.permission.INTERNET"),
+                           (self.app, "android.permission.health.READ_STEPS"),
+                           (self.test, "android.permission.ACCESS_NETWORK_STATE")):
+            permission = ET.SubElement(root, "uses-permission", {ANDROID + "name": name})
+            with self.assertRaisesRegex(ValueError, "Unexpected permission"):
+                verify_profile(TOKEN, self.app, self.test, nano_recipe=True)
             root.remove(permission)
 
     def test_rejects_backup_or_changed_launcher(self):

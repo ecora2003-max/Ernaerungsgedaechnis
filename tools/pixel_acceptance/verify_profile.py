@@ -1,11 +1,15 @@
+import argparse
 import re
-import sys
 from xml.etree import ElementTree as ET
 
 
 ANDROID = "{http://schemas.android.com/apk/res/android}"
 RUNNER = "de.ernaehrung.demo.PixelAcceptanceInstrumentation"
 LAUNCHER = "de.ernaehrung.demo.MainActivity"
+NANO_PERMISSIONS = {
+    "android.permission.ACCESS_NETWORK_STATE",
+    "com.google.android.apps.aicore.service.BIND_SERVICE",
+}
 
 
 def require(condition, reason):
@@ -13,13 +17,21 @@ def require(condition, reason):
         raise ValueError(reason)
 
 
-def verify_profile(token, app, test):
+def verify_profile(token, app, test, *, nano_recipe=False):
     require(re.fullmatch(r"r[1-9][0-9]{0,15}a[1-9][0-9]{0,4}", token), "Invalid run token")
     package = "de.ernaehrung.demo.localrunner.acceptance." + token
     require(app.get("package") == package, "Wrong application identity")
     require(test.get("package") == package + ".test", "Wrong test identity")
-    for manifest in (app, test):
-        require(not any(child.tag.startswith("uses-permission") for child in manifest), "Unexpected permission")
+    for manifest, allowed in ((app, NANO_PERMISSIONS if nano_recipe else set()), (test, set())):
+        permissions = [child for child in manifest if child.tag.startswith("uses-permission")]
+        names = {child.get(ANDROID + "name") for child in permissions}
+        require(all(child.tag == "uses-permission" and set(child.attrib) == {ANDROID + "name"}
+                    for child in permissions) and names <= allowed and len(permissions) == len(names),
+                "Unexpected permission")
+        require(names == allowed, "Missing permission")
+    if nano_recipe:
+        require(any(query.get(ANDROID + "name") == "com.google.android.aicore"
+                    for query in app.findall("queries/package")), "AICore package visibility missing")
 
     subject = app.find("application")
     require(subject is not None, "Application missing")
@@ -47,6 +59,12 @@ def verify_profile(token, app, test):
 
 
 if __name__ == "__main__":
-    token, application, instrumentation = sys.argv[1:]
-    package = verify_profile(token, ET.parse(application).getroot(), ET.parse(instrumentation).getroot())
+    parser = argparse.ArgumentParser()
+    parser.add_argument("token")
+    parser.add_argument("application")
+    parser.add_argument("instrumentation")
+    parser.add_argument("--nano-recipe", action="store_true")
+    args = parser.parse_args()
+    package = verify_profile(args.token, ET.parse(args.application).getroot(),
+                             ET.parse(args.instrumentation).getroot(), nano_recipe=args.nano_recipe)
     print("Verified isolated offline APK manifests for", package)
