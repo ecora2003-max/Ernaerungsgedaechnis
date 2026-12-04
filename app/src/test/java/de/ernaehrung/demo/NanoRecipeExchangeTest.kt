@@ -32,6 +32,20 @@ class NanoRecipeExchangeTest {
         assertEquals(reason.name, failure.message)
     }
 
+    @Test fun directFastTemplateContainsOnlyRecipeContentAndCannotBePastedAsAnExternalReply() {
+        val fast = prepared.nano4FastPrompt
+        assertTrue(fast.contains("EG_RECIPE_NANO4_FAST_CONTENT_V1"))
+        assertFalse(fast.contains(prepared.requestId))
+        val content = fast.substringAfter("ANTWORTVORLAGE:\n")
+        assertEquals(setOf("title", "ingredients", "steps", "warnings"), RecipeDraftBoundedJson.decode(content).keys)
+        assertThrows(IllegalArgumentException::class.java) {
+            RecipeAiExchange.inspectResponse(prepared, prepared.inputBinding, content, now)
+        }
+        reject(content, Reason.CONTENT_SHAPE)
+        assertTrue(prepared.nanoPrompt.contains(prepared.requestId))
+        assertTrue(prepared.prompt.contains(prepared.requestId))
+    }
+
     @Test fun compactReplyProjectsOnlyContentIntoTheCurrentPinnedDraft() {
         val template = RecipeDraftBoundedJson.decode(prepared.nanoPrompt.substringAfter("ANTWORTVORLAGE:\n"))
         val placeholder = (template["ingredients"] as List<*>).single() as Map<*, *>
