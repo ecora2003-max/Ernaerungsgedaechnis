@@ -12,6 +12,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.PowerManager;
 import android.os.SystemClock;
+import android.graphics.Rect;
 import android.view.accessibility.AccessibilityNodeInfo;
 import java.util.ArrayDeque;
 import java.util.regex.Pattern;
@@ -61,6 +62,36 @@ public final class PixelAcceptanceInstrumentation extends Instrumentation {
             waitForLabel("Zurück", true, true);
             waitForLabel(WORKSPACES, false, false);
             phase = "RETURN_HOME";
+            waitForLabel("Start", true, true);
+            waitForLabel(HOME, false, false);
+
+            // A daily visit is read-only: no buttons that create a purchase, stock,
+            // recipe, body or training entry are selected. No permission is requested.
+            phase = "SHOPPING_MENU";
+            waitForLabel("Mehr", true, true);
+            waitForLabel(WORKSPACES, false, false);
+            scrollToLabel("Einkaufsvorschläge", true, true);
+            phase = "SHOPPING";
+            waitForLabel("Aktuelle Angebote & Preisvergleich", true, false);
+            waitForLabel("Einkaufsvorschläge", false, false);
+
+            phase = "STOCK";
+            waitForLabel("Lager", true, true);
+            waitForLabel("Lagerorte & Kapazität prüfen", true, false);
+            scrollToLabel("Artikelbestände und Chargen", false, false);
+
+            phase = "RECIPE_MENU";
+            waitForLabel("Mehr", true, true);
+            waitForLabel(WORKSPACES, false, false);
+            scrollToLabel("Rezepte & Küche", true, true);
+            phase = "RECIPE_LIBRARY";
+            waitForLabel("Rezepte & tatsächliche Herstellung", false, false);
+            scrollToLabel("Gespeichertes Rezeptgedächtnis", false, false);
+            scrollToLabel("Rezeptname oder Zutaten suchen", false, false);
+            phase = "DAILY_RETURN";
+            waitForLabel("Zurück", true, true);
+            // More may remember its scroll position, so use the fixed bottom tab
+            // instead of requiring a heading outside the visible viewport.
             waitForLabel("Start", true, true);
             waitForLabel(HOME, false, false);
             phase = "COMPLETE";
@@ -128,6 +159,79 @@ public final class PixelAcceptanceInstrumentation extends Instrumentation {
             SystemClock.sleep(120L);
         } while (SystemClock.uptimeMillis() < deadline);
         throw new IllegalStateException("Expected view unavailable");
+    }
+
+    /** Bounded user-like scrolling of the current isolated app viewport only. */
+    private void scrollToLabel(String label, boolean enabled, boolean click) {
+        final int maxScrolls = 12;
+        for (int attempt = 0; attempt <= maxScrolls; attempt++) {
+            long deadline = SystemClock.uptimeMillis() + 1_200L;
+            AccessibilityNodeInfo root = null;
+            do {
+                requireInteractiveOwner();
+                boolean[] focused = {false};
+                runOnMainSync(() -> focused[0] = activity.hasWindowFocus());
+                require(focused[0]);
+                root = automation.getRootInActiveWindow();
+                if (root != null) {
+                    require(matches(subject, root.getPackageName()));
+                    AccessibilityNodeInfo match = findLabel(root, label);
+                    AccessibilityNodeInfo action = match == null || !enabled ? null : clickable(match);
+                    if (match != null && (!enabled || action != null)) {
+                        if (click) {
+                            requireInteractiveOwner();
+                            require(action != null && action.refresh() && ownVisible(action)
+                                && action.isEnabled() && action.isClickable()
+                                && action.performAction(AccessibilityNodeInfo.ACTION_CLICK));
+                        }
+                        return;
+                    }
+                }
+                SystemClock.sleep(120L);
+            } while (SystemClock.uptimeMillis() < deadline);
+            require(attempt < maxScrolls && root != null);
+            AccessibilityNodeInfo scroll = largestOwnVerticalScroll(root);
+            requireInteractiveOwner();
+            boolean[] focused = {false};
+            runOnMainSync(() -> focused[0] = activity.hasWindowFocus());
+            require(focused[0] && scroll != null && scroll.refresh() && ownVisible(scroll) && scroll.isScrollable());
+            int action = scroll.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN)
+                ? AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.getId()
+                : AccessibilityNodeInfo.ACTION_SCROLL_FORWARD;
+            require(scroll.performAction(action));
+            SystemClock.sleep(350L);
+        }
+        throw new IllegalStateException("Expected view unavailable");
+    }
+
+    private AccessibilityNodeInfo largestOwnVerticalScroll(AccessibilityNodeInfo root) {
+        ArrayDeque<AccessibilityNodeInfo> pending = new ArrayDeque<>();
+        pending.add(root);
+        AccessibilityNodeInfo largest = null;
+        long largestArea = 0;
+        int visited = 0;
+        while (!pending.isEmpty()) {
+            AccessibilityNodeInfo node = pending.remove();
+            require(++visited <= MAX_NODES);
+            if (!ownVisible(node)) continue;
+            boolean down = node.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN);
+            boolean forward = node.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD);
+            boolean horizontal = node.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT)
+                || matches("android.widget.HorizontalScrollView", node.getClassName());
+            if (node.isScrollable() && (down || (forward && !horizontal))) {
+                Rect bounds = new Rect();
+                node.getBoundsInScreen(bounds);
+                long area = (long) Math.max(0, bounds.width()) * Math.max(0, bounds.height());
+                if (area > largestArea) { largest = node; largestArea = area; }
+            }
+            int children = node.getChildCount();
+            require(pending.size() + visited + children <= MAX_NODES);
+            for (int i = 0; i < children; i++) {
+                AccessibilityNodeInfo child = node.getChild(i);
+                if (child != null) pending.add(child);
+            }
+        }
+        return largest;
     }
 
     private AccessibilityNodeInfo findLabel(AccessibilityNodeInfo root, String label) {
