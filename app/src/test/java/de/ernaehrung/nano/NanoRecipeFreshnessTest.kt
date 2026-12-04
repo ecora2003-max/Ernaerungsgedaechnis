@@ -30,6 +30,9 @@ class PausedNanoRuntime {
         var limit = CompletableFuture.completedFuture(4096)
         var tokens = CompletableFuture.completedFuture(20)
         var reply = ""
+        var fastReply = ""
+        var pauseFast = false
+        val fastCalls = mutableListOf<Pair<Any, CompletableFuture<NanoRuntime.Reply>>>()
         val calls = mutableListOf<String>()
         var closes = 0
     }
@@ -48,6 +51,13 @@ class PausedNanoRuntime {
         calls += "generate:$prompt"
         return CompletableFuture.completedFuture(NanoRuntime.Reply(reply, 0))
     }
+    @Implementation fun generateBound(prompt: String, outputTokens: Int, token: Any): CompletableFuture<NanoRuntime.Reply> {
+        calls += "generate:$prompt"
+        val pending = CompletableFuture<NanoRuntime.Reply>()
+        fastCalls += token to pending
+        if (!pauseFast) pending.complete(NanoRuntime.Reply(fastReply, 0, token))
+        return pending
+    }
     @Implementation fun close() { closes++ }
 }
 
@@ -57,25 +67,30 @@ class NanoRecipeFreshnessTest {
     private val captured = OffsetDateTime.parse("2026-11-06T22:59:59Z")
     private var clock = captured
     private val engine = NanoRecipeEngine(now = { clock })
-    private val request: RecipeAiExchange.Prepared = run {
+    private fun prepare(id: String): RecipeAiExchange.Prepared {
         val flags = Gate.Flags(true, false, false)
         val at = captured.toInstant()
         val stock = Content.Snapshot(Content.Source.STOCK, "LOCAL_ROOM_STOCK_V1", "revision", at, emptyList())
         val context = Gate.typedContext(flags, at, Gate.Evidence(stock, true), null, null)
-        RecipeAiExchange.prepare(RecipeAiExchange.Input("Testrezept", 2, emptySet(), RecipeRequestPreferences(),
-            emptyList(), flags, context), "synthetic-nano", captured)
+        return RecipeAiExchange.prepare(RecipeAiExchange.Input("Testrezept", 2, emptySet(), RecipeRequestPreferences(),
+            emptyList(), flags, context), id, captured)
     }
+    private val request = prepare("synthetic-nano")
     private var binding: String? = request.inputBinding
     private suspend fun result(mode: DirectRecipeMode) = runCatching { engine.generate(mode, request) { binding } }
 
     @Before fun resetRuntime() {
         PausedNanoRuntime.limit = CompletableFuture.completedFuture(4096)
         PausedNanoRuntime.tokens = CompletableFuture.completedFuture(20)
-        PausedNanoRuntime.reply = JsonOutput.encode(mapOf(
-            "requestId" to request.requestId, "title" to "Linseneintopf",
+        val recipe = mapOf(
+            "title" to "Linseneintopf",
             "ingredients" to listOf(mapOf("label" to "Linsen", "amount" to 75, "unit" to "g", "basis" to "NET")),
             "steps" to listOf("Linsen garen."), "warnings" to emptyList<String>()
-        ))
+        )
+        PausedNanoRuntime.reply = JsonOutput.encode(recipe + ("requestId" to request.requestId))
+        PausedNanoRuntime.fastReply = JsonOutput.encode(recipe)
+        PausedNanoRuntime.pauseFast = false
+        PausedNanoRuntime.fastCalls.clear()
         PausedNanoRuntime.calls.clear()
         PausedNanoRuntime.closes = 0
     }
@@ -111,8 +126,66 @@ class NanoRecipeFreshnessTest {
         val pending = async(start = CoroutineStart.UNDISPATCHED) { result(DirectRecipeMode.NANO4_FAST) }
         pending.cancelAndJoin()
         assertTrue(PausedNanoRuntime.tokens.isCancelled)
-        assertEquals(listOf("count:${request.nanoPrompt}"), PausedNanoRuntime.calls)
+        assertEquals(listOf("count:${request.nano4FastPrompt}"), PausedNanoRuntime.calls)
         assertEquals(1, PausedNanoRuntime.closes)
+    }
+
+    @Test fun fastConcurrentCallsBindReturnedContentToTheirOwnPreparedRequestAndRejectCrossedReplies() = runBlocking {
+        val second = prepare("second-nonce-same-input")
+        assertEquals(request.inputBinding, second.inputBinding)
+        for (swapTokens in listOf(false, true)) {
+            resetRuntime()
+            PausedNanoRuntime.pauseFast = true
+            val requests = listOf(request, second)
+            val work = requests.map { prepared ->
+                async(start = CoroutineStart.UNDISPATCHED) {
+                    runCatching { engine.generate(DirectRecipeMode.NANO4_FAST, prepared) { binding } }
+                }
+            }
+            assertEquals(2, PausedNanoRuntime.fastCalls.size)
+            val tokens = PausedNanoRuntime.fastCalls.map { it.first }
+            assertNotSame(tokens[0], tokens[1])
+            for (i in requests.indices.reversed()) {
+                val raw = PausedNanoRuntime.fastReply.replace("Linseneintopf", "Rezept $i")
+                val token = tokens[if (swapTokens) 1 - i else i]
+                PausedNanoRuntime.fastCalls[i].second.complete(NanoRuntime.Reply(raw, 0, token))
+            }
+            for (i in requests.indices) {
+                val answer = work[i].await()
+                if (swapTokens) {
+                    assertEquals("NANO_REPLY_REQUEST_MISMATCH", (answer.exceptionOrNull() as DirectModelFailure).code)
+                } else {
+                    val rawV1 = answer.getOrThrow().text
+                    val draft = RecipeAiExchange.inspectResponse(requests[i], requests[i].inputBinding, rawV1, clock)
+                    assertEquals(requests[i].requestId, draft.draftId)
+                    assertEquals("Rezept $i", draft.draft.title)
+                    assertTrue(runCatching { RecipeAiExchange.inspectResponse(requests[1 - i], requests[i].inputBinding, rawV1, clock) }.isFailure)
+                }
+            }
+        }
+    }
+
+    @Test fun fastReplyCannotSetEnvelopeFieldsOrBypassCancellationOrExpiredContext() = runBlocking {
+        // Extra fields, including a correct request ID from the legacy protocol, are rejected.
+        PausedNanoRuntime.fastReply = PausedNanoRuntime.reply
+        assertEquals("NANO_REPLY_CONTENT_SHAPE", (result(DirectRecipeMode.NANO4_FAST).exceptionOrNull() as DirectModelFailure).code)
+        for (change in listOf("binding", "expiry", "cancel")) {
+            resetRuntime()
+            clock = captured
+            binding = request.inputBinding
+            PausedNanoRuntime.pauseFast = true
+            val work = async(start = CoroutineStart.UNDISPATCHED) { result(DirectRecipeMode.NANO4_FAST) }
+            val (token, callback) = PausedNanoRuntime.fastCalls.single()
+            if (change == "cancel") {
+                work.cancelAndJoin()
+                assertTrue(callback.isCancelled)
+                assertFalse(callback.complete(NanoRuntime.Reply(PausedNanoRuntime.fastReply, 0, token)))
+            } else {
+                if (change == "binding") binding = null else clock = captured.plusSeconds(1)
+                callback.complete(NanoRuntime.Reply(PausedNanoRuntime.fastReply, 0, token))
+                assertEquals("NANO_REQUEST_STALE", (work.await().exceptionOrNull() as DirectModelFailure).code)
+            }
+        }
     }
 
     @Test fun freshRequestsReachBothSdkCallsInBothSelectedModes() = runBlocking {
@@ -123,7 +196,8 @@ class NanoRecipeFreshnessTest {
             val inspected = RecipeAiExchange.inspectResponse(request, request.inputBinding, reply.text, clock)
             assertEquals("Linseneintopf", inspected.draft.title)
             assertEquals(request.flags, inspected.draft.flags)
-            assertEquals(listOf("count:${request.nanoPrompt}", "generate:${request.nanoPrompt}"), PausedNanoRuntime.calls)
+            val prompt = if (mode == DirectRecipeMode.NANO4_FAST) request.nano4FastPrompt else request.nanoPrompt
+            assertEquals(listOf("count:$prompt", "generate:$prompt"), PausedNanoRuntime.calls)
             assertEquals(1, PausedNanoRuntime.closes)
         }
     }
