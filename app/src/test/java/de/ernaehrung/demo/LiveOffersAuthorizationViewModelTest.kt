@@ -441,7 +441,7 @@ class LiveOffersAuthorizationViewModelTest {
 
     @Test fun noStorePricesCanBeComparedOnTheSamePageWithIndependentGrants(): Unit = runBlocking {
         firstGrant = firstGrant.copy(cachePermitted = false, minimumRefreshSeconds = 600)
-        secondGrant = secondGrant.copy(cachePermitted = false)
+        secondGrant = secondGrant.copy(cachePermitted = false, minimumRefreshSeconds = 600)
         val vm = model(); idle(vm); load(vm, first)
         vm.setAutomatic(true); idle(vm)
         vm.loadComparison(second.copy(purchaseOn = day.plusDays(1)))
@@ -459,6 +459,15 @@ class LiveOffersAuthorizationViewModelTest {
         assertTrue(vm.state.value.comparison!!.rateOrder!! > 0)
         assertEquals("synthetic-lidl:a" to "synthetic-kaufland:b", vm.state.value.comparedOfferIds)
         val comparison = vm.state.value.comparison
+        val retryAt = requireNotNull(state.comparisonSource.result?.refreshAfter)
+        vm.loadComparison(second); idle(vm)
+        assertSame(state.result, vm.state.value.result)
+        assertSame(state.comparisonSource, vm.state.value.comparisonSource)
+        assertSame(comparison, vm.state.value.comparison)
+        assertEquals("synthetic-lidl:a" to "synthetic-kaufland:b", vm.state.value.comparedOfferIds)
+        assertEquals("Erneuter Abruf ab $retryAt.", vm.state.value.message)
+        assertEquals(2, reads.get())
+
         vm.refresh(first); idle(vm)
         assertSame(state.result, vm.state.value.result)
         assertSame(state.comparisonSource, vm.state.value.comparisonSource)

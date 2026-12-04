@@ -307,19 +307,7 @@ internal class LiveOffersViewModel(context: Context, runtime: LiveOfferRuntime? 
     fun refresh(scope: LiveOfferScope, automatic: Boolean = false) {
         val current = mutable.value
         if (automatic && (current.busy || !current.automatic || current.comparisonSource != null)) return
-        val displayed = current.result?.takeIf { it.status == LiveRefreshStatus.LOADED }?.batch
-        val nextRefresh = current.result?.refreshAfter
-        if (!automatic && !current.busy && displayed != null && displayed.scope == scope && nextRefresh != null) {
-            val now = Instant.now()
-            if (displayed.fetchedAt <= now && now < nextRefresh) {
-                // A premature identical request should not replace a displayed response.
-                // This does not revive a discarded response or renew its authorization.
-                val expected = generation
-                publishValidated(current.copy(message = "Erneuter Abruf ab $nextRefresh."))
-                viewModelScope.launch { revalidateArticleReviews(expected) }
-                return
-            }
-        }
+        if (!automatic && !current.busy && retainDuringRefreshInterval(current, scope, current.result)) return
         articles.retainOnly(setOfNotNull(mutable.value.reference?.takeIf { it.authorization.cachePermitted }?.offer?.id))
         cancelArticlePrompt(); work?.cancel(); val expected = ++generation
         val canSave = scope.searchTerm == null
@@ -349,6 +337,20 @@ internal class LiveOffersViewModel(context: Context, runtime: LiveOfferRuntime? 
             catch (_: Exception) { if (generation == expected) mutable.value = mutable.value.copy(busy = false, message = "Auswahl oder Quelle konnte nicht geprüft werden.") }
         }
     }
+
+    private fun retainDuringRefreshInterval(value: LiveOffersUiState, scope: LiveOfferScope, result: LiveRefreshResult?): Boolean {
+        if (result?.status != LiveRefreshStatus.LOADED) return false
+        val displayed = result.batch ?: return false
+        val nextRefresh = result.refreshAfter ?: return false
+        val now = Instant.now()
+        if (displayed.scope != scope || displayed.fetchedAt > now || now >= nextRefresh) return false
+        // Keep only the response already displayed and independently authorized on this page.
+        val expected = generation
+        publishValidated(value.copy(message = "Erneuter Abruf ab $nextRefresh."))
+        viewModelScope.launch { revalidateArticleReviews(expected) }
+        return true
+    }
+
     fun loadComparison(scope: LiveOfferScope) {
         val value = currentForAction() ?: return
         val primary = value.result?.takeIf { it.status == LiveRefreshStatus.LOADED }?.batch ?: return
@@ -357,6 +359,7 @@ internal class LiveOffersViewModel(context: Context, runtime: LiveOfferRuntime? 
             primary.offers.none { it.isComparisonCandidate(primary.scope) }) return
         if (scope.searchTerm != null && (runCatching { scope.validate() }.isFailure ||
                 sources.profile(scope, Instant.now())?.allowsGoodsComparison != true)) return
+        if (retainDuringRefreshInterval(value, scope, value.comparisonSource?.result)) return
         val expected = ++generation
         val next = withoutComparisonSource(value).copy(busy = true, comparisonSource = LiveComparisonSource(scope), message = null)
         mutable.value = next
