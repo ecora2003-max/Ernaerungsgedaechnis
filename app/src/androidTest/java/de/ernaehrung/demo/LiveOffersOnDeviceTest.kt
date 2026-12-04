@@ -7,6 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelStore
@@ -255,6 +256,7 @@ class LiveOffersOnDeviceTest {
         val before = dao.operationCount(); val stock = dao.stockMovementSnapshotRows(); val prices = dao.allPaidPrices()
         val source = "synthetic-penny-${UUID.randomUUID()}"
         val config = PennyPublicSourceFixtures.configuration(AppCalendar.today(), source)
+        val offersVisible = mutableStateOf(true)
         val calls = java.util.concurrent.atomic.AtomicInteger()
         val http = OfferHttp { request ->
             calls.incrementAndGet()
@@ -270,7 +272,7 @@ class LiveOffersOnDeviceTest {
                 })[LiveOffersViewModel::class.java]
                 compose.activity.setContent { DemoTheme {
                     Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(16.dp)) {
-                        LiveOffersScreen(providedModel = model)
+                        if (offersVisible.value) LiveOffersScreen(providedModel = model)
                     }
                 } }
             }
@@ -282,10 +284,23 @@ class LiveOffersOnDeviceTest {
             compose.onNodeWithText("Synthetic online price").assertDoesNotExist()
             assertEquals(2, calls.get()); assertEquals(3, model.state.value.result!!.batch!!.offers.size)
             assertTrue(model.state.value.result!!.batch!!.offers.all { it.validFrom == null && it.validUntil == null })
-            assertFalse(model.state.value.result!!.cachePermitted)
+            val displayed = requireNotNull(model.state.value.result)
+            assertFalse(displayed.cachePermitted)
+            val retryAt = requireNotNull(displayed.refreshAfter)
+            tap("live_offers_refresh"); ready()
+            compose.onNodeWithText("Erneuter Abruf ab $retryAt.").assertExists()
+            compose.onNodeWithText("Synthetic first offer").assertExists()
+            assertSame(displayed, model.state.value.result); assertEquals(2, calls.get())
+
+            compose.runOnIdle { offersVisible.value = false }
+            compose.waitUntil(25_000) { model.state.value.result == null }
+            compose.runOnIdle { offersVisible.value = true }
+            ready()
+            compose.waitUntil(25_000) { compose.onAllNodesWithTag("live_profile_details").fetchSemanticsNodes().size == 1 }
             tap("live_offers_refresh"); ready()
             assertEquals(LiveRefreshStatus.THROTTLED, model.state.value.result?.status)
             assertNull(model.state.value.result?.batch); assertEquals(2, calls.get())
+            compose.onNodeWithText("Synthetic first offer").assertDoesNotExist()
             assertEquals(before, dao.operationCount()); assertEquals(stock, dao.stockMovementSnapshotRows())
             assertEquals(prices, dao.allPaidPrices()); assertNull(network.activeNetwork)
         } catch (failure: Throwable) { captureDeviceFailureEvidence("live-offers-flow"); throw failure }
