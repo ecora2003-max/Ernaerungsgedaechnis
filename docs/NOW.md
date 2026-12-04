@@ -12,6 +12,9 @@ Automatische Berliner Angebote/Preisvergleich, Nano 4 Fast bis zum gültigen Rez
 
 ## Aktuell weiterarbeiten
 
+**Wiederaufnahme nach Chatlimit, 04.12.2026:** Die [funktionale Übergabe](https://github.com/ecora2003-max/Ernaerungsgedaechnis/issues/339#issuecomment-7396656880) und [Effizienzstrategie](https://github.com/ecora2003-max/Ernaerungsgedaechnis/issues/339#issuecomment-7396734542) bilden den operativen Ausgangspunkt. #405 ist der eingefrorene gemeinsame Kandidat (4b476f47, 1184/1184 Host, 82/83 API35; Kauf-/OCR-Timeout und Händler-HTTP500 vor Android offen), keine Freigabe. Erst Ursache klären und betroffenen Fall gezielt prüfen, #402 (Berliner Zweimarktbeleg) und #394/#403 (Nano 4 Fast) koordinieren; bereits enthaltene #382/#388/#395/#399/#400/#401 nicht doppelt integrieren. Parallel nur unabhängige konkrete Beta.7-Start-/Pixel-#390-Diagnose oder andere Kernpakete. Aktuell kein neues Infrastruktur-/Kompatibilitätsprojekt. Bedienarchitektur/Design vollständig im separaten Chat, koordinierte fachliche Schnittstellen; kein neuer automatischer Hintergrundlauf.
+
+
 - Den jüngsten [operativen Kontrollpunkt #339](https://github.com/ecora2003-max/Ernaerungsgedaechnis/issues/339) lesen und Main, offene PRs, abgeschlossene Originalprüfungen und ggf. laufende Agenten verifizieren.
 - [Prüf- und Auslieferungsablauf](BETA_DELIVERY.md), [Qualitätsmatrix](QUALITY_MATRIX.md) und [Produktanforderungen](REQUIREMENTS.md) sind die maßgebliche Steuerung.
 - Die [vollständige bisherige NOW-Chronik](https://github.com/ecora2003-max/Ernaerungsgedaechnis/blob/3921adc8b53e6d32228bf844b9bc8a28a7d13039/docs/NOW.md) bleibt unveränderlich verlinkt; datierte alte Einträge sind kein neuer Arbeitsauftrag.
