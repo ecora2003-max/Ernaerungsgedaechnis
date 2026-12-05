@@ -87,6 +87,7 @@ internal fun LiveOffersScreen(providedModel: LiveOffersViewModel? = null, onOpen
         stateDescription = if (state.selectionLoaded && !state.busy) "Bereit" else "Wird geladen"
     }, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Heading("Angebote & Preisvergleich", "Quelle, Gültigkeit und Filiale getrennt prüfen")
+        EdekaPriceComparisonPanel(state, OfferJson.date(purchaseOn))
         Text("Angebote sind keine Einkäufe. Es wird nichts bestellt, bezahlt oder in den Vorrat gebucht. Unbekannte Preise und fehlende Mengen bleiben unbekannt.")
         if (shopping != null) Fold("Aktueller Einkaufsbedarf · nur lokaler Abgleich") {
             Text("Bedarf ${shopping.scope.startsOn}–${shopping.scope.endsOn} · Einkaufstag ${shopping.scope.purchaseOn}")
