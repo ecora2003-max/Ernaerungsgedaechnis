@@ -16,7 +16,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import de.ernaehrung.demo.ui.c09.LocalC09Enabled
 import de.ernaehrung.demo.ui.c09.data.C10TaskDetails
 import de.ernaehrung.demo.ui.c09.design.GlassFilterChip
 import androidx.compose.ui.text.input.KeyboardType
@@ -70,7 +69,7 @@ internal fun BackupScreen(providedModel: BackupViewModel? = null, onFileWritten:
         } }
     }
     LaunchedEffect(state.preview?.digest) { restoreConfirmed = false; restoreFitnessConfirmed = false }
-    val c09 = LocalC09Enabled.current
+
     var showRestore by rememberSaveable { mutableStateOf(false) }
     fun chooseRestore(next: Boolean) {
         if (next == showRestore) return
@@ -86,7 +85,7 @@ internal fun BackupScreen(providedModel: BackupViewModel? = null, onFileWritten:
         model.clearPreview()
     }
     Heading("Daten & Sicherungen", "Deine bestätigten lokalen Daten verschlüsselt aufbewahren")
-    if (c09) Panel(color = Sage) {
+    Panel(color = Sage) {
         Text("Deine Daten bleiben bei dir.", style = MaterialTheme.typography.titleMedium)
         Text("Kein automatischer Export. Du entscheidest über Speicherort und Gesundheitsdaten.")
     }
@@ -96,16 +95,14 @@ internal fun BackupScreen(providedModel: BackupViewModel? = null, onFileWritten:
     state.error?.let { Text(it, Modifier.testTag("backup_error")) }
     state.result?.let { Text(it, Modifier.testTag("backup_result")) }
     if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("backup_busy"))
-    if (c09) {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            val canSwitch = !state.busy && launchedExportId == null && state.exportRequest == null
-            GlassFilterChip(!showRestore, { chooseRestore(false) }, label = { Text("Sichern") }, enabled = canSwitch,
-                modifier = Modifier.testTag("c09_backup_create_tab"))
-            GlassFilterChip(showRestore, { chooseRestore(true) }, label = { Text("Wiederherstellen") }, enabled = canSwitch,
-                modifier = Modifier.testTag("c09_backup_restore_tab"))
-        }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        val canSwitch = !state.busy && launchedExportId == null && state.exportRequest == null
+        GlassFilterChip(!showRestore, { chooseRestore(false) }, label = { Text("Sichern") }, enabled = canSwitch,
+            modifier = Modifier.testTag("c09_backup_create_tab"))
+        GlassFilterChip(showRestore, { chooseRestore(true) }, label = { Text("Wiederherstellen") }, enabled = canSwitch,
+            modifier = Modifier.testTag("c09_backup_restore_tab"))
     }
-    if (!c09 || !showRestore) Panel {
+    if (!showRestore) Panel {
         Section("Verschlüsselte Sicherung erstellen")
         Text("Enthält gespeicherte Ernährung, Produkte, Chargen, Bons, Preise, Rezepte, Pläne und ihre Historien.")
         C10TaskDetails("Genauer Sicherungsumfang") {
@@ -128,7 +125,7 @@ internal fun BackupScreen(providedModel: BackupViewModel? = null, onFileWritten:
             enabled = !state.busy && launchedExportId == null && exportConfirmed && exportPassword.length in 12..1024 && exportPassword == repeatedPassword,
             modifier = Modifier.testTag("backup_export")) { Text("Verschlüsselt sichern · Speicherort wählen") }
     }
-    if (!c09 || showRestore) Panel {
+    if (showRestore) Panel {
         Section("Sicherung prüfen und wiederherstellen")
         Text("Vorhandene lokale Änderungen werden nicht überschrieben. Eine abweichende Sicherung kann nur in einen leeren lokalen Datenbestand übernommen werden. Bereits vorhandene Einträge werden nicht doppelt gebucht. Die Health-Connect-Übernahme bleibt nach einer tatsächlichen Wiederherstellung ausgeschaltet und benötigt erneut deine Freigabe.")
         OutlinedButton({

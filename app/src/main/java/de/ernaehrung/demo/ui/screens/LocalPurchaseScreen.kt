@@ -9,7 +9,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.ernaehrung.demo.data.local.*
 import de.ernaehrung.demo.ui.*
 import de.ernaehrung.demo.ui.c09.stock.StockDateField
-import de.ernaehrung.demo.ui.c09.LocalC09Enabled
 import de.ernaehrung.demo.ui.c09.receipt.C09PurchaseStatus
 import de.ernaehrung.demo.ui.c09.shopping.C10ReceiptReconciliation
 
@@ -19,25 +18,19 @@ internal fun LocalPurchaseScreen(data: LocalDataState, blocked: Boolean, operati
     val guard = rememberUpdatedState(blocked); val operation = rememberUpdatedState(operationId)
     var start by rememberSaveable { mutableStateOf(AppCalendar.today().withDayOfMonth(1).toString()) }
     var end by rememberSaveable { mutableStateOf(AppCalendar.today().toString()) }
-    val c09 = LocalC09Enabled.current
-    if (c09) {
-        val scope = ui.report?.scope
-        LaunchedEffect(scope) {
-            if (scope != null) { start = scope.startsOn; end = scope.endsOn }
-        }
-        Heading("Käufe und Belege", "Bezahlte Einkäufe und Lagerzugänge je Position")
+
+    val scope = ui.report?.scope
+    LaunchedEffect(scope) {
+        if (scope != null) { start = scope.startsOn; end = scope.endsOn }
     }
-    else {
-        Heading("Käufe und Ausgaben", "Manuelle Testereignisse · EUR")
-        Hint("Ein bestätigter bezahlter Einkauf zählt einmal als Ausgabe. Belegpositionen werden getrennt ins Lager gebucht. Leere Beträge und Kaufdaten bleiben unbekannt.", Sage)
-    }
+    Heading("Käufe und Belege", "Bezahlte Einkäufe und Lagerzugänge je Position")
     key(operationId) { PurchaseEditor(data.versions, guard, operation, model) }
     val periodFields: @Composable () -> Unit = {
         Field("Ausgaben ab JJJJ-MM-TT", start, { start = it })
         Field("Ausgaben bis JJJJ-MM-TT", end, { end = it })
         Action("Ausgabenzeitraum anzeigen", true) { model.showExpenses(start, end) }
     }
-    if (c09) Fold("Ausgabenzeitraum wählen") { periodFields() } else periodFields()
+    Fold("Ausgabenzeitraum wählen") { periodFields() }
     ui.error?.let { Hint(it) }
     val report = ui.report
     if (report == null) { if (ui.error == null) CircularProgressIndicator(); return }
@@ -50,8 +43,7 @@ internal fun LocalPurchaseScreen(data: LocalDataState, blocked: Boolean, operati
         Hint("Auch 0 € ist erst nach ausdrücklichem vollständigem Abgleich eine Gesamtausgabe. Undatierte Einkäufe bleiben in jedem Zeitraum prüfpflichtig. Nur den Betrag bestätigen, der tatsächlich zu diesem Ausgabenbereich gehört.", Sage)
         key(operationId, report.snapshot) { ExpenseStatusEditor(rememberUpdatedState(report), guard, operation, model) }
     }
-    if (!c09) Panel { expenseSummary() }
-    else Section("Einkäufe im Zeitraum", "${report.scope.startsOn} – ${report.scope.endsOn}")
+    Section("Einkäufe im Zeitraum", "${report.scope.startsOn} – ${report.scope.endsOn}")
     report.unconfirmedReceipts.forEach { receipt -> key(operationId, receipt.id) {
         LegacyPaymentEditor(receipt, guard, operation, model)
     } }
@@ -59,7 +51,7 @@ internal fun LocalPurchaseScreen(data: LocalDataState, blocked: Boolean, operati
     report.purchases.forEach { purchase -> key(operationId, purchase.event.operationId) {
         PurchaseHistory(purchase, data, guard, operation, model)
     } }
-    if (c09) Panel { expenseSummary() }
+    Panel { expenseSummary() }
 }
 
 @Composable
@@ -169,11 +161,10 @@ private fun PurchaseHistory(purchase: PurchaseView, data: LocalDataState, blocke
     Panel {
         val value = current.value
         Section(value.receipt.merchant ?: "Händler unbekannt", value.receipt.purchasedOn ?: "Kaufdatum unbekannt")
-        if (LocalC09Enabled.current) C09PurchaseStatus(value)
+        C09PurchaseStatus(value)
         Text("Bezahlter Betrag: ${value.receipt.totalCents?.let(Money::format) ?: "Ungeklärt"}")
         val provenance = "Quelle: ${value.receipt.source} · Beleg ${value.receipt.id}\nKaufvorgang: ${value.event.operationId}"
-        if (LocalC09Enabled.current) Fold("Buchungsnachweis ${value.receipt.id.take(8)}") { Text(provenance) }
-        else Text(provenance)
+        Fold("Buchungsnachweis ${value.receipt.id.take(8)}") { Text(provenance) }
         if (value.cancellation != null) Text("Fehlerhafte Kaufbuchung storniert · bleibt in Historie")
         if (value.lines.isEmpty()) Text("Keine einzelnen Belegpositionen erfasst.")
         value.lines.forEach { line -> key(line.line.id) {
@@ -193,7 +184,7 @@ private fun PurchaseHistory(purchase: PurchaseView, data: LocalDataState, blocke
                 if (line.reversedBy == null) PurchaseReversalEditor(stockId, false, blocked, operation, model)
             } else if (value.cancellation == null) PurchaseStockEditor(line.line, value.receipt.purchasedOn, data, blocked, operation, model)
         } }
-        if (LocalC09Enabled.current) C10ReceiptReconciliation(value, model.c10ShoppingIntents, !blocked.value)
+        C10ReceiptReconciliation(value, model.c10ShoppingIntents, !blocked.value)
         if (value.cancellation == null) PurchaseReversalEditor(value.event.operationId, true, blocked, operation, model)
     }
 }

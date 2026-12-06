@@ -17,7 +17,6 @@ import de.ernaehrung.demo.data.offers.OfferHttp
 import de.ernaehrung.demo.data.offers.OfferHttpReply
 import de.ernaehrung.demo.ui.DemoTheme
 import de.ernaehrung.demo.ui.DirectRecipeAiViewModel
-import de.ernaehrung.demo.ui.c09.LocalC09Enabled
 import de.ernaehrung.demo.ui.screens.LocalC11RecipeAiModel
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.runBlocking
@@ -197,7 +196,7 @@ class C11RecipeChatOnDeviceTest {
                     }
                 )
                 compose.activity.setContent {
-                    CompositionLocalProvider(LocalC09Enabled provides true, LocalC11RecipeAiModel provides fakeModel) {
+                    CompositionLocalProvider(LocalC11RecipeAiModel provides fakeModel) {
                         DemoTheme { LocalWorkspaceApp() }
                     }
                 }

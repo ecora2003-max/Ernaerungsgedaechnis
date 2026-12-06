@@ -26,7 +26,6 @@ import de.ernaehrung.demo.data.local.Money
 import de.ernaehrung.demo.data.local.ShoppingReport
 import de.ernaehrung.demo.data.offers.*
 import de.ernaehrung.demo.ui.*
-import de.ernaehrung.demo.ui.c09.LocalC09Enabled
 import de.ernaehrung.demo.ui.c09.offers.C09OfferCoverage
 import java.math.BigDecimal
 import java.time.LocalDate
@@ -46,8 +45,8 @@ internal fun LiveOffersScreen(providedModel: LiveOffersViewModel? = null, onOpen
     var region by rememberSaveable { mutableStateOf("") }
     var delivery by rememberSaveable { mutableStateOf("") }
     var purchaseOn by rememberSaveable { mutableStateOf(shopping?.scope?.purchaseOn ?: AppCalendar.today().toString()) }
-    val c09 = LocalC09Enabled.current
-    val requestedNeedId = initialNeedVersionId.takeIf { c09 }
+
+    val requestedNeedId = initialNeedVersionId
     val requestedLine = shopping?.items?.singleOrNull { it.need.versionId == requestedNeedId }
     var filter by remember(requestedNeedId, requestedLine?.need?.name) { mutableStateOf(requestedLine?.need?.name.orEmpty()) }
     var connectionConsent by remember { mutableStateOf(false) }
@@ -97,8 +96,7 @@ internal fun LiveOffersScreen(providedModel: LiveOffersViewModel? = null, onOpen
     }, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Heading("Angebote & Preisvergleich", "Quelle, Gültigkeit und Filiale getrennt prüfen")
         EdekaPriceComparisonPanel(state, OfferJson.date(purchaseOn))
-        if (c09) C09OfferCoverage(state, shopping, requestedNeedId, requestedLine)
-        else Text("Angebote sind keine Einkäufe. Es wird nichts bestellt, bezahlt oder in den Vorrat gebucht. Unbekannte Preise und fehlende Mengen bleiben unbekannt.")
+        C09OfferCoverage(state, shopping, requestedNeedId, requestedLine)
         if (shopping != null) Fold("Aktueller Einkaufsbedarf · nur lokaler Abgleich") {
             Text("Bedarf ${shopping.scope.startsOn}–${shopping.scope.endsOn} · Einkaufstag ${shopping.scope.purchaseOn}")
             shopping.items.forEach { line ->

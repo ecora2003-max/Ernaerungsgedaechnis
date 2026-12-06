@@ -10,7 +10,6 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import de.ernaehrung.demo.ui.Action
 import de.ernaehrung.demo.ui.DemoTheme
-import de.ernaehrung.demo.ui.c09.LocalC09Enabled
 import de.ernaehrung.demo.ui.c09.design.*
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -30,7 +29,7 @@ class C09DesignControlsTest {
     @Test fun taggedActionsAndNavigationKeepTheirSelectionAndCallbacks() {
         var presses = 0
         compose.setContent {
-            CompositionLocalProvider(LocalC09Enabled provides true) {
+            run {
                 DemoTheme {
                     C09Scene {
                         var selected by remember { mutableStateOf("start") }

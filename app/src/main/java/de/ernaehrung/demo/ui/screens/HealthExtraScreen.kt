@@ -7,14 +7,11 @@ import de.ernaehrung.demo.ui.c09.design.WorkspaceFilterChip as FilterChip
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import de.ernaehrung.demo.ui.Heading
 import de.ernaehrung.demo.ui.c09.design.GlassFilterChip
-import de.ernaehrung.demo.ui.c09.LocalC09Enabled
 import de.ernaehrung.demo.ui.c09.data.C10TaskDialog
 import de.ernaehrung.demo.ui.c09.data.C10TaskDetails
 import de.ernaehrung.demo.ui.c09.data.DataRecordCard
@@ -95,20 +92,18 @@ internal fun HealthExtraScreen(model: HealthExtraViewModel = rememberHealthExtra
     val editable = !state.busy && !state.awaitingPermission
     val selection = state.selection
     val preview = model.preview()
-    val c09 = LocalC09Enabled.current
+
     var showRecords by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().testTag("health_extra_screen"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (c09) {
-            Heading("Gesundheitsdaten", "Weitere Quellen aus Health Connect")
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                GlassFilterChip(!showRecords, { showRecords = false; eraseApproved = false },
-                    label = { Text("Freigabe") }, enabled = editable, modifier = Modifier.testTag("c09_health_access"))
-                GlassFilterChip(showRecords, { showRecords = true; approved = false },
-                    label = { Text("Gespeicherte Daten") }, enabled = editable, modifier = Modifier.testTag("c09_health_records"))
-            }
-        } else Text("Weitere Gesundheitsdaten", style = MaterialTheme.typography.headlineSmall)
+        Heading("Gesundheitsdaten", "Weitere Quellen aus Health Connect")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            GlassFilterChip(!showRecords, { showRecords = false; eraseApproved = false },
+                label = { Text("Freigabe") }, enabled = editable, modifier = Modifier.testTag("c09_health_access"))
+            GlassFilterChip(showRecords, { showRecords = true; approved = false },
+                label = { Text("Gespeicherte Daten") }, enabled = editable, modifier = Modifier.testTag("c09_health_records"))
+        }
         val auth = state.cache?.state
-        if (!c09 || !showRecords) {
+        if (!showRecords) {
             Text("Wähle die Datentypen, die du zusätzlich aus Health Connect lokal übernehmen möchtest. Es werden alle von Health Connect freigegebenen Quellen gelesen – auch Telefon und Waage. Die Basisfreigabe für Samsung-Schritte und Trainings gilt hier nicht.")
             Text(when (state.availability) {
                 FitnessHealthSource.Availability.AVAILABLE -> "Health Connect ist verfügbar."
@@ -121,7 +116,7 @@ internal fun HealthExtraScreen(model: HealthExtraViewModel = rememberHealthExtra
                 Text("Eine geänderte Auswahl gilt erst nach „Auswahl freigeben und übernehmen“. Du kannst die gespeicherte Übernahme jederzeit ausschalten.")
                 Button(model::resync, enabled = editable, modifier = Modifier.testTag("health_extra_refresh")) { Text("Gespeicherte Auswahl aktualisieren") }
                 OutlinedButton(model::stop, modifier = Modifier.testTag("health_extra_stop")) { Text("Zusätzliche Übernahme ausschalten") }
-            } else if (LocalC09Enabled.current && auth == null) Text("Der lokale Freigabestand liegt noch nicht vor.")
+            } else if ((auth == null)) Text("Der lokale Freigabestand liegt noch nicht vor.")
             else Text("Zusätzliche Übernahme ausgeschaltet. Gespeicherte Werte bleiben lokal lesbar.")
             Text("Auswahl", style = MaterialTheme.typography.titleMedium)
             HealthExtraKind.entries.forEach { kind ->
@@ -145,13 +140,11 @@ internal fun HealthExtraScreen(model: HealthExtraViewModel = rememberHealthExtra
                     label = { Text("Enddatum JJJJ-MM-TT · leer = heute") }, enabled = editable, singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("health_extra_end_day"))
             }
-            if (c09) {
-                C09DateButton(selection.endDay.orEmpty(), "Enddatum · ${selection.endDay ?: "Heute"}", "c09_health_end_date", editable) {
-                    model.edit(selection.copy(endDay = it))
-                }
-                if (selection.endDay != null) OutlinedButton({ model.edit(selection.copy(endDay = null)) }, enabled = editable) { Text("Heute") }
-                C10TaskDetails("Datum manuell eingeben") { dateField() }
-            } else dateField()
+            C09DateButton(selection.endDay.orEmpty(), "Enddatum · ${selection.endDay ?: "Heute"}", "c09_health_end_date", editable) {
+                model.edit(selection.copy(endDay = it))
+            }
+            if (selection.endDay != null) OutlinedButton({ model.edit(selection.copy(endDay = null)) }, enabled = editable) { Text("Heute") }
+            C10TaskDetails("Datum manuell eingeben") { dateField() }
             if (preview == null) Text("Wähle mindestens einen Datentyp und ein gültiges Enddatum bis heute.")
             else {
                 Text("Lesefenster: ${extraTime(preview.windowStart)} bis ${extraTime(preview.windowEnd)} (${preview.zone}).")
@@ -183,7 +176,7 @@ internal fun HealthExtraScreen(model: HealthExtraViewModel = rememberHealthExtra
         state.message?.let { Text(it, Modifier.testTag("health_extra_message")) }
         auth?.lastErrorCode?.let { Text(FitnessImportDiagnostics.explain(it)) }
         val run = state.cache?.lastSuccess
-        if (LocalC09Enabled.current && state.cache == null) Text("Gespeicherte Quelldaten sind noch nicht lesbar.")
+        if ((state.cache == null)) Text("Gespeicherte Quelldaten sind noch nicht lesbar.")
         else if (run == null) Text("Noch keine zusätzliche Gesundheitskopie übernommen.")
         else {
             Text("Letzte erfolgreiche Übernahme: ${extraTime(requireNotNull(run.capturedAt))}.")
@@ -195,10 +188,10 @@ internal fun HealthExtraScreen(model: HealthExtraViewModel = rememberHealthExtra
                 })
             }
         }
-        if (c09 && !showRecords) return@Column
+        if (!showRecords) return@Column
         Text("Rohwerte und Quellen", style = MaterialTheme.typography.titleMedium)
         Text("Fehlende Geräteangaben bleiben unbekannt. Ein Quellpaket belegt allein kein bestimmtes Uhrenmodell. Grundumsatzrate und Energieeinträge sind Quelldaten; es wird kein TDEE berechnet und kein Ernährungsziel geändert.")
-        if (LocalC09Enabled.current && state.cache == null) return@Column
+        if ((state.cache == null)) return@Column
         val rows = state.cache?.records.orEmpty()
         val sources = rows.map { it.record.sourcePackage }.distinct().sorted()
         LaunchedEffect(sources) { if (displayedSource !in sources) displayedSource = null }
@@ -232,12 +225,9 @@ internal fun HealthExtraScreen(model: HealthExtraViewModel = rememberHealthExtra
             modifier = Modifier.testTag("health_extra_erase")) { Text("Zusätzliche lokale Kopie löschen") }
     }
     state.history?.let { history ->
-        if (c09) C10TaskDialog("Änderungen dieses Quelleintrags", "c10-health-history", true, model::closeHistory) {
+        C10TaskDialog("Änderungen dieses Quelleintrags", "c10-health-history", true, model::closeHistory) {
             history.forEach { HealthExtraRecordCard(it) }
-        } else AlertDialog(onDismissRequest = model::closeHistory, title = { Text("Änderungen dieses Quelleintrags") },
-            text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                history.forEach { HealthExtraRecordCard(it) }
-            } }, confirmButton = { TextButton(model::closeHistory) { Text("Schließen") } })
+        }
     }
 }
 

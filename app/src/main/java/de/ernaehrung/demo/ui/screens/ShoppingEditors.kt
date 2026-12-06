@@ -7,8 +7,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import de.ernaehrung.demo.data.local.*
 import de.ernaehrung.demo.ui.*
-import de.ernaehrung.demo.ui.c09.LocalC09Enabled
-
 @Composable
 internal fun ShoppingPriceEditor(data: LocalDataState, report: State<ShoppingReport>, blocked: State<Boolean>, operation: State<String>, model: LocalDataViewModel) {
     var previous by rememberSaveable { mutableStateOf("") }; var version by rememberSaveable { mutableStateOf("") }
@@ -18,7 +16,7 @@ internal fun ShoppingPriceEditor(data: LocalDataState, report: State<ShoppingRep
     var description by rememberSaveable { mutableStateOf("") }; var priceChecked by rememberSaveable { mutableStateOf(false) }
     var validFrom by rememberSaveable { mutableStateOf("") }; var validUntil by rememberSaveable { mutableStateOf("") }
     var reason by rememberSaveable { mutableStateOf("") }
-    val c10 = LocalC09Enabled.current
+
     var access by rememberSaveable { mutableStateOf(PriceAccess.UNREVIEWED.name) }
     fun resetAccess() { access = PriceAccess.UNREVIEWED.name }
     Fold("Packungsbasis und Preis speichern") {
@@ -47,20 +45,18 @@ internal fun ShoppingPriceEditor(data: LocalDataState, report: State<ShoppingRep
         Field("Preis gültig bis JJJJ-MM-TT · optional", validUntil, { validUntil = it; priceChecked = false; resetAccess() })
         Check("Preisangabe geprüft · keine bezahlte Ausgabe", priceChecked) { priceChecked = it; resetAccess() }
         Field("Quelle / Änderungsgrund der Preisangabe", reason, { reason = it; resetAccess() })
-        if (c10) {
-            Section("Preisbedingungen", "Geprüfte Menge und Preis allein bestätigen noch keinen allgemeinen Warenpreis.")
-            if (previous.isNotBlank()) Text("Bisherige Preisfassung: ${report.value.accessOf(previous).label}. Für eine neue Fassung erneut prüfen.")
-            WrappingChoices(PriceAccess.entries.map { it.label }, PriceAccess.valueOf(access).label, "c10_price_access_") { selected ->
-                access = PriceAccess.entries.single { it.label == selected }.name
-            }
-            Text("Nur wenn jede Person eine einzelne Packung zum angegebenen Preis ohne Kundenkarte, App, Coupon, Mindestmenge oder andere Kaufbedingung erhalten kann, 'Für alle ohne Zusatzbedingungen' wählen. Händler, Betrag, Gültigkeit und Packungsbasis prüfen. Ungeklärte und bedingte Preise bleiben gespeichert, aber außerhalb des Standardvergleichs.")
+        Section("Preisbedingungen", "Geprüfte Menge und Preis allein bestätigen noch keinen allgemeinen Warenpreis.")
+        if (previous.isNotBlank()) Text("Bisherige Preisfassung: ${report.value.accessOf(previous).label}. Für eine neue Fassung erneut prüfen.")
+        WrappingChoices(PriceAccess.entries.map { it.label }, PriceAccess.valueOf(access).label, "c10_price_access_") { selected ->
+            access = PriceAccess.entries.single { it.label == selected }.name
         }
+        Text("Nur wenn jede Person eine einzelne Packung zum angegebenen Preis ohne Kundenkarte, App, Coupon, Mindestmenge oder andere Kaufbedingung erhalten kann, 'Für alle ohne Zusatzbedingungen' wählen. Händler, Betrag, Gültigkeit und Packungsbasis prüfen. Ungeklärte und bedingte Preise bleiben gespeichert, aber außerhalb des Standardvergleichs.")
         Text("Leere Mengen/Preise bleiben unbekannt. Alte Mengen und Katalog-Packungsgrößen sind keine automatische Bestätigung einer nutzbaren Kaufpackung. Neue Fassung ersetzt die alte für Vorschläge und erhält die Historie.")
         SaveButton("Preisfassung lokal speichern", blocked.value) {
             val key = operation.value; val prev = previous.takeIf(String::isNotEmpty); val v = version; val shop = merchant.takeIf(String::isNotBlank)
             val date = observed; val quantity = amount; val cents = price; val pack = whole; val verified = basis; val note = description.takeIf(String::isNotBlank)
             val first = validFrom.takeIf(String::isNotBlank); val last = validUntil.takeIf(String::isNotBlank); val accepted = priceChecked; val source = reason
-            val checkedAccess = if (c10) PriceAccess.valueOf(access) else PriceAccess.UNREVIEWED
+            val checkedAccess = PriceAccess.valueOf(access)
             model.save(key) { savePrice(key, PriceInput(v, shop, date, quantity.takeIf(String::isNotBlank)?.let(Amounts::parse),
                 cents.takeIf(String::isNotBlank)?.let(Money::parse), pack, verified, note, first, last, accepted, source, access = checkedAccess), prev) }
         }

@@ -26,15 +26,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import de.ernaehrung.demo.FitnessPrivacyActivity
 import de.ernaehrung.demo.data.fitness.*
 import de.ernaehrung.demo.data.local.*
-import de.ernaehrung.demo.ui.Action
-import de.ernaehrung.demo.ui.Panel
 import de.ernaehrung.demo.ui.c09.data.C10TaskDetails
-import de.ernaehrung.demo.ui.c09.design.GlassChoice
-import androidx.compose.ui.semantics.Role
-import androidx.compose.foundation.selection.selectableGroup
 import de.ernaehrung.demo.ui.Heading
-import de.ernaehrung.demo.ui.c09.LocalC09Enabled
-import de.ernaehrung.demo.ui.c09.design.GlassFilterChip
 import de.ernaehrung.demo.ui.c09.design.C12PrimaryButton
 import de.ernaehrung.demo.ui.c14.C14Segments
 import de.ernaehrung.demo.ui.c14.C14Tile
@@ -90,11 +83,11 @@ internal fun FitnessScreen(model: FitnessViewModel = rememberFitnessModel(), onO
     fun time(at: Long) = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm:ss z")
         .format(Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()))
     fun offset(seconds: Int?) = seconds?.let { ZoneOffset.ofTotalSeconds(it).id } ?: "unbekannt"
-    val c09 = LocalC09Enabled.current
+
     var tab by rememberSaveable { mutableStateOf("Körper") }
     var sourcesOpen by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().testTag("fitness_screen"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (c09 && !sourcesOnly && !sourcesOpen) {
+        if (!sourcesOnly && !sourcesOpen) {
             Heading("Körper & Bewegung")
             C14Segments(listOf("Körper", "Training", "Analyse"), tab) { tab = it }
             when (tab) {
@@ -108,19 +101,9 @@ internal fun FitnessScreen(model: FitnessViewModel = rememberFitnessModel(), onO
             }
             return@Column
         }
-        if (c09) {
-            Heading("Gesundheitsverbindung", "Samsung Health über Health Connect")
-            if (!sourcesOnly) C14Action("Körper & Bewegung") { sourcesOpen = false }
-        } else Text("Fitness · Samsung Health", style = MaterialTheme.typography.headlineSmall)
-        if (!c09) onOpenExtra?.let { open ->
-            OutlinedButton(open, modifier = Modifier.testTag("fitness_open_extra")) { Text("Puls, Energie, Distanz & weitere Gesundheitsdaten") }
-        }
-        if (!c09) onOpenBody?.let { open ->
-            BodyMeasurementSummary(open, onOpenBodyHistory)
-        }
-        if (!c09) onOpenEnergyCoverage?.let { open ->
-            OutlinedButton(open, Modifier.testTag("fitness_open_energy_coverage")) { Text("Datenlage für die Energieanalyse") }
-        }
+        Heading("Gesundheitsverbindung", "Samsung Health über Health Connect")
+        if (!sourcesOnly) C14Action("Körper & Bewegung") { sourcesOpen = false }
+
         C10TaskDetails("So funktioniert die Gesundheitsverbindung") {
             Text("Galaxy Watch 4 synchronisiert zunächst mit Samsung Health auf dem Smartphone. Dort müssen Schritte und Training für Health Connect freigegeben sein. Die Übernahme kann verzögert sein.")
         }
@@ -150,7 +133,7 @@ internal fun FitnessScreen(model: FitnessViewModel = rememberFitnessModel(), onO
         state.message?.let { Text(it, Modifier.testTag("fitness_message")) }
         if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         val cache = state.cache
-        if (c09 && cache == null) {
+        if ((cache == null)) {
             Text("Die lokale Kopie und ihre Freigabe sind noch nicht lesbar.")
             onOpenExtra?.let { C14Action("Weitere Gesundheitsdaten", onClick = it) }
             return@Column
@@ -163,11 +146,11 @@ internal fun FitnessScreen(model: FitnessViewModel = rememberFitnessModel(), onO
             }
             Button({ approved = false; model.connect() }, enabled = approved && !state.busy &&
                 !state.awaitingPermission && state.availability == FitnessHealthSource.Availability.AVAILABLE,
-                modifier = (if (c09) Modifier.fillMaxWidth() else Modifier).testTag("fitness_connect")) { Text(if (c09) "Verbinden & Daten übernehmen" else "Leserechte prüfen und Daten übernehmen") }
+                modifier = (Modifier.fillMaxWidth()).testTag("fitness_connect")) { Text("Verbinden & Daten übernehmen") }
         } else {
             Text("Automatische Übernahme beim Öffnen eingeschaltet. Nur Schritte und Trainings werden gelesen.")
             Button({ model.resync() }, enabled = !state.busy && !state.awaitingPermission,
-                modifier = (if (c09) Modifier.fillMaxWidth() else Modifier).testTag("fitness_resync")) { Text("Jetzt erneut synchronisieren") }
+                modifier = (Modifier.fillMaxWidth()).testTag("fitness_resync")) { Text("Jetzt erneut synchronisieren") }
             OutlinedButton({ model.stop() }, Modifier.testTag("fitness_stop")) { Text("Übernahme ausschalten") }
         }
         C10TaskDetails("Rechte & Datenschutz") {
@@ -192,11 +175,8 @@ internal fun FitnessScreen(model: FitnessViewModel = rememberFitnessModel(), onO
         val visible = cache?.records.orEmpty().filter { it.visible }
         Text("Gespeicherte Trainings: ${visible.count { it.kind == FitnessRecordKind.WORKOUT.name }} · Schrittintervalle: ${visible.count { it.kind == FitnessRecordKind.STEPS.name }}",
             Modifier.testTag("fitness_record_counts"))
-        if (!c09) onOpenTraining?.let { open ->
-            OutlinedButton(open, Modifier.testTag("fitness_open_training")) { Text("Trainingsjournal öffnen") }
-        }
-        if (!c09) nutritionContent?.invoke()
-        if (c09) onOpenExtra?.let { C14Action("Weitere Gesundheitsdaten", "Puls, Energie, Distanz und weitere Quellen", onClick = it) }
+
+        onOpenExtra?.let { C14Action("Weitere Gesundheitsdaten", "Puls, Energie, Distanz und weitere Quellen", onClick = it) }
         C10TaskDetails("Originale & Quellhistorie") {
             visible.take(shown).forEach { row ->
                 OutlinedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {

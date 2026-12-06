@@ -6,7 +6,6 @@ import de.ernaehrung.demo.data.integration.RetailerPolicy as Policy
 import de.ernaehrung.demo.data.integration.ExternalPriceBridge as Price
 import de.ernaehrung.demo.data.integration.ShoppingOfferGate as OfferGate
 import de.ernaehrung.demo.data.integration.ShoppingPriceComparisonGate as CompareGate
-import de.ernaehrung.demo.data.integration.ShoppingPurchaseSuggestionGate as SuggestGate
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import de.ernaehrung.demo.data.local.*
@@ -20,7 +19,6 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
 import de.ernaehrung.demo.data.integration.ShoppingNeedsKernel
-import de.ernaehrung.demo.data.integration.ShoppingPurchaseSuggestionGate
 
 /** Synthetic multi-module integration without retailer feeds, live user data or write side-effects from price previews. */
 @RunWith(RobolectricTestRunner::class)
@@ -381,14 +379,6 @@ class PaidPriceHostIntegrationTest {
                 ShoppingNeedsKernel.Quantity(10, "g", "NET", 1, true)))), listOf(7))
         assertEquals(10L, need.horizons.getValue(7).totals.single().quantityToBuy.toLong())
         val beforeOperations = dao.operationCount()
-        val suggestion = ShoppingPurchaseSuggestionGate.suggest(need, 7, LocalDate.parse(day),
-            OffsetDateTime.parse("2026-10-30T11:00:00Z"), emptyList(),
-            ShoppingPurchaseSuggestionGate.Budget(500, LocalDate.parse(day), LocalDate.parse(day).plusDays(6)),
-            mapOf("DRY" to 1000L))
-        assertEquals("REVIEW", suggestion.rows.single().status)
-        assertNull(suggestion.totalCheckoutCents)
-        assertTrue(suggestion.rows.single().lines.isEmpty())
-        assertTrue(suggestion.sideEffects.isEmpty())
         assertEquals(beforeOperations, dao.operationCount())
         assertEquals(1, dao.purchases().size)
         assertEquals(1, dao.allPaidPrices().size)
@@ -402,8 +392,7 @@ class PaidPriceHostIntegrationTest {
         assertEquals(1, dao.allPaidPrices().size) // Immutable audit retained, not a current offer.
     }
 
-
-    @Test fun authorizedPriceAlternativeAndShoppingProposalRemainReadOnlyAfterPaidReceipt() = runBlocking {
+    @Test fun authorizedPriceAlternativeRemainsReadOnlyAfterPaidReceipt() = runBlocking {
         // A positive synthetic cross-module chain. Trust registries are supplied by
         // the test host, not by a feed; this does not enable a real retailer.
         val version = tofu()
@@ -463,7 +452,7 @@ class PaidPriceHostIntegrationTest {
         }
         val target = observed("synthetic-target", 250)
         val cheaper = observed("synthetic-cheaper", 100, 25)
-        val beforeProposals = dao.operationCount()
+        val beforeComparison = dao.operationCount()
         val comparison = CompareGate.compare(target, listOf(cheaper),
             permissions = rights, stores = stores, articles = articles)
         assertTrue(comparison.targetEligible)
@@ -472,48 +461,7 @@ class PaidPriceHostIntegrationTest {
         assertTrue(comparison.signals.signals.contains("RED_SAME_BIO_CHEAPER"))
         assertFalse(comparison.marketWideBestPriceProven)
 
-        val needs = ShoppingNeedsKernel.project(ShoppingNeedsKernel.Snapshot(
-            day, emptyList(), listOf(ShoppingNeedsKernel.Demand(
-                "synthetic-need", "tofu", "2026-10-31",
-                ShoppingNeedsKernel.Quantity(10, "g", "NET", 1, true)))),
-            listOf(7))
-        val pack = SuggestGate.Offer(cheaper, shelfLifeDays = 5,
-            storageClass = "DRY", packageVolumeMl = 100)
-        fun propose(
-            offer: SuggestGate.Offer = pack,
-            permissions: Price.DisplayPermissionRegistry = rights,
-            storeRegistry: OfferGate.ConfirmedStoreRegistry = stores,
-            articleRegistry: CompareGate.ConfirmedArticleRegistry = articles
-        ) = SuggestGate.suggest(needs, 7, shoppingDay, cutoff, listOf(offer),
-            SuggestGate.Budget(500, shoppingDay, shoppingDay.plusDays(6)),
-            mapOf("DRY" to 1000L), permissions, storeRegistry, articleRegistry)
-        val positive = propose()
-        assertEquals("FEASIBLE_NOT_PURCHASED", positive.rows.single().status)
-        assertEquals("synthetic-cheaper", positive.rows.single().lines.single().observationId)
-        assertEquals(java.math.BigInteger.valueOf(100), positive.totalMerchandiseCents)
-        assertEquals(java.math.BigInteger.valueOf(125), positive.totalCheckoutCents)
-        assertEquals(java.math.BigInteger.valueOf(375), positive.budgetRemainingCents)
-        assertTrue(positive.sideEffects.isEmpty())
-        assertFalse(positive.marketWideBestPriceProven)
-
-        // Independent gates: source permission, canonical store, product version,
-        // null deposit, future observation and a different physical store.
-        assertEquals("REVIEW", propose(permissions = Price.denyAll).rows.single().status)
-        assertNull(propose(permissions = Price.denyAll).totalCheckoutCents)
-        assertEquals("REVIEW",
-            propose(storeRegistry = OfferGate.denyAllStores).rows.single().status)
-        assertEquals("REVIEW",
-            propose(articleRegistry = CompareGate.denyAllArticles).rows.single().status)
-        assertNull(propose(offer = pack.copy(input = cheaper.copy(
-            candidate = cheaper.candidate.copy(depositCents = null)))).totalCheckoutCents)
-        assertNull(propose(offer = pack.copy(input = cheaper.copy(
-            candidate = cheaper.candidate.copy(observedAt = cutoff.plusMinutes(1)))))
-            .totalCheckoutCents)
-        assertNull(propose(offer = pack.copy(input = cheaper.copy(
-            request = cheaper.request.copy(storeId = "unconfirmed-store"),
-            candidate = cheaper.candidate.copy(storeId = "unconfirmed-store"))))
-            .totalCheckoutCents)
-        assertEquals(beforeProposals, dao.operationCount())
+        assertEquals(beforeComparison, dao.operationCount())
         assertEquals(1, dao.purchases().size)
         assertEquals(1, dao.allPaidPrices().size)
         assertTrue(dao.prices().isEmpty())
@@ -526,9 +474,8 @@ class PaidPriceHostIntegrationTest {
                 Instant.parse("2026-10-30T12:00:00Z").toEpochMilli()))
         assertTrue(afterReversal.references.isEmpty())
         assertEquals(1, dao.allPaidPrices().size) // Tombstone keeps the audit.
-        assertEquals(beforeProposals + 1, dao.operationCount())
+        assertEquals(beforeComparison + 1, dao.operationCount())
     }
-
 
     @Test fun paidPriceOperationAndObservationShareOneClockInstantAcrossMidnight() = runBlocking {
         val version = tofu()

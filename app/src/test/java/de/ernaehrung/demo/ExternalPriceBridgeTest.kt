@@ -2,9 +2,6 @@ package de.ernaehrung.demo
 
 import de.ernaehrung.demo.data.integration.ExternalPriceBridge as Gate
 import de.ernaehrung.demo.data.integration.RetailerPolicy as Policy
-import de.ernaehrung.demo.data.integration.ReadOnlyExternalPricePort
-import de.ernaehrung.demo.data.integration.ExternalPriceCandidateSupplier
-import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import java.time.LocalDate
@@ -105,17 +102,6 @@ class ExternalPriceBridgeTest {
         val out = Gate.project(request(), List(257) { candidate().copy(observationId = "obs-$it") }, permitted)
         assertTrue(out.visible.isEmpty()); assertTrue(out.gaps.contains(Gate.Gap.LIMIT_EXCEEDED))
     }
-    @Test fun supplierIsNotInvokedForDisallowedTargetedQueriesOrPrivateHistory() = runBlocking {
-        var calls = 0
-        val port = ReadOnlyExternalPricePort(ExternalPriceCandidateSupplier { calls++; listOf(candidate()) }, permitted)
-        val blocked = port.preview(request(Policy.Retailer.PENNY, Policy.Capability.TARGETED_PRODUCT_PRICE_QUERY))
-        assertTrue(blocked.gaps.contains(Gate.Gap.UNSUPPORTED_CAPABILITY))
-        val privateHistory = port.preview(request(usage = Gate.UsageContext.PRIVATE_USER_HISTORY))
-        assertTrue(privateHistory.gaps.contains(Gate.Gap.NON_DISPLAY_CONTEXT))
-        assertEquals(0, calls)
-        val allowed = port.preview(request())
-        assertEquals(1, allowed.visible.size); assertEquals(1, calls)
-    }
     @Test fun adr018CatalogDiscoveryIsNotAPriceObservationEvenWithMockRights() {
         val catalog = Policy.Capability.PUBLISHED_OFFER_CATALOG_DISCOVERY
         val permitted = Gate.DisplayPermissionRegistry { _, _, _, _ -> true }
@@ -128,47 +114,4 @@ class ExternalPriceBridgeTest {
         assertEquals(setOf(Gate.Gap.UNSUPPORTED_CAPABILITY), forbidden.gaps)
         assertTrue(forbidden.visible.isEmpty())
     }
-
-    @Test fun catalogAndForbiddenTargetedRequestsNeverInvokePriceSupplier() = runBlocking {
-        var calls = 0
-        val port = ReadOnlyExternalPricePort(ExternalPriceCandidateSupplier {
-            calls++
-            listOf(candidate())
-        }, Gate.DisplayPermissionRegistry { _, _, _, _ -> true })
-        val catalog = Policy.Capability.PUBLISHED_OFFER_CATALOG_DISCOVERY
-        assertEquals(setOf(Gate.Gap.NON_PRICE_CAPABILITY),
-            port.preview(request(Policy.Retailer.LIDL, catalog)).gaps)
-        assertEquals(setOf(Gate.Gap.UNSUPPORTED_CAPABILITY),
-            port.preview(request(Policy.Retailer.EDEKA, catalog)).gaps)
-        assertEquals(setOf(Gate.Gap.UNSUPPORTED_CAPABILITY),
-            port.preview(request(Policy.Retailer.NETTO_MD, Policy.Capability.TARGETED_PRODUCT_PRICE_QUERY)).gaps)
-        assertEquals(0, calls)
-    }
-
-    @Test fun supplierOutageIsExplicitlyIncompleteAndDoesNotExposeFeedClaims() = runBlocking {
-        var calls = 0
-        val port = ReadOnlyExternalPricePort(ExternalPriceCandidateSupplier {
-            calls++
-            throw IllegalStateException("provider offline")
-        }, permitted)
-        val result = port.preview(request())
-        assertEquals(1, calls)
-        assertTrue(result.visible.isEmpty())
-        assertTrue(result.incomplete)
-        assertEquals(setOf(Gate.Gap.SUPPLIER_UNAVAILABLE), result.gaps)
-        assertFalse(result.marketWideBestPriceProven)
-    }
-
-    @Test fun supplierCancellationPropagatesInsteadOfMasqueradingAsOutage() = runBlocking {
-        val port = ReadOnlyExternalPricePort(ExternalPriceCandidateSupplier {
-            throw java.util.concurrent.CancellationException("cancelled")
-        }, permitted)
-        try {
-            port.preview(request())
-            fail("cancellation must propagate")
-        } catch (expected: java.util.concurrent.CancellationException) {
-            assertEquals("cancelled", expected.message)
-        }
-    }
-
 }

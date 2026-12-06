@@ -42,7 +42,6 @@ class SyntheticPersistenceInstrumentation : AndroidJUnitRunner() {
             "de.ernaehrung.demo.VisualShoppingBudgetUnresolvedOnDeviceTest", "de.ernaehrung.demo.VisualDataQualityHandoffOnDeviceTest",
             "de.ernaehrung.demo.VisualRecipePieceReviewOnDeviceTest",
             "de.ernaehrung.demo.VisualTimedFefoMealOnDeviceTest",
-            "de.ernaehrung.demo.VisualWorkspaceHomeTasksOnDeviceTest",
             "de.ernaehrung.demo.VisualBarcodeHistoryOnDeviceTest",
             "de.ernaehrung.demo.VisualUnidentifiedMealOnDeviceTest")
         if (request.getString("eg_live_source") == "true") {

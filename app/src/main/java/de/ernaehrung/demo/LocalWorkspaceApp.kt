@@ -7,7 +7,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -24,12 +23,9 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.Color
-import de.ernaehrung.demo.ui.c09.LocalC09Enabled
 import de.ernaehrung.demo.ui.c09.C09MealContext
 import de.ernaehrung.demo.ui.c09.design.*
 import de.ernaehrung.demo.ui.c09.recipes.c09FinderStock
@@ -48,7 +44,6 @@ import java.math.BigInteger
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -75,8 +70,6 @@ import de.ernaehrung.demo.ui.screens.DataQualityScreen
 import de.ernaehrung.demo.ui.screens.BatchReviewScreen
 import de.ernaehrung.demo.ui.screens.BackupScreen
 import de.ernaehrung.demo.ui.screens.StorageCapacityScreen
-import de.ernaehrung.demo.ui.screens.PersonalRestrictionScreen
-import de.ernaehrung.demo.ui.screens.C11RecipePreferenceScreen
 import de.ernaehrung.demo.ui.screens.NutritionGoalScreen
 import de.ernaehrung.demo.ui.screens.LiveOffersScreen
 import de.ernaehrung.demo.data.local.DataQualityTarget
@@ -87,13 +80,7 @@ private enum class WorkspacePage(val title: String, val section: String? = null)
     PLAN("Planung", "Planung"), MORE("Mehr"), CATALOG("Katalog", "Katalog"), STORAGE_CAPACITY("Lagerorte & Kapazität"), NUTRITION_GOALS("Persönliche Ernährungsziele"), PERSONAL_RESTRICTIONS("Persönliche Ausschlüsse"), RECIPE_PREFERENCES("Vorlieben & Unverträglichkeiten"),
     RECIPES("Rezepte", "Küche"), KITCHEN("Rezepte & Küche", "Küche"), FINDER("Mahlzeit finden", "Küche"), SHOPPING("Einkaufsvorschläge", "Einkauf"), OFFERS("Angebote & Preisvergleich"),
     PURCHASES("Bezahlte Käufe", "Käufe"), NUTRITION("Ernährung", "Ernährung"), HISTORY("Chronik", "Chronik"), FITNESS("Körper & Bewegung"), FITNESS_SOURCES("Gesundheitsverbindung"), HEALTH_EXTRA("Weitere Gesundheitsdaten"), WORKOUT_SOURCE("Trainingszeitfenster"), BODY("Körpermessungen"), BODY_MANAGE("Messhistorie"), BODY_RAW("Körperverlauf"), ENERGY_COVERAGE("Datenlage für die Energieanalyse"), TRAINING("Trainingsjournal"), QUALITY("Datenqualität"), BATCH_REVIEW("Chargenangaben"), BACKUP("Daten & Sicherungen"), APP_DATA("App & Daten");
-    val tab get() = when (this) {
-        HOME, NUTRITION -> HOME
-        STOCK, CATALOG, BATCH_REVIEW, STORAGE_CAPACITY -> STOCK
-        SCAN -> SCAN
-        PLAN -> PLAN
-        else -> MORE
-    }
+
 }
 
 private val c09Tabs = listOf(WorkspacePage.HOME, WorkspacePage.STOCK, WorkspacePage.PLAN, WorkspacePage.SHOPPING, WorkspacePage.MORE)
@@ -118,13 +105,11 @@ private const val FINDER_ROUTE = "FINDER/{day}/{portions}?focus={focus}"
 private const val OFFERS_ROUTE = "OFFERS?need={need}"
 private const val KITCHEN_ROUTE = "KITCHEN?version={version}&position={position}"
 
-/** The default application uses one real Room-backed model across all sections.
- * The immutable design tour remains an explicit opt-in, outside this data flow.
- */
+/** One Room-backed model shared across all workspace sections. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LocalWorkspaceApp() {
-    val c09 = LocalC09Enabled.current
+
     val model = rememberLocalDataViewModel()
     val nav = rememberNavController()
     val planner = remember { C13PlannerSession() }
@@ -139,8 +124,8 @@ fun LocalWorkspaceApp() {
     val pageName = entry?.destination?.route?.substringBefore('/')?.substringBefore('?')
     val current = WorkspacePage.entries.firstOrNull { it.name == pageName } ?: WorkspacePage.HOME
     var initializedC09Range by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(c09) {
-        if (c09 && !initializedC09Range) {
+    LaunchedEffect(Unit) {
+        if (!initializedC09Range) {
             val today = AppCalendar.today()
             // Change the legacy initial week only in a pristine candidate.
             // Never replace a date already provided by an explicit meal task.
@@ -179,10 +164,10 @@ fun LocalWorkspaceApp() {
     }
     fun navigateTask(route: String) {
         nav.navigate(route) { launchSingleTop = true }
-        if (c09) nav.currentBackStackEntry?.savedStateHandle?.set("task-link", true)
+        nav.currentBackStackEntry?.savedStateHandle?.set("task-link", true)
     }
     fun go(page: WorkspacePage) {
-        if (!c09) { nav.navigate(page.name) { launchSingleTop = true }; return }
+
         when(page) {
             WorkspacePage.RECIPES, WorkspacePage.FINDER -> { planner.tab="Rezepte";selectTab(WorkspacePage.PLAN);return }
             WorkspacePage.KITCHEN -> { planner.tab="Rezepte";planner.request="prepared";selectTab(WorkspacePage.PLAN);return }
@@ -213,10 +198,10 @@ fun LocalWorkspaceApp() {
         navigateTask(route)
     }
     fun openScanner(receipt: Boolean) {
-        if(receipt && c09) {
+        if(receipt) {
             shopper.request="scan";selectTab(WorkspacePage.SHOPPING)
         }else {
-            recognitionMode.value = if (receipt) "Bon & OCR" else "Barcode & Produkt"
+            recognitionMode.value = "Barcode & Produkt"
             go(WorkspacePage.SCAN)
         }
     }
@@ -226,8 +211,7 @@ fun LocalWorkspaceApp() {
         selectTab(WorkspacePage.PLAN)
     }
     fun openOffers(versionId: String?) {
-        if(c09){shopper.offerVersion=versionId;shopper.request="offers";selectTab(WorkspacePage.SHOPPING)}
-        else navigateTask(versionId?.let { "OFFERS?need=${Uri.encode(it)}" } ?: "OFFERS")
+        shopper.offerVersion=versionId;shopper.request="offers";selectTab(WorkspacePage.SHOPPING)
     }
     fun openPlanAfterSave(context: C09MealContext) {
         // The finder has already saved a confirmed PlanInput. Return to the
@@ -245,78 +229,55 @@ fun LocalWorkspaceApp() {
         navigateTask(listOf(WorkspacePage.WORKOUT_SOURCE.name, Uri.encode(target.sourcePackage),
             Uri.encode(target.externalId), target.revision.toString(), target.fingerprint).joinToString("/"))
     }
-    val tabs = listOf(WorkspacePage.HOME, WorkspacePage.STOCK, WorkspacePage.SCAN, WorkspacePage.PLAN, WorkspacePage.MORE)
-    val icons: List<ImageVector> = listOf(Icons.Outlined.Home, Icons.Outlined.Inventory2,
-        Icons.Outlined.QrCodeScanner, Icons.Outlined.CalendarMonth, Icons.Outlined.MoreHoriz)
-    val c09Icons = listOf(Icons.Filled.Home, Icons.Filled.Inventory2, Icons.Filled.CalendarToday, Icons.Filled.ShoppingCart, Icons.Filled.MoreHoriz)
     val c09Labels = listOf("Start", "Bestände", "Planung", "Einkauf", "Mehr")
     val activeC09 = entry?.destination?.hierarchy?.firstOrNull { it.route?.endsWith("_graph") == true }
         ?.route?.removeSuffix("_graph")?.let { name -> c09Tabs.firstOrNull { it.name == name } } ?: WorkspacePage.HOME
     val taskBack = entry?.savedStateHandle?.getStateFlow("task-link", false)?.collectAsState()?.value == true
-    Scaffold(containerColor = if (c09) Color.Transparent else Warm,
-        modifier = (if (c09) Modifier.background(C12Background) else Modifier).imePadding(), topBar = {
-        if (c09 && current in setOf(WorkspacePage.PLAN, WorkspacePage.SHOPPING, WorkspacePage.STOCK)) Column(Modifier.fillMaxWidth()
+    Scaffold(containerColor = Color.Transparent,
+        modifier = (Modifier.background(C12Background)).imePadding(), topBar = {
+        if ((current in setOf(WorkspacePage.PLAN, WorkspacePage.SHOPPING, WorkspacePage.STOCK))) Column(Modifier.fillMaxWidth()
             .statusBarsPadding().padding(horizontal = 16.dp, vertical = 5.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(when(current){WorkspacePage.SHOPPING->"Einkauf";WorkspacePage.STOCK->"Bestände";else->"Planung"}, Modifier.weight(1f), color = C12Ink, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
             }
-        } else if(c09 && current in setOf(WorkspacePage.RECIPE_PREFERENCES,WorkspacePage.PERSONAL_RESTRICTIONS)) {
+        } else if((current in setOf(WorkspacePage.RECIPE_PREFERENCES,WorkspacePage.PERSONAL_RESTRICTIONS))) {
             Row(Modifier.fillMaxWidth().statusBarsPadding().padding(12.dp),verticalAlignment=Alignment.CenterVertically){
                 IconButton({if(!nav.popBackStack())selectTab(WorkspacePage.MORE)}){Icon(Icons.AutoMirrored.Outlined.ArrowBack,"Zurück",tint=C12Forest)}
                 Text("Vorlieben", Modifier.weight(1f),style=MaterialTheme.typography.headlineMedium,fontWeight=FontWeight.Bold,color=C12Ink)
             }
-        } else if (c09) Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp, vertical = 2.dp),
+        } else Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically) {
             if (taskBack || current !in c09Tabs) IconButton(
                 { if (!nav.popBackStack()) go(WorkspacePage.HOME) }, Modifier.testTag("workspace_back")
             ) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Zurück", tint = C12Forest) }
             Spacer(Modifier.weight(1f))
-        } else Column {
-            CenterAlignedTopAppBar(title = { Text("Ernährungsgedächtnis") }, navigationIcon = {
-                if (current != WorkspacePage.HOME) IconButton({ if (!nav.popBackStack()) go(WorkspacePage.HOME) },
-                    Modifier.testTag("workspace_back")) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Zurück") }
-            }, colors = TopAppBarDefaults.centerAlignedTopAppBarColors(containerColor = if (c09) Color.Transparent else Warm))
-            Text(if (c09) "UX-Kandidat · lokale Testdaten" else "Entwicklungsversion · lokale Testdaten", Modifier.padding(horizontal = 18.dp, vertical = 4.dp),
-                style = MaterialTheme.typography.labelSmall, color = Forest)
         }
     }, bottomBar = {
-        if (c09) {
-            val finderIcons = listOf(Icons.Outlined.Home, Icons.Outlined.Inventory2, Icons.Outlined.CalendarToday,
-                Icons.Outlined.ShoppingCart, Icons.Outlined.MoreHoriz)
-            C12FinderNavigation(c09Tabs.mapIndexed { i, page ->
-                C09NavItem(page.name, c09Labels[i], finderIcons[i], activeC09 == page, "workspace_tab_${page.name}")
-            }) { tab -> selectTab(WorkspacePage.valueOf(tab)) }
-        } else NavigationBar {
-            tabs.forEachIndexed { index, page ->
-                NavigationBarItem(selected = current.tab == page, onClick = {
-                    nav.navigate(page.name) {
-                        popUpTo(nav.graph.findStartDestination().id)
-                        launchSingleTop = true
-                    }
-                }, icon = { Icon(icons[index], null) }, label = { Text(page.title) },
-                    modifier = Modifier.testTag("workspace_tab_${page.name}"))
-            }
-        }
+        val finderIcons = listOf(Icons.Outlined.Home, Icons.Outlined.Inventory2, Icons.Outlined.CalendarToday,
+            Icons.Outlined.ShoppingCart, Icons.Outlined.MoreHoriz)
+        C12FinderNavigation(c09Tabs.mapIndexed { i, page ->
+            C09NavItem(page.name, c09Labels[i], finderIcons[i], activeC09 == page, "workspace_tab_${page.name}")
+        }) { tab -> selectTab(WorkspacePage.valueOf(tab)) }
     }) { padding ->
-        NavHost(nav, startDestination = if (c09) WorkspacePage.HOME.graphRoute else WorkspacePage.HOME.name, modifier = Modifier.padding(padding).clipToBounds()) {
+        NavHost(nav, startDestination = WorkspacePage.HOME.graphRoute, modifier = Modifier.padding(padding).clipToBounds()) {
             fun NavGraphBuilder.register(page: WorkspacePage) {
                 val route = when (page) {
                     WorkspacePage.WORKOUT_SOURCE -> WORKOUT_SOURCE_ROUTE
-                    WorkspacePage.SCAN -> if (c09) STOCK_SCAN_ROUTE else page.name
-                    WorkspacePage.CATALOG -> if (c09) CATALOG_ROUTE else page.name
-                    WorkspacePage.BATCH_REVIEW -> if (c09) BATCH_REVIEW_ROUTE else page.name
-                    WorkspacePage.HISTORY -> if (c09) HISTORY_ROUTE else page.name
-                    WorkspacePage.STORAGE_CAPACITY -> if (c09) STORAGE_CAPACITY_ROUTE else page.name
+                    WorkspacePage.SCAN -> STOCK_SCAN_ROUTE
+                    WorkspacePage.CATALOG -> CATALOG_ROUTE
+                    WorkspacePage.BATCH_REVIEW -> BATCH_REVIEW_ROUTE
+                    WorkspacePage.HISTORY -> HISTORY_ROUTE
+                    WorkspacePage.STORAGE_CAPACITY -> STORAGE_CAPACITY_ROUTE
                     WorkspacePage.KITCHEN -> KITCHEN_ROUTE
                     WorkspacePage.FINDER -> FINDER_ROUTE
                     WorkspacePage.OFFERS -> OFFERS_ROUTE
                     else -> page.name
                 }
                 val arguments = when (page) {
-                    WorkspacePage.SCAN -> if (c09) listOf(navArgument("mode") { type = NavType.StringType; defaultValue = "Barcode & Produkt" }) else emptyList()
-                    WorkspacePage.CATALOG -> if (c09) listOf(navArgument("query") { type = NavType.StringType; defaultValue = "" }) else emptyList()
-                    WorkspacePage.HISTORY, WorkspacePage.BATCH_REVIEW -> if (c09) listOf(navArgument("batch") { type = NavType.StringType; nullable = true; defaultValue = null }) else emptyList()
-                    WorkspacePage.STORAGE_CAPACITY -> if (c09) listOf(navArgument("location") { type = NavType.StringType; nullable = true; defaultValue = null }) else emptyList()
+                    WorkspacePage.SCAN -> listOf(navArgument("mode") { type = NavType.StringType; defaultValue = "Barcode & Produkt" })
+                    WorkspacePage.CATALOG -> listOf(navArgument("query") { type = NavType.StringType; defaultValue = "" })
+                    WorkspacePage.HISTORY, WorkspacePage.BATCH_REVIEW -> listOf(navArgument("batch") { type = NavType.StringType; nullable = true; defaultValue = null })
+                    WorkspacePage.STORAGE_CAPACITY -> listOf(navArgument("location") { type = NavType.StringType; nullable = true; defaultValue = null })
                     WorkspacePage.FINDER -> listOf(navArgument("day") { type = NavType.StringType }, navArgument("portions") { type = NavType.LongType }, navArgument("focus") { type = NavType.StringType; nullable = true; defaultValue = null })
                     WorkspacePage.OFFERS -> listOf(navArgument("need") { type = NavType.StringType; nullable = true; defaultValue = null })
                     WorkspacePage.KITCHEN -> listOf(
@@ -338,32 +299,28 @@ fun LocalWorkspaceApp() {
                 val entryRecognitionMode = rememberSaveable { mutableStateOf(initialMode) }
                 val content: @Composable ColumnScope.() -> Unit = {
                     if (page.section != null) {
-                        if (!c09 && page == WorkspacePage.SHOPPING) Action("Aktuelle Angebote & Preisvergleich", true,
-                            "shopping_open_live_offers") { go(WorkspacePage.OFFERS) }
-                        if (!c09 && page == WorkspacePage.NUTRITION) Action("Persönliche Zielbereiche verwalten", true,
-                            "nutrition_open_goals") { go(WorkspacePage.NUTRITION_GOALS) }
                         LocalDataContent(model, page.section, initialRecognitionMode = initialMode, showSectionNavigation = false,
-                            onOpenPurchases = { go(WorkspacePage.PURCHASES) }, initialCatalogQuery = if (c09) destination.arguments?.getString("query").orEmpty() else catalogFilter,
+                            onOpenPurchases = { go(WorkspacePage.PURCHASES) }, initialCatalogQuery = destination.arguments?.getString("query").orEmpty(),
                             onOpenBatchReview = { selectedBatch = it; go(WorkspacePage.BATCH_REVIEW) },
                             onOpenStorageCapacity = { selectedStorageLocation = it; go(WorkspacePage.STORAGE_CAPACITY) },
-                            recognitionModeState = if (c09) entryRecognitionMode else recognitionMode,onOpenPlanning = { go(WorkspacePage.PLAN) },
+                            recognitionModeState = entryRecognitionMode,onOpenPlanning = { go(WorkspacePage.PLAN) },
                             onOpenShopping = { go(WorkspacePage.SHOPPING) },
                             onOpenStockHistory = { selectedHistoryBatch = it; go(WorkspacePage.HISTORY) },
-                            initialHistoryBatchId = if (c09) destination.arguments?.getString("batch") else selectedHistoryBatch,
+                            initialHistoryBatchId = destination.arguments?.getString("batch"),
                             initialIngredient = destination.arguments?.getString("version")?.let { version ->
                                 RecipeIngredientTarget(version, requireNotNull(destination.arguments).getInt("position"))
                             },
                             c09MealContext = if (page == WorkspacePage.FINDER) destination.arguments?.let { args ->
                                 C09MealContext(requireNotNull(args.getString("day")), args.getLong("portions"), args.getString("focus"))
                             } else null,
-                            onFindMeal = if (c09) ::findMeal else null,
-                            onPlanRecipeWithContext = if (c09) ({ _: String, context: C09MealContext -> openPlanAfterSave(context) }) else null,
-                            onPlanPreparedWithContext = if (c09) ({ _: String, context: C09MealContext -> openPlanAfterSave(context) }) else null,
-                            onFindRecipe = if (c09) ({ id: String -> findMeal(C09MealContext(AppCalendar.today().toString(), productVersionId = id)) }) else null,
-                            onOpenScanner = if (c09) ({ openScanner(page == WorkspacePage.SHOPPING) }) else null,
-                            onOpenOffers = if (c09) ::openOffers else null,
-                            onOpenKitchen = if (c09) ({ go(WorkspacePage.KITCHEN) }) else null,
-                            c09KitchenStart = c09 && page == WorkspacePage.KITCHEN && destination.arguments?.getString("version") == null)
+                            onFindMeal = ::findMeal,
+                            onPlanRecipeWithContext = ({ _: String, context: C09MealContext -> openPlanAfterSave(context) }),
+                            onPlanPreparedWithContext = ({ _: String, context: C09MealContext -> openPlanAfterSave(context) }),
+                            onFindRecipe = ({ id: String -> findMeal(C09MealContext(AppCalendar.today().toString(), productVersionId = id)) }),
+                            onOpenScanner = ({ openScanner(page == WorkspacePage.SHOPPING) }),
+                            onOpenOffers = ::openOffers,
+                            onOpenKitchen = ({ go(WorkspacePage.KITCHEN) }),
+                            c09KitchenStart = (page == WorkspacePage.KITCHEN) && destination.arguments?.getString("version") == null)
                     } else if (page == WorkspacePage.FITNESS || page == WorkspacePage.FITNESS_SOURCES) {
                         val daily by model.daily.collectAsStateWithLifecycle()
                         val requestedDay by model.selectedDay.collectAsStateWithLifecycle()
@@ -397,21 +354,21 @@ fun LocalWorkspaceApp() {
                     } else if (page == WorkspacePage.ENERGY_COVERAGE) {
                         FitnessEnergyCoverageScreen(onOpenDiary = { day -> model.showDay(day); go(WorkspacePage.NUTRITION) })
                     } else if (page == WorkspacePage.BODY_RAW) {
-                        BodyRawHistoryScreen(onOpenEditor = { go(if (c09) WorkspacePage.BODY_MANAGE else WorkspacePage.BODY) },
+                        BodyRawHistoryScreen(onOpenEditor = { go(WorkspacePage.BODY_MANAGE) },
                             onOpenHealthExtra = { go(WorkspacePage.HEALTH_EXTRA) })
                     } else if (page == WorkspacePage.TRAINING) {
-                        TrainingJournalScreen(onOpenFitness = { go(if (c09) WorkspacePage.FITNESS_SOURCES else WorkspacePage.FITNESS) }, onOpenExtra = { go(WorkspacePage.HEALTH_EXTRA) },
+                        TrainingJournalScreen(onOpenFitness = { go(WorkspacePage.FITNESS_SOURCES) }, onOpenExtra = { go(WorkspacePage.HEALTH_EXTRA) },
                             onOpenSourceWindow = ::openSourceWindow)
                     } else if (page == WorkspacePage.BATCH_REVIEW) {
-                        BatchReviewScreen(if (c09) destination.arguments?.getString("batch").orEmpty() else selectedBatch)
+                        BatchReviewScreen(destination.arguments?.getString("batch").orEmpty())
                     } else if (page == WorkspacePage.BACKUP) {
                         BackupScreen()
                     } else if (page == WorkspacePage.STORAGE_CAPACITY) {
-                        StorageCapacityScreen(if (c09) destination.arguments?.getString("location") else selectedStorageLocation, onCreateLocation = { go(WorkspacePage.STOCK) })
+                        StorageCapacityScreen(destination.arguments?.getString("location"), onCreateLocation = { go(WorkspacePage.STOCK) })
                     } else if (page == WorkspacePage.RECIPE_PREFERENCES) {
-                        if(c09)EGPreferences(model) else C11RecipePreferenceScreen(onOpenRestrictions = { go(WorkspacePage.PERSONAL_RESTRICTIONS) })
+                        EGPreferences(model)
                     } else if (page == WorkspacePage.PERSONAL_RESTRICTIONS) {
-                        if(c09)EGPreferences(model,"Ausschlüsse") else PersonalRestrictionScreen(model)
+                        EGPreferences(model,"Ausschlüsse")
                     } else if (page == WorkspacePage.NUTRITION_GOALS) {
                         NutritionGoalScreen()
                     } else if (page == WorkspacePage.QUALITY) {
@@ -420,7 +377,7 @@ fun LocalWorkspaceApp() {
                                 DataQualityTarget.CATALOG -> { catalogFilter = issue.argument.orEmpty(); go(WorkspacePage.CATALOG) }
                                 DataQualityTarget.ALIASES -> { recognitionMode.value = "Aliase"; go(WorkspacePage.SCAN) }
                                 DataQualityTarget.SCAN -> {
-                                    if(c09)shopper.scanId=issue.argument else issue.argument?.let(model::showReceiptReview)
+                                    shopper.scanId=issue.argument
                                     openScanner(true)
                                 }
                                 DataQualityTarget.PURCHASES -> go(WorkspacePage.PURCHASES)
@@ -433,19 +390,12 @@ fun LocalWorkspaceApp() {
                                 }
                                 DataQualityTarget.KITCHEN -> {
                                     val target = requireNotNull(issue.ingredient)
-                                    if(c09){planner.tab="Rezepte";planner.editVersion=target.recipeVersionId;planner.request="edit";selectTab(WorkspacePage.PLAN)}
-                                    else navigateTask("KITCHEN?version=${Uri.encode(target.recipeVersionId)}&position=${target.position}")
+                                    planner.tab="Rezepte";planner.editVersion=target.recipeVersionId;planner.request="edit";selectTab(WorkspacePage.PLAN)
                                 }
                             }
                         }
                     } else if (page == WorkspacePage.MORE) {
-                        if (c09) ConnectedMoreMenu(::go) else {
-                            Heading("Deine Arbeitsbereiche", "Alle Einträge bleiben lokal auf diesem Gerät.")
-                            WorkspaceMoreMenu(onOpen = { target ->
-                                if (target == WorkspacePage.HISTORY) selectedHistoryBatch = null
-                                go(target)
-                            })
-                        }
+                        ConnectedMoreMenu(::go)
                     } else if (page == WorkspacePage.APP_DATA) {
                         ConnectedAppDataMenu(onOpen = { target ->
                             if (target == WorkspacePage.HISTORY) selectedHistoryBatch = null
@@ -453,56 +403,37 @@ fun LocalWorkspaceApp() {
                             if (target == WorkspacePage.STORAGE_CAPACITY) selectedStorageLocation = null
                             go(target)
                         })
-                    } else if (c09) {
-                        ConnectedHome(model, onOpen = ::go, onFind = ::findMeal, onScan = ::openScanner)
                     } else {
-                        val state by model.state.collectAsStateWithLifecycle()
-                        val daily by model.daily.collectAsStateWithLifecycle()
-                        Heading("Dein Alltag. Im Blick.", "Deine tatsächlich erfassten Daten")
-                        state.error?.let { Hint(it) }
-                        daily.error?.let { Hint(it) }
-                        WorkspaceHomeSummary(state, daily)
-                        WorkspaceHomeTasks(model, onPlanning = { go(WorkspacePage.PLAN) }, onReceipts = { scanId ->
-                            model.showReceiptReview(scanId.orEmpty())
-                            openScanner(true)
-                        })
-                        listOf(WorkspacePage.NUTRITION, WorkspacePage.FITNESS, WorkspacePage.STOCK, WorkspacePage.SCAN,
-                            WorkspacePage.KITCHEN, WorkspacePage.PLAN, WorkspacePage.SHOPPING,
-                            WorkspacePage.PURCHASES, WorkspacePage.CATALOG, WorkspacePage.QUALITY).forEach { target ->
-                            Action(target.title, true, "workspace_go_${target.name}") { go(target) }
-                        }
-                        Hint("Nur Testdaten eingeben. Sie bleiben nach Neustart erhalten. Vorschläge und Pläne sind keine Einkäufe oder Verzehre.", Sage)
+                        ConnectedHome(model, onOpen = ::go, onFind = ::findMeal, onScan = ::openScanner)
                     }
                 }
-                if (c09 && page == WorkspacePage.PLAN) {
+                if (page == WorkspacePage.PLAN) {
                     C13PlanningScreen(model, planner, sharedOffers, { shopper.tab="Liste";selectTab(WorkspacePage.SHOPPING) },
                         { go(WorkspacePage.RECIPE_PREFERENCES) })
-                } else if (c09 && page == WorkspacePage.STOCK) {
+                } else if (page == WorkspacePage.STOCK) {
                     EGStockScreen(model,stock,
                         { id -> findMeal(C09MealContext(AppCalendar.today().toString(),productVersionId=id)) },
                         { shopper.tab="Liste";selectTab(WorkspacePage.SHOPPING) })
-                } else if (c09 && page == WorkspacePage.SHOPPING) {
+                } else if (page == WorkspacePage.SHOPPING) {
                     C14ShoppingScreen(model, shopper, sharedOffers, { planner.tab="Kalender";selectTab(WorkspacePage.PLAN) })
-                } else if (c09) {
+                } else {
                     Box(Modifier.fillMaxSize().testTag("workspace_page_$pageTag")
                         .verticalScroll(rememberScrollState()), contentAlignment = Alignment.TopCenter) {
                         Column(Modifier.widthIn(max = 640.dp).fillMaxWidth()
                             .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 24.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp), content = content)
                     }
-                } else Column(Modifier.fillMaxSize().testTag("workspace_page_$pageTag")
-                    .verticalScroll(rememberScrollState()).background(Warm).padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp), content = content)
+                }
             }
             }
-            if (c09) c09Tabs.forEach { root ->
+            c09Tabs.forEach { root ->
                 navigation(startDestination = root.name, route = root.graphRoute) {
                     WorkspacePage.entries.filter { it.graphRoot == root && it !in setOf(
                         WorkspacePage.FINDER,WorkspacePage.RECIPES,WorkspacePage.KITCHEN,
                         WorkspacePage.RECEIPT_SCAN,WorkspacePage.OFFERS,WorkspacePage.PURCHASES,
                         WorkspacePage.SCAN,WorkspacePage.CATALOG,WorkspacePage.HISTORY,WorkspacePage.BATCH_REVIEW,WorkspacePage.STORAGE_CAPACITY) }.forEach { register(it) }
                 }
-            } else WorkspacePage.entries.forEach { register(it) }
+            }
         }
     }
 }
@@ -742,60 +673,5 @@ private fun ConnectedAppDataMenu(onOpen: (WorkspacePage) -> Unit) {
         DestinationRow("Datenqualität", "Offene Angaben prüfen und korrigieren", Icons.Filled.CheckCircle, WorkspacePage.QUALITY, onOpen)
         HorizontalDivider()
         DestinationRow("Daten & Sicherungen", "Export und Import nach Bestätigung", Icons.Filled.Storage, WorkspacePage.BACKUP, onOpen)
-    }
-}
-
-private enum class WorkspaceMenuGroup(val title: String, val icon: ImageVector, vararg val pages: WorkspacePage) {
-    MOVEMENT("Körper & Training", Icons.Outlined.FitnessCenter,
-        WorkspacePage.TRAINING, WorkspacePage.BODY, WorkspacePage.BODY_RAW, WorkspacePage.FITNESS, WorkspacePage.HEALTH_EXTRA),
-    SHOPPING("Einkauf & Vorräte", Icons.Outlined.ShoppingCart,
-        WorkspacePage.CATALOG, WorkspacePage.SHOPPING, WorkspacePage.OFFERS, WorkspacePage.PURCHASES, WorkspacePage.STORAGE_CAPACITY),
-    FOOD("Ernährung & Rezepte", Icons.Outlined.Restaurant,
-        WorkspacePage.KITCHEN, WorkspacePage.NUTRITION, WorkspacePage.NUTRITION_GOALS, WorkspacePage.PERSONAL_RESTRICTIONS),
-    DATA("Daten & Verwaltung", Icons.Outlined.FolderOpen,
-        WorkspacePage.HISTORY, WorkspacePage.QUALITY, WorkspacePage.BACKUP)
-}
-
-@Composable
-private fun WorkspaceMoreMenu(onOpen: (WorkspacePage) -> Unit) {
-    WorkspaceMenuGroup.entries.forEach { group ->
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(group.icon, contentDescription = null, modifier = Modifier.size(20.dp), tint = Forest)
-                Text(group.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium, color = Forest)
-            }
-            Surface(shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, Line)) {
-                Column {
-                    group.pages.forEachIndexed { index, target ->
-                        if (index > 0) HorizontalDivider(Modifier.padding(start = 16.dp), color = Line)
-                        Row(
-                            modifier = Modifier.fillMaxWidth().testTag("workspace_go_${target.name}")
-                                .clickable(role = Role.Button) { onOpen(target) }
-                                .heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(target.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-                            Icon(Icons.Outlined.ChevronRight, contentDescription = null, modifier = Modifier.size(20.dp), tint = Muted)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun WorkspaceHomeSummary(state: LocalDataState, daily: DayUiState) {
-    val stockStatus = when {
-        state.error != null -> "Unbekannt"
-        state.loading -> "Lädt"
-        else -> null
-    }
-    Panel(Modifier.testTag("workspace_home_summary")) {
-        Text("Bekannte Produkte: ${stockStatus ?: state.catalog.size.toString()}", Modifier.testTag("workspace_catalog_count"))
-        KV("Chargen mit Bestand", stockStatus ?: state.batches.count { it.stockAmount > 0 }.toString())
-        KV("Verzehre am ${daily.date}", daily.report?.meals?.size?.toString()
-            ?: if (daily.error != null) "Unbekannt" else "Lädt")
     }
 }

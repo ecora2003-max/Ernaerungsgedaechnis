@@ -30,7 +30,7 @@ object ExternalPriceBridge {
     enum class Gap {
         UNSUPPORTED_CAPABILITY, NON_PRICE_CAPABILITY, NON_DISPLAY_CONTEXT, INVALID_SOURCE, MISSING_RIGHTS,
         PRODUCT_IDENTITY, SCOPE_MISMATCH, DATE_INVALID, PRICE_UNKNOWN, QUANTITY_UNKNOWN,
-        PRICE_CONDITIONS_UNKNOWN, DUPLICATE_OBSERVATION, LIMIT_EXCEEDED, SUPPLIER_UNAVAILABLE
+        PRICE_CONDITIONS_UNKNOWN, DUPLICATE_OBSERVATION, LIMIT_EXCEEDED
     }
 
     data class Request(
@@ -177,37 +177,5 @@ object ExternalPriceBridge {
         }
         // Even if all supplied data passed, a subset cannot prove complete market coverage.
         return Projection(found.toList(), gaps.toSet(), found.isEmpty() || gaps.isNotEmpty())
-    }
-}
-
-/** Plugin seam for future module snapshots. This port supplies no network implementation. */
-fun interface ExternalPriceCandidateSupplier {
-    suspend fun load(request: ExternalPriceBridge.Request): List<ExternalPriceBridge.Candidate>
-}
-
-/** Forbidden retailer capabilities and private contexts are rejected BEFORE any supplier call. */
-class ReadOnlyExternalPricePort(
-    private val supplier: ExternalPriceCandidateSupplier,
-    private val permissions: ExternalPriceBridge.DisplayPermissionRegistry = ExternalPriceBridge.denyAll
-) {
-    suspend fun preview(request: ExternalPriceBridge.Request): ExternalPriceBridge.Projection {
-        require(request.productVersionId.isNotBlank()) { "A confirmed host product version is required" }
-        if (request.usageContext != ExternalPriceBridge.UsageContext.APP_DISPLAY ||
-            !RetailerPolicy.supports(request.retailer, request.capability) ||
-            request.capability == RetailerPolicy.Capability.PUBLISHED_OFFER_CATALOG_DISCOVERY) {
-            return ExternalPriceBridge.project(request, emptyList(), permissions)
-        }
-        val candidates = try {
-            supplier.load(request)
-        } catch (cancelled: java.util.concurrent.CancellationException) {
-            // A cancelled coroutine must stay cancelled, not be mistaken for
-            // a transient provider outage.
-            throw cancelled
-        } catch (_: RuntimeException) {
-            return ExternalPriceBridge.Projection(
-                emptyList(), setOf(ExternalPriceBridge.Gap.SUPPLIER_UNAVAILABLE), true
-            )
-        }
-        return ExternalPriceBridge.project(request, candidates, permissions)
     }
 }

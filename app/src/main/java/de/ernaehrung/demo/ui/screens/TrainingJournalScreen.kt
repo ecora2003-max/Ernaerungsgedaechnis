@@ -22,7 +22,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import de.ernaehrung.demo.data.fitness.*
 import de.ernaehrung.demo.data.local.*
 import de.ernaehrung.demo.ui.Heading
-import de.ernaehrung.demo.ui.c09.LocalC09Enabled
 import de.ernaehrung.demo.ui.c09.fitness.C09SportFilter
 import de.ernaehrung.demo.ui.c09.fitness.JournalRecordCard
 import de.ernaehrung.demo.ui.c09.data.C10TaskDialog
@@ -58,7 +57,7 @@ internal fun TrainingJournalScreen(onOpenFitness: () -> Unit,
     val fitness = rememberFitnessModel()
     val health by fitness.state.collectAsStateWithLifecycle()
     val snapshot = state.snapshot
-    val c09 = LocalC09Enabled.current
+
     val writer = rememberManualWorkoutModel()
     val write by writer.state.collectAsStateWithLifecycle()
     var operation by rememberSaveable { mutableStateOf<String?>(null) }
@@ -97,21 +96,13 @@ internal fun TrainingJournalScreen(onOpenFitness: () -> Unit,
         WorkoutInterval(WorkoutIntervalKey(row.sourcePackage, row.externalId), row.startAt, row.endAt)
     } + manual.mapNotNull { it.interval() } }
     Column(Modifier.fillMaxWidth().testTag("training_journal"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (c09) { if (!embedded) Heading("Training", "Manuelle Einträge und gespeicherte Quelltrainings") }
-        else Text("Trainingsjournal · lokal", style = MaterialTheme.typography.headlineSmall)
-        if (!c09) onOpenExtra?.let { open ->
-            OutlinedButton(open, modifier = Modifier.testTag("journal_open_extra")) { Text("Puls, Energie & weitere Quelldaten ansehen") }
-        }
-        if (!c09) C10TaskDetails("Zu den Trainingsdaten") {
-            Text("Gespeicherte Trainings mit ihrer Herkunft. Zeitliche Überschneidungen sind ein Prüfhinweis; daraus folgt weder eine Zusammenführung noch eine Summe von Trainingsenergie oder Schritten.")
-        }
+        if (!embedded) Heading("Training", "Manuelle Einträge und gespeicherte Quelltrainings")
+
         write.message?.let { Text(it, Modifier.testTag("workout_message")) }
         val dataReady = snapshot != null && !state.readError
         val keyReady = operation == null || (write.key == operation && write.keyChecked)
-        if (c09) GlassButton({ begin() }, Modifier.fillMaxWidth().testTag("workout_new"),
+        GlassButton({ begin() }, Modifier.fillMaxWidth().testTag("workout_new"),
             enabled = dataReady && !write.busy && keyReady) { Text("Training erfassen") }
-        else OutlinedButton({ begin() }, enabled = dataReady && !write.busy && keyReady,
-            modifier = Modifier.testTag("workout_new")) { Text("Abgeschlossenes Training manuell erfassen") }
         operation?.let { opKey ->
             if (write.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (write.keyChecked && write.key == opKey && write.run?.kind != "OPEN") {
@@ -151,7 +142,7 @@ internal fun TrainingJournalScreen(onOpenFitness: () -> Unit,
                         writer.save(opKey, input, correcting?.id, legacyCorrection?.id, confirmed)
                     }
                 }
-                if (c09) C10TaskDialog(
+                C10TaskDialog(
                     if (correcting != null || legacyCorrection != null) "Training korrigieren" else "Abgeschlossenes Training",
                     "c10-training-dialog", !write.busy, onDismiss = { closeEditor() },
                 ) {
@@ -161,12 +152,10 @@ internal fun TrainingJournalScreen(onOpenFitness: () -> Unit,
                     if (!write.keyChecked && !write.busy) OutlinedButton({ writer.openOperation(opKey) },
                         Modifier.testTag("workout_retry_key_dialog")) { Text("Vorgangsstatus erneut prüfen") }
                     editor()
-                } else editor()
+                }
             }
-            if (!write.keyChecked && !write.busy && !c09) OutlinedButton({ writer.openOperation(opKey) },
-                Modifier.testTag("workout_retry_key")) { Text("Vorgangsstatus erneut prüfen") }
-            if (!c09 || write.run?.kind?.let { it != "OPEN" } == true || correctionOperation && correcting == null && legacyCorrection == null)
-                OutlinedButton({ closeEditor() }, enabled = !write.busy && keyReady) { Text(if (c09) "Schließen" else "Formular schließen") }
+            if ((write.run?.kind?.let { it != "OPEN" } == true) || correctionOperation && correcting == null && legacyCorrection == null)
+                OutlinedButton({ closeEditor() }, enabled = !write.busy && keyReady) { Text("Schließen") }
         }
         when {
             state.readError -> {
@@ -175,49 +164,38 @@ internal fun TrainingJournalScreen(onOpenFitness: () -> Unit,
             }
             snapshot == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
             else -> {
-                if (!c09) {
-                    WorkoutExerciseHistory(snapshot)
-                    WorkoutEnduranceHistory(snapshot)
-                }
+
                 val uncorrectedLegacy = remember(snapshot.legacy, snapshot.manualVersions) {
                     val corrected = snapshot.correctedLegacyIds
                     snapshot.legacy.filterNot { it.id in corrected }
                 }
-                val sports = remember(c09, current, manual, uncorrectedLegacy) {
-                    if (c09) (current.map { FitnessPresentation.sport(it.exerciseType) } +
+                val sports = remember(current, manual, uncorrectedLegacy) {
+                    (current.map { FitnessPresentation.sport(it.exerciseType) } +
                         manual.map { it.sport } + uncorrectedLegacy.map { it.sport }).distinct().sorted()
-                    else emptyList()
                 }
                 var requestedSport by remember { mutableStateOf<String?>(null) }
                 val sport = requestedSport?.takeIf { it in sports }
                 val visibleImported = if (sport == null) current else current.filter { FitnessPresentation.sport(it.exerciseType) == sport }
                 val visibleManual = if (sport == null) manual else manual.filter { it.sport == sport }
                 val visibleLegacy = if (sport == null) uncorrectedLegacy else uncorrectedLegacy.filter { it.sport == sport }
-                if (c09 && sports.isNotEmpty()) {
+                if (sports.isNotEmpty()) {
                     C09SportFilter(sports, sport) { requestedSport = it; shown = 20 }
                     Text("${visibleImported.size} importiert · ${visibleManual.size} manuell · ${visibleLegacy.size} früher erfasst",
                         Modifier.testTag("c09_training_visible_count"))
                 }
-                if (c09) {
-                    if (current.isEmpty() && manual.isEmpty() && snapshot.legacy.isEmpty()) C14Tile {
-                        C14Heading("Noch keine Trainings")
-                        C14Small("Erfasse ein Training oder verbinde Samsung Health.")
-                    }
-                } else {
-                    Text("Samsung Health · lokale Kopie", style = MaterialTheme.typography.titleMedium)
-                    Text("Letzter erfolgreicher Import: ${snapshot.lastSyncAt?.let { Instant.ofEpochMilli(it).toString() } ?: "Noch keiner"}")
+                if (current.isEmpty() && manual.isEmpty() && snapshot.legacy.isEmpty()) C14Tile {
+                    C14Heading("Noch keine Trainings")
+                    C14Small("Erfasse ein Training oder verbinde Samsung Health.")
                 }
-                C10TaskDetails(if (c09) "Samsung Health · Importdetails" else "Importdetails") {
-                    if (c09) {
-                        Text("Letzter erfolgreicher Import: ${snapshot.lastSyncAt?.let { Instant.ofEpochMilli(it).toString() } ?: "Noch keiner"}")
-                    }
+                C10TaskDetails("Samsung Health · Importdetails") {
+                    Text("Letzter erfolgreicher Import: ${snapshot.lastSyncAt?.let { Instant.ofEpochMilli(it).toString() } ?: "Noch keiner"}")
                     if (snapshot.lastWindowStart != null && snapshot.lastWindowEnd != null)
                         Text("Zuletzt vollständig abgeglichen: ${Instant.ofEpochMilli(snapshot.lastWindowStart)} bis ${Instant.ofEpochMilli(snapshot.lastWindowEnd)}. Ältere Einträge bleiben erhalten und wurden außerhalb dieses Fensters nicht neu abgeglichen.")
                     Text(if (snapshot.importEnabled) "Automatische Übernahme ist freigegeben. Beim Öffnen liest dieses Journal nur die gespeicherte Kopie. Eine Dauerprüfung liest Health Connect erst nach deinem Druck auf die zugehörige Schaltfläche."
                         else "Automatische Übernahme ist ausgeschaltet. Die gespeicherte Kopie bleibt lesbar.")
                 }
                 health.message?.let { Text(it, Modifier.testTag("training_duration_message")) }
-                if (!c09 || current.isNotEmpty()) Text(if (c09) "Importiert · ${current.size}" else "${current.size} in der lokalen Kopie sichtbare Trainings", Modifier.testTag("training_imported_count"))
+                if (current.isNotEmpty()) Text("Importiert · ${current.size}", Modifier.testTag("training_imported_count"))
                 visibleImported.take(shown).forEach { row -> key(row.sourcePackage, row.externalId) {
                     JournalRecordCard(Modifier.fillMaxWidth().testTag("training_imported_${row.externalId}"),
                         row.title?.takeIf { it.isNotBlank() } ?: FitnessPresentation.sport(row.exerciseType),
@@ -255,9 +233,8 @@ internal fun TrainingJournalScreen(onOpenFitness: () -> Unit,
                 }
                 if (hidden > 0) Text("$hidden importierte Trainings waren im vollständig abgeglichenen Fenster nicht mehr sichtbar. Ihre Quellhistorie bleibt über Fitness erreichbar.",
                     Modifier.testTag("training_missing_count"))
-                if (!c09 || manual.isNotEmpty()) Text("Manuell erfasste Trainings", style = MaterialTheme.typography.titleMedium)
-                if (!c09 && manual.isEmpty() && snapshot.legacy.isEmpty())
-                    Text("Noch keine manuellen oder früheren Trainings gespeichert.", Modifier.testTag("workout_empty"))
+                if (manual.isNotEmpty()) Text("Manuell erfasste Trainings", style = MaterialTheme.typography.titleMedium)
+
                 visibleManual.take(shown).forEach { row -> key(row.id) {
                     JournalRecordCard(Modifier.fillMaxWidth().testTag("training_manual_${row.id}"), row.sport,
                         "${row.localDate} · Manuell · ${row.rawDurationMinutes?.let { "$it min" } ?: "Dauer unbekannt"}") {
@@ -291,7 +268,7 @@ internal fun TrainingJournalScreen(onOpenFitness: () -> Unit,
                         }
                     }
                 } }
-                if (!c09 || visibleLegacy.isNotEmpty()) Text("Frühere Trainings", style = MaterialTheme.typography.titleMedium)
+                if (visibleLegacy.isNotEmpty()) Text("Frühere Trainings", style = MaterialTheme.typography.titleMedium)
                 visibleLegacy.take(shown).forEach { row -> key(row.id) {
                     JournalRecordCard(Modifier.fillMaxWidth().testTag("training_legacy_${row.id}"), row.sport,
                         "${Instant.ofEpochMilli(row.occurredAt)} · ${row.durationMinutes?.let { "$it min" } ?: "Dauer unbekannt"}") {
@@ -314,9 +291,9 @@ internal fun TrainingJournalScreen(onOpenFitness: () -> Unit,
                         }
                     }
                 } }
-                if (!c09 && current.isEmpty() && snapshot.legacy.isEmpty() && manual.isEmpty()) Text("Noch keine lokalen Trainings gespeichert.", Modifier.testTag("training_empty"))
+
                 if (visibleImported.size > shown || visibleLegacy.size > shown || visibleManual.size > shown) OutlinedButton({ shown += 20 }) { Text("Weitere Trainings anzeigen") }
-                if (c09) C10TaskDetails("Trainingsauswertung & Verlauf") {
+                C10TaskDetails("Trainingsauswertung & Verlauf") {
                     WorkoutExerciseHistory(snapshot)
                     WorkoutEnduranceHistory(snapshot)
                 }
@@ -334,15 +311,10 @@ internal fun TrainingJournalScreen(onOpenFitness: () -> Unit,
                 }
             }
         }
-        if (c09) {
-            C14Action("Gesundheitsverbindung", "Import und Quellen", onClick = onOpenFitness)
-            onOpenExtra?.let { C14Action("Weitere Gesundheitsdaten", "Puls, Distanz und Quelldaten", onClick = it) }
-            C10TaskDetails("Hinweise zu Trainingsdaten") {
-                Text("Der Verlauf bleibt auch bei ausgeschalteter Übernahme lokal lesbar. Zeitliche Überschneidungen sind Prüfhinweise, keine automatische Zusammenführung. Es werden keine Trainingsenergien oder Schritte addiert.")
-            }
-        } else {
-            Text("Der Verlauf bleibt auch bei ausgeschalteter Übernahme lokal lesbar. Fitness enthält die Einstellungen zur Gesundheitsverbindung und die Quellhistorie.")
-            OutlinedButton(onOpenFitness, Modifier.testTag("training_open_fitness")) { Text("Fitness, Import und Quellhistorie öffnen") }
+        C14Action("Gesundheitsverbindung", "Import und Quellen", onClick = onOpenFitness)
+        onOpenExtra?.let { C14Action("Weitere Gesundheitsdaten", "Puls, Distanz und Quelldaten", onClick = it) }
+        C10TaskDetails("Hinweise zu Trainingsdaten") {
+            Text("Der Verlauf bleibt auch bei ausgeschalteter Übernahme lokal lesbar. Zeitliche Überschneidungen sind Prüfhinweise, keine automatische Zusammenführung. Es werden keine Trainingsenergien oder Schritte addiert.")
         }
     }
 }

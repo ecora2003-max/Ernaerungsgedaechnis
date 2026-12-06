@@ -1,21 +1,17 @@
 package de.ernaehrung.demo.ui.screens
 
-import de.ernaehrung.demo.ui.c09.design.WorkspaceButton as Button
 import de.ernaehrung.demo.ui.c09.design.WorkspaceOutlinedButton as OutlinedButton
 import de.ernaehrung.demo.ui.c09.design.WorkspaceTextButton as TextButton
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import de.ernaehrung.demo.ui.c09.LocalC09Enabled
 import de.ernaehrung.demo.ui.c09.design.EGSheetFooter
 import de.ernaehrung.demo.ui.c09.design.C12PrimaryButton
-import de.ernaehrung.demo.ui.c14.C14Small
 import de.ernaehrung.demo.ui.c09.fitness.C09DateButton
 import de.ernaehrung.demo.ui.c09.data.C10TaskDetails
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -57,17 +53,15 @@ internal fun ManualWorkoutEditor(original: ManualWorkoutInput?, correcting: Bool
         optional(duration), optional(distance), optional(intensity), optional(effort), optional(device), optional(conditions),
         optional(note), sets, optional(reason).takeIf { correcting })
     fun Modifier.field(tag: String) = fillMaxWidth().testTag(tag)
-    val c09 = LocalC09Enabled.current
-    if (!c09 || correcting) Text(if (correcting) "Trainingskorrektur · Original bleibt erhalten" else "Abgeschlossenes Training manuell erfassen",
+
+    if (correcting) Text(if (correcting) "Trainingskorrektur · Original bleibt erhalten" else "Abgeschlossenes Training manuell erfassen",
         titleModifier.testTag("workout_editor_title"), style = MaterialTheme.typography.titleMedium)
     if (legacy) Text("Ursprüngliche Ortszeit ist nicht überliefert. Messdatum und Zeitbezug selbst prüfen; es wird kein Datum aus UTC vorbelegt.")
     OutlinedTextField(sport, { sport = it }, label = { Text("Sportart / Training") }, modifier = Modifier.field("workout_sport"))
-    if (LocalC09Enabled.current) {
-        C09DateButton(date, "Datum · ${date.ifBlank { "Datum wählen" }}", "c09_workout_date") { date = it }
-        C10TaskDetails("Datum manuell eingeben") {
-            OutlinedTextField(date, { date = it }, label = { Text("Trainingsdatum JJJJ-MM-TT") }, modifier = Modifier.field("workout_date"), singleLine = true)
-        }
-    } else OutlinedTextField(date, { date = it }, label = { Text("Trainingsdatum JJJJ-MM-TT") }, modifier = Modifier.field("workout_date"), singleLine = true)
+    C09DateButton(date, "Datum · ${date.ifBlank { "Datum wählen" }}", "c09_workout_date") { date = it }
+    C10TaskDetails("Datum manuell eingeben") {
+        OutlinedTextField(date, { date = it }, label = { Text("Trainingsdatum JJJJ-MM-TT") }, modifier = Modifier.field("workout_date"), singleLine = true)
+    }
     OutlinedTextField(time, { time = it }, label = { Text("Beginn HH:MM[:SS] · leer = unbekannt") }, modifier = Modifier.field("workout_time"), singleLine = true)
     C10TaskDetails("Zeitzone & Zeitversatz") {
         OutlinedTextField(zone, { zone = it }, label = { Text("Zeitzone · leer = unbekannt") }, modifier = Modifier.field("workout_zone"), singleLine = true)
@@ -103,21 +97,19 @@ internal fun ManualWorkoutEditor(original: ManualWorkoutInput?, correcting: Bool
     val overlaps = interval?.let { WorkoutOverlaps.with(it, intervals.filterNot { row -> row.key == excludedKey }) }.orEmpty()
     if (overlaps.isNotEmpty()) Text("Mögliche zeitliche Überschneidung mit ${overlaps.size} gespeicherten Trainings. Quellen und Zeitangaben prüfen. Einträge werden nicht automatisch zusammengeführt oder addiert.",
         Modifier.testTag("workout_preview_overlap"))
-    if (interval == null && !c09) Text("Ohne belegten Beginn und Dauer ist kein UTC-Ende oder Überschneidungscheck bestimmbar.")
     if (sport.isNotBlank() && date.isNotBlank()) validation.exceptionOrNull()?.message?.let { Text(it) }
-    if (c09) C10TaskDetails("Hinweise zur Erfassung") {
+    C10TaskDetails("Hinweise zur Erfassung") {
         if (interval == null) Text("Ohne belegten Beginn und Dauer ist kein UTC-Ende oder Überschneidungscheck bestimmbar.")
         Text("Nutzerangabe · keine Übernahme von Uhrdaten. Fehlende Angaben bleiben unbekannt; dieses Training ändert keine Ernährung, Vorräte oder Ziele.")
-    } else Text("Nutzerangabe · keine Übernahme von Uhrdaten. Fehlende Angaben bleiben unbekannt; dieses Training ändert keine Ernährung, Vorräte oder Ziele.")
+    }
     key(input, overlaps, excludedKey) {
         var approved by remember { mutableStateOf(false) }
-        Row { Checkbox(approved, { approved = it }, Modifier.testTag("workout_confirm")); Text(if (c09) "Abgeschlossenes Training bestätigen" else "Dieses abgeschlossene Training mit den angezeigten Angaben ausdrücklich bestätigen") }
+        Row { Checkbox(approved, { approved = it }, Modifier.testTag("workout_confirm")); Text("Abgeschlossenes Training bestätigen") }
         val canSave = approved && !blocked && normalized != null && (!correcting || reason.isNotBlank())
         val submit = { val accepted = approved; approved = false; save(input, accepted) }
-        if (c09) EGSheetFooter {
+        EGSheetFooter {
             C12PrimaryButton(if (correcting) "Korrektur speichern" else "Training speichern", submit,
                 Modifier.testTag("workout_save"), enabled = canSave)
-        } else Button(submit, enabled = canSave,
-            modifier = Modifier.testTag("workout_save")) { Text(if (correcting) "Korrekturversion speichern" else "Training speichern") }
+        }
     }
 }

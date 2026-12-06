@@ -21,7 +21,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.ernaehrung.demo.data.local.*
 import de.ernaehrung.demo.data.recognition.*
 import de.ernaehrung.demo.ui.*
-import de.ernaehrung.demo.ui.c09.LocalC09Enabled
 import de.ernaehrung.demo.ui.c09.recognition.C09Capture
 
 @Composable
@@ -31,22 +30,15 @@ internal fun LocalRecognitionScreen(data: LocalDataState, blocked: Boolean, oper
     val ui by model.recognition.collectAsStateWithLifecycle()
     val save by model.saveState.collectAsStateWithLifecycle()
     val guard = rememberUpdatedState(blocked); val operation = rememberUpdatedState(operationId)
-    if (LocalC09Enabled.current) {
-        Heading("Scanner", "Produkte erkennen und Kassenbons prüfen")
-    } else {
-        Heading("Erkennung", "Barcode · Produktquelle · Bonfoto · Aliase")
-        Hint("Lokale Testdaten. Ein Scan liefert Vorschläge. Produkt speichern, Zahlung bestätigen und Lagerzugang buchen bleiben eigene Schritte.", Sage)
-    }
-    if (LocalC09Enabled.current) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("Barcode & Produkt" to "Produkt", "Bon & OCR" to "Kassenbon").forEach { (value, label) ->
-                GlassFilterChip(mode == value, { onModeChange(value) }, { Text(label) },
-                    Modifier.weight(1f).testTag("recognition_mode_$value"), enabled = !save.busy)
-            }
+    Heading("Scanner", "Produkte erkennen und Kassenbons prüfen")
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf("Barcode & Produkt" to "Produkt", "Bon & OCR" to "Kassenbon").forEach { (value, label) ->
+            GlassFilterChip(mode == value, { onModeChange(value) }, { Text(label) },
+                Modifier.weight(1f).testTag("recognition_mode_$value"), enabled = !save.busy)
         }
-        if (mode == "Aliase") GlassTextButton({ onModeChange("Barcode & Produkt") }) { Text("‹ Zurück zum Scanner") }
-        else GlassTextButton({ onModeChange("Aliase") }, enabled = !save.busy) { Text("Gespeicherte Zuordnungen") }
-    } else WrappingChoices(listOf("Barcode & Produkt", "Bon & OCR", "Aliase"), mode, "recognition_mode_",onModeChange)
+    }
+    if (mode == "Aliase") GlassTextButton({ onModeChange("Barcode & Produkt") }) { Text("‹ Zurück zum Scanner") }
+    else GlassTextButton({ onModeChange("Aliase") }, enabled = !save.busy) { Text("Gespeicherte Zuordnungen") }
     ui.error?.let { Hint(it) }
     val recognition = ui.data
     if (recognition == null) { if (ui.error == null) CircularProgressIndicator(); return }
@@ -96,15 +88,10 @@ internal fun PhotoControls(forReceipt: Boolean, blocked: State<Boolean>, model: 
             .onFailure { model.photoError("Fotoauswahl nicht verfügbar. Text beziehungsweise Barcode manuell eingeben.") }
     }
     val busy = blocked.value || photo.busy
-    if (LocalC09Enabled.current) {
-        C09Capture(forReceipt, busy, takePhoto, choosePhoto)
-    } else {
-        SaveButton(if (forReceipt) "Bon fotografieren · lokal" else "Barcode fotografieren", busy, takePhoto)
-        SaveButton(if (forReceipt) "Bonbild auswählen" else "Barcodebild auswählen", busy, choosePhoto)
-    }
+    C09Capture(forReceipt, busy, takePhoto, choosePhoto)
     if (photo.busy) { CircularProgressIndicator(); Text("Bild wird auf diesem Gerät ausgewertet …") }
     photo.message?.let { Hint(it) }
-    if (!LocalC09Enabled.current) Text("Fotos werden auf dem Gerät ausgewertet. Kamera über die installierte Kamera-App; Auswahl über den Systemdialog. Temporäre Kamerabilder werden nach Verarbeitung entfernt.", style = MaterialTheme.typography.bodySmall)
+
 }
 
 @Composable

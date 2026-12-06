@@ -198,7 +198,6 @@ class FoodStore(private val db: FoodDatabase, private val now: () -> Long = Syst
                 .read(scope, java.time.Instant.ofEpochMilli(now()))
         }
 
-
     /**
      * Capture the three independently selected context sources at ONE Room instant.
      * Stock and shopping are local read-only projections. External offers have no
@@ -231,13 +230,6 @@ class FoodStore(private val db: FoodDatabase, private val now: () -> Long = Syst
             null) to localStock
     }
 
-    /** Authorized host-cache offers; the caller must supply independent rights and store gates. */
-    internal suspend fun readRecipeAuthorizedOffersSnapshot(
-        scope: RecipeAuthorizedOffersReader.Scope,
-        reader: RecipeAuthorizedOffersReader
-    ): de.ernaehrung.demo.data.integration.RecipeContextContentBinding.Snapshot? =
-        db.withTransaction { reader.read(scope, java.time.Instant.ofEpochMilli(now())) }
-
     /**
      * Database-backed, read-only preview. Model-provided identities and allergy
      * claims cannot populate host facts; only separately confirmed, current
@@ -249,13 +241,10 @@ class FoodStore(private val db: FoodDatabase, private val now: () -> Long = Syst
         confirmations: Map<String, de.ernaehrung.demo.data.integration.RecipeCatalogEvidence.ConfirmedLine>,
         reviewedStates: Map<String, de.ernaehrung.demo.data.integration.RecipeDraftHostGate.State>,
         context: de.ernaehrung.demo.data.integration.RecipeDraftHostGate.Context<*, *, *>? = null,
-        trustedContextSnapshotAt: java.time.OffsetDateTime? = null,
-        offersScope: RecipeAuthorizedOffersReader.Scope? = null,
-        offersReader: RecipeAuthorizedOffersReader? = null
+        trustedContextSnapshotAt: java.time.OffsetDateTime? = null
     ): de.ernaehrung.demo.data.integration.RecipeDraftHostGate.Review = db.withTransaction {
         reviewRecipeDraftV1InTransaction(json, request, confirmations, reviewedStates,
-            context, trustedContextSnapshotAt, offersScope = offersScope,
-            offersReader = offersReader)
+            context, trustedContextSnapshotAt)
     }
 
     /**
@@ -522,9 +511,7 @@ class FoodStore(private val db: FoodDatabase, private val now: () -> Long = Syst
         trustedContextSnapshotAt: java.time.OffsetDateTime?,
         requireNonFutureDraft: Boolean = false,
         trustedNow: Long = now(),
-        replayingRecordedOperation: Boolean = false,
-        offersScope: RecipeAuthorizedOffersReader.Scope? = null,
-        offersReader: RecipeAuthorizedOffersReader? = null
+        replayingRecordedOperation: Boolean = false
     ): de.ernaehrung.demo.data.integration.RecipeDraftHostGate.Review {
         val clock = java.time.OffsetDateTime.ofInstant(
             java.time.Instant.ofEpochMilli(trustedNow), java.time.ZoneOffset.UTC)
@@ -624,40 +611,21 @@ class FoodStore(private val db: FoodDatabase, private val now: () -> Long = Syst
                 )
             }
         }
-        // An offer is not a Room price observation or a feed permission flag.
-        // Revalidate the independently authorized host cache against the current
-        // Room product version and rights/store registries in this transaction.
-        // No configured host cache means REVIEW_REQUIRED, not empty offers.
+        // No independently authorized offer snapshots are wired into the recipe
+        // import. Fail closed rather than treating missing offers as empty.
         if (request.flags.considerOffers) {
-            val binding = context?.contentBinding
-            val original = context?.offers as?
-                de.ernaehrung.demo.data.integration.RecipeContextContentBinding.Snapshot
-            val fresh = if (offersReader != null && offersScope != null &&
-                original?.scopeId == RecipeAuthorizedOffersReader.scopeId(offersScope)) {
-                offersReader.read(offersScope, java.time.Instant.ofEpochMilli(trustedNow))
-            } else null
-            val ageValid = binding != null && fresh != null &&
-                recipeContextSnapshotFresh(binding.snapshotAt, fresh.capturedAt)
-            val valid = context?.contentBindingRequired == true &&
-                binding?.offersDigest != null && original != null && fresh != null &&
-                original.capturedAt == binding.snapshotAt &&
-                ageValid &&
-                original == fresh.copy(capturedAt = original.capturedAt)
-            if (!valid) {
-                return review.copy(
-                    status = if (review.status ==
-                        de.ernaehrung.demo.data.integration.RecipeDraftHostGate.Status.BLOCKED)
-                        review.status else
-                        de.ernaehrung.demo.data.integration.RecipeDraftHostGate.Status.REVIEW_REQUIRED,
-                    gaps = review.gaps + "HOST_OFFERS_SNAPSHOT_STALE_OR_UNAUTHORIZED",
-                    input = null, approvalBasisDigest = null
-                )
-            }
+            return review.copy(
+                status = if (review.status ==
+                    de.ernaehrung.demo.data.integration.RecipeDraftHostGate.Status.BLOCKED)
+                    review.status else
+                    de.ernaehrung.demo.data.integration.RecipeDraftHostGate.Status.REVIEW_REQUIRED,
+                gaps = review.gaps + "HOST_OFFERS_SNAPSHOT_STALE_OR_UNAUTHORIZED",
+                input = null, approvalBasisDigest = null
+            )
         }
         // Active context is not independent user-action provenance and never
         // authorizes recipe saving, even if all Room sources are current.
-        val contextRequested = request.flags.considerStock ||
-            request.flags.considerShopping || request.flags.considerOffers
+        val contextRequested = request.flags.considerStock || request.flags.considerShopping
         return if (review.status ==
             de.ernaehrung.demo.data.integration.RecipeDraftHostGate.Status.READY_FOR_EXPLICIT_SAVE) {
             val baseDigest = recipeDraftApprovalBasisDigest(
@@ -665,11 +633,7 @@ class FoodStore(private val db: FoodDatabase, private val now: () -> Long = Syst
             // A context-bound save must attest the exact independently revalidated
             // snapshot content, not merely the three booleans or snapshot time.
             // Keep the historical no-context digest stable for existing consents.
-            // External offers require the same rights-checked reader at consent
-            // and save time. That dependency is not yet wired: never issue a
-            // usable approval digest for offer-enabled requests.
-            val digest = if (!contextRequested) baseDigest else if (request.flags.considerOffers)
-                null else context?.contentBinding?.takeIf {
+            val digest = if (!contextRequested) baseDigest else context?.contentBinding?.takeIf {
                     context?.contentBindingRequired == true &&
                         it.flags == request.flags &&
                         it.snapshotAt == trustedContextSnapshotAt?.toInstant()

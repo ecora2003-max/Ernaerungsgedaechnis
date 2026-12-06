@@ -5,7 +5,6 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
@@ -22,7 +21,6 @@ import de.ernaehrung.demo.data.local.*
 import de.ernaehrung.demo.ui.DemoTheme
 import de.ernaehrung.demo.ui.LocalDataViewModel
 import de.ernaehrung.demo.ui.LocalDataState
-import de.ernaehrung.demo.ui.c09.LocalC09Enabled
 import de.ernaehrung.demo.ui.screens.LocalDataContent
 import de.ernaehrung.demo.ui.screens.LocalShoppingScreen
 import de.ernaehrung.demo.ui.c09.shopping.c09MerchantCoverage
@@ -109,7 +107,7 @@ class C09ShoppingTest {
             model.showShopping(today, 1, today, null)
             rule.activity.setContent {
                 DemoTheme {
-                    CompositionLocalProvider(LocalC09Enabled provides true) {
+                    run {
                         Column(Modifier.verticalScroll(rememberScrollState())) {
                             LocalShoppingScreen(LocalDataState(loading = false), false, "shopping", model,
                                 onOpenOffers = { offerTarget = it }, onOpenScanner = { scans++ })
@@ -156,7 +154,7 @@ class C09ShoppingTest {
         })[LocalDataViewModel::class.java]
         model.showShopping(today, 1, today, null)
         rule.runOnUiThread { rule.activity.setContent {
-            CompositionLocalProvider(LocalC09Enabled provides true) {
+            run {
                 DemoTheme { Column(Modifier.verticalScroll(rememberScrollState())) {
                     key(destination.value) { LocalDataContent(model, initialSection = destination.value,
                         showSectionNavigation = false, onOpenPurchases = { destination.value = "Käufe" }) }

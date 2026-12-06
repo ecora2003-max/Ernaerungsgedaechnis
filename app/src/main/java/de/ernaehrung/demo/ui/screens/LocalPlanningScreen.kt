@@ -17,7 +17,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.ernaehrung.demo.data.local.*
 import de.ernaehrung.demo.ui.*
 import de.ernaehrung.demo.ui.c09.C09MealContext
-import de.ernaehrung.demo.ui.c09.LocalC09Enabled
 import de.ernaehrung.demo.ui.c09.design.GlassAlertDialog
 import de.ernaehrung.demo.ui.c09.planning.*
 import androidx.compose.ui.platform.LocalConfiguration
@@ -36,7 +35,7 @@ internal fun LocalPlanningScreen(state: LocalDataState, blocked: Boolean, operat
     val applied = remember(model) { model.appliedPlanningRange() }
     var starts by rememberSaveable { mutableStateOf(applied.first) }
     var horizon by rememberSaveable { mutableStateOf(PlanningHorizons.labelForRange(applied.first, applied.second).orEmpty()) }
-    val c09 = LocalC09Enabled.current
+
     val handoff by model.recipePlanHandoffState.collectAsStateWithLifecycle()
     val incoming = handoff.request
     LaunchedEffect(incoming?.requestId) {
@@ -50,8 +49,8 @@ internal fun LocalPlanningScreen(state: LocalDataState, blocked: Boolean, operat
     // Room emits a loading state when its range is re-subscribed. A consumed
     // finder handoff has to survive that gap without resetting the form.
     val editState = key(operationId) { rememberSaveableStateHolder() }
-    Heading(if (c09) "Mahlzeitenplan" else "Planung & Bedarf",
-        if (c09) null else "Gemeinsame Einträge für einen Tag, eine Woche und vier bis acht Wochen")
+    Heading("Mahlzeitenplan",
+        null)
     val rangeEditor: @Composable () -> Unit = {
         Field("Ansicht ab JJJJ-MM-TT", starts, { starts = it }, modifier = Modifier.testTag("planning_start_input"))
         WrappingChoices(PlanningHorizons.labels, horizon, "plan_horizon_") { horizon = it }
@@ -59,51 +58,44 @@ internal fun LocalPlanningScreen(state: LocalDataState, blocked: Boolean, operat
         if (days != null) Action("Planungszeitraum anzeigen", true) { model.showPlanning(starts, days) }
         else Text("Zeitraum auswählen.")
     }
-    if (!c09) {
-        Hint("Planen verändert keinen Bestand und zählt nicht zur Ernährung. Alle aktiven Pläne teilen sich rechnerisch denselben Vorrat. Neue Versionen ersetzen nur die bisherige Planung.", Sage)
-        rangeEditor()
-    }
+
     ui.error?.let { Hint(it) }
-    val report = ui.report?.takeIf { !c09 || model.appliedPlanningRange() == (it.startsOn to it.endsOn) }
+    val report = ui.report?.takeIf { (model.appliedPlanningRange() == (it.startsOn to it.endsOn)) }
     if (report == null) {
         if (ui.error == null) CircularProgressIndicator()
         return
     }
-    if (c09) C09PlanOverview(report, state, onRange = { day, count ->
+    C09PlanOverview(report, state, onRange = { day, count ->
         starts = day.toString()
         horizon = PlanningHorizons.labelForRange(starts, day.plusDays(count - 1).toString()).orEmpty()
         model.showPlanning(starts, count)
     }, onFindMeal = onFindMeal, onWeekDraft = { weekRequest = true },
         onMealSelected = { selectedMealId = it })
-    if (c09 && weekRequest) C10WeekDialog(report, state, model, blocked) { weekRequest = false }
-    if (c09) selectedMealId?.let { id ->
+    if (weekRequest) C10WeekDialog(report, state, model, blocked) { weekRequest = false }
+    selectedMealId?.let { id ->
         C10PlanMealDetails(id, report, state, model, blocked) { selectedMealId = null }
     }
-    if (c09) Panel {
+    Panel {
         Section("Einkauf aus deinem Plan")
         Text(if (report.shopping.isEmpty()) "Keine bekannte Fehlmenge in diesem Zeitraum"
             else "${report.shopping.size} Lebensmittel mit offenem Bedarf")
         if (report.hasUnknownRequirements) Text("Weitere Mengen prüfen. Die Liste ist noch nicht vollständig.")
         if (onOpenShopping != null) WorkspaceOutlinedButton({ onOpenShopping(report.startsOn,report.endsOn) },
             Modifier.fillMaxWidth().testTag("plan_open_shopping")) { Text("Einkauf ansehen") }
-    } else {
-        Text("${report.startsOn} bis ${report.endsOn} · Bestandsstand ${report.asOf}",Modifier.testTag("planning_applied_scope"))
-        if (onOpenShopping != null) WorkspaceOutlinedButton({ onOpenShopping(report.startsOn,report.endsOn) },
-            Modifier.testTag("plan_open_shopping")) { Text("Einkauf für ${report.startsOn} bis ${report.endsOn} öffnen") }
     }
-    if (c09) Text("${report.startsOn} bis ${report.endsOn}", Modifier.testTag("planning_applied_scope"),
+    Text("${report.startsOn} bis ${report.endsOn}", Modifier.testTag("planning_applied_scope"),
         style = MaterialTheme.typography.labelSmall)
     shoppingError?.let { Hint(it) }
     val currentReport = rememberUpdatedState(report)
     val advanced: @Composable () -> Unit = {
-        if (c09) Fold("Weitere Zeiträume") { rangeEditor() }
+        Fold("Weitere Zeiträume") { rangeEditor() }
         PlanNutritionPreview(report.startsOn, report.endsOn)
         PlanStorageCapacityPreview(model,onOpenStorageCapacity)
         Hint("Berechnet wird der noch offene Bedarf. Bereits gebuchten Verzehr oder Herstellung ausdrücklich dem Plan zuordnen. Das bucht nichts erneut. Vergangene offene Termine werden nicht mit heutigem Bestand rückgerechnet.")
         androidx.compose.runtime.key(operationId) {
-            if (c09) editState.SaveableStateProvider("plan-editor") {
+            editState.SaveableStateProvider("plan-editor") {
                 PlanEditor(state, report, blocked, operationId, model)
-            } else PlanEditor(state, report, blocked, operationId, model)
+            }
             PlanExecutionEditor(state, currentReport, currentBlocked, currentOperation, model)
         }
         if (report.hasUnknownRequirements) Hint("Teilergebnis: Ungeklärte Mengen oder Bezüge in aktiven Plänen können weiteren Bedarf verursachen. Bekannte Fehlmengen sind keine vollständige Einkaufsliste.")
@@ -128,7 +120,7 @@ internal fun LocalPlanningScreen(state: LocalDataState, blocked: Boolean, operat
                 KV("Aus tatsächlich vorhandenen Portionen", "${Amounts.format(result.actualPortionsCovered)} Portion")
                 KV("Aus verknüpftem Kochplan", result.projectedPortions?.let { "${Amounts.format(it)} geplante Portionen" } ?: "Ungeklärt")
                 KV("Zusätzlich fehlende Portionen", result.missingPortions?.let(Amounts::format) ?: "Ungeklärt")
-                if (c09) result.portionAllocations.forEach { allocation ->
+                result.portionAllocations.forEach { allocation ->
                     Text("Charge ${allocation.batchId} · ${Amounts.format(allocation.amount)} Portion",
                         Modifier.testTag("c09-plan-fefo-${result.entry.id}-${allocation.batchId}"))
                 }
@@ -139,7 +131,7 @@ internal fun LocalPlanningScreen(state: LocalDataState, blocked: Boolean, operat
                 KV("Bedarf", line.required?.let { "${Amounts.format(it)} ${line.unit.label}" } ?: "Menge ungeklärt")
                 KV("Aus vorhandenem Vorrat zugeordnet", "${Amounts.format(line.covered)} ${line.unit.label}")
                 Text("Fehlmenge: ${line.missing?.let { "${Amounts.format(it)} ${line.unit.label}" } ?: "Ungeklärt"}", Modifier.testTag("demand_${result.entry.id}_${line.versionId}"))
-                if (c09) line.allocations.forEach { allocation ->
+                line.allocations.forEach { allocation ->
                     Text("Charge ${allocation.batchId} · ${Amounts.format(allocation.amount)} ${line.unit.label}",
                         Modifier.testTag("c09-plan-fefo-${result.entry.id}-${allocation.batchId}"))
                 }
@@ -159,8 +151,7 @@ internal fun LocalPlanningScreen(state: LocalDataState, blocked: Boolean, operat
             }
         }
     }
-    if (c09) Fold("Planung im Detail · Bedarf, Versionen und Ist-Zuordnungen", openRequest = incoming?.requestId) { advanced() }
-    else advanced()
+    Fold("Planung im Detail · Bedarf, Versionen und Ist-Zuordnungen", openRequest = incoming?.requestId) { advanced() }
 }
 
 @Composable
@@ -190,16 +181,14 @@ private fun planKindLabel(kind: PlanKind) = when (kind) {
 
 @Composable
 private fun PlanEditor(state: LocalDataState, report: PlanningReport, blocked: Boolean, operationId: String, model: LocalDataViewModel) {
-    val c09 = LocalC09Enabled.current
-    var previousId by if (c09) rememberSaveable { mutableStateOf("") } else remember { mutableStateOf("") }
+
+    var previousId by rememberSaveable { mutableStateOf("") }
     var title by rememberSaveable { mutableStateOf("") }
     var start by rememberSaveable { mutableStateOf(AppCalendar.today().toString()) }
     var end by rememberSaveable { mutableStateOf(AppCalendar.today().plusDays(6).toString()) }
     var reason by rememberSaveable { mutableStateOf("") }
-    var draft by if (c09) rememberSaveable(stateSaver = c09PlanDraftSaver) { mutableStateOf(emptyList<PlanEntryInput>()) }
-        else remember { mutableStateOf(emptyList<PlanEntryInput>()) }
-    var editedAmounts by if (c09) rememberSaveable { mutableStateOf<Map<String, String>>(emptyMap()) }
-        else remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var draft by rememberSaveable(stateSaver = c09PlanDraftSaver) { mutableStateOf(emptyList<PlanEntryInput>()) }
+    var editedAmounts by rememberSaveable { mutableStateOf<Map<String, String>>(emptyMap()) }
     var date by rememberSaveable { mutableStateOf(AppCalendar.today().toString()) }
     var amount by rememberSaveable { mutableStateOf("") }
     var label by rememberSaveable { mutableStateOf("") }
@@ -318,7 +307,7 @@ private fun PlanEditor(state: LocalDataState, report: PlanningReport, blocked: B
         error?.let { Hint(it) }
         Field("Änderungsgrund des Plans", reason, { reason = it },modifier = Modifier.testTag("plan_change_reason_input"))
         if (previousId.isNotEmpty()) Check("Bestehende Ist-Zuordnungen bei Termin- oder Mengenänderung bewusst übernehmen", carry) { carry = it }
-        val missingPosition = c09 && previousId.isEmpty() && !mealIntent && draft.isEmpty()
+        val missingPosition = previousId.isEmpty() && !mealIntent && draft.isEmpty()
         SaveButton("Planversion lokal speichern", blocked || missingPosition || mealIntent && (reference.isEmpty() || unit == null)) {
             val name = title; val first = start; val last = end; val items = if (mealIntent) {
                 runCatching { contextualEntries() }.getOrElse { error = it.message; return@SaveButton }
@@ -331,7 +320,6 @@ private fun PlanEditor(state: LocalDataState, report: PlanningReport, blocked: B
         }
     }
 }
-
 
 /** An explicit week preview confirmation creates one real plan. It does not
  * route to an additional generic editor. Reject newly occupied days rather

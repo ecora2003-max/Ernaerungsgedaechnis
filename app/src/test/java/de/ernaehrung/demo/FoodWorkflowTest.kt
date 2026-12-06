@@ -15,7 +15,7 @@ import org.robolectric.annotation.Config
 /** Synthetic receipt -> paid history -> shopping -> actual stock -> recipe -> meal. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
-class EndToEndSupplierHostTest {
+class FoodWorkflowTest {
     private lateinit var db: FoodDatabase
     private lateinit var food: FoodStore
     private val dao get() = db.foodDao()

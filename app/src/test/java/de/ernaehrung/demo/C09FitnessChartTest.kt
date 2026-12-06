@@ -9,7 +9,6 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import de.ernaehrung.demo.data.fitness.*
 import de.ernaehrung.demo.ui.DemoTheme
-import de.ernaehrung.demo.ui.c09.LocalC09Enabled
 import de.ernaehrung.demo.ui.c09.fitness.C09BodyPeriod
 import de.ernaehrung.demo.ui.screens.BodyRawScatter
 import java.time.LocalDate
@@ -48,7 +47,7 @@ class C09FitnessChartTest {
             observation("missing", first.plusDays(1), null),
             observation("excluded", last, "73,20", true)), null)
         compose.setContent {
-            CompositionLocalProvider(LocalC09Enabled provides true) {
+            run {
                 DemoTheme {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
                         BodyRawScatter(series, first, last, null) {}

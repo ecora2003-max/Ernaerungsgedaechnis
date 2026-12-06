@@ -11,8 +11,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.ernaehrung.demo.data.local.*
 import de.ernaehrung.demo.data.recognition.*
 import de.ernaehrung.demo.ui.*
-import de.ernaehrung.demo.ui.c09.LocalC09Enabled
-
 @Composable
 internal fun BarcodeProductEditor(data: LocalDataState, blocked: State<Boolean>, operation: State<String>, model: LocalDataViewModel,
     onStartOperation: () -> Unit = {}) {
@@ -23,17 +21,17 @@ internal fun BarcodeProductEditor(data: LocalDataState, blocked: State<Boolean>,
     val alias by model.aliasLookup.collectAsStateWithLifecycle()
     val external by model.externalLookup.collectAsStateWithLifecycle()
     val save by model.saveState.collectAsStateWithLifecycle()
-    val c09 = LocalC09Enabled.current
-    val focused = c09 && review.isNotEmpty()
+
+    val focused = review.isNotEmpty()
     fun changeCode(value: String) { code = value; review = ""; model.clearAliasResult(); model.clearProductLookup() }
     fun openReview(next: String) {
         if (model.saveState.value.busy) return
-        if (c09) onStartOperation()
+        onStartOperation()
         review = next
     }
     fun closeReview() {
         if (!model.saveState.value.busy) {
-            if (c09) onStartOperation()
+            onStartOperation()
             review = ""
         }
     }
@@ -52,12 +50,12 @@ internal fun BarcodeProductEditor(data: LocalDataState, blocked: State<Boolean>,
     } else {
     PhotoControls(false, blocked, model)
     photo.codes.forEach { value -> Action("Erkannten Barcode wählen: $value", true) { changeCode(value) } }
-    if (LocalC09Enabled.current) Section("Im Produktkatalog suchen", "Erkannten Code wählen oder Ziffern eingeben.")
+    Section("Im Produktkatalog suchen", "Erkannten Code wählen oder Ziffern eingeben.")
     Field("EAN / GTIN · führende Nullen erhalten", code, { changeCode(it) })
     SaveButton("Barcode im lokalen Katalog prüfen", alias.busy || blocked.value) { model.checkAlias(code, null, AliasKind.BARCODE) }
     alias.error?.let { Hint(it) }
     alias.match?.takeIf { alias.queryText == code.trim() }?.let { match ->
-        if (LocalC09Enabled.current) Section(when (match.status) {
+        Section(when (match.status) {
             AliasMatchStatus.CONFIRMED -> "Produkt gefunden"
             AliasMatchStatus.AMBIGUOUS -> "Welche Variante hast du vor dir?"
             AliasMatchStatus.REVIEW, AliasMatchStatus.SUGGESTED -> "Produktzuordnung prüfen"

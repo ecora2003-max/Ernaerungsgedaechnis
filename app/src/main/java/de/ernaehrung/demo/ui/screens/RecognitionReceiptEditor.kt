@@ -19,7 +19,6 @@ import de.ernaehrung.demo.data.integration.ProductReceiptClassifier
 import de.ernaehrung.demo.data.local.*
 import de.ernaehrung.demo.data.recognition.*
 import de.ernaehrung.demo.ui.*
-import de.ernaehrung.demo.ui.c09.LocalC09Enabled
 import de.ernaehrung.demo.ui.c09.receipt.C09ReceiptQueue
 
 @Composable
@@ -28,14 +27,14 @@ internal fun ReceiptRecognitionEditor(data: LocalDataState, recognition: Recogni
     val photo by model.photo.collectAsStateWithLifecycle()
     val reviewUi by model.receiptReview.collectAsStateWithLifecycle()
     var manual by rememberSaveable { mutableStateOf("") }
-    val c09 = LocalC09Enabled.current
+
     val save by model.saveState.collectAsStateWithLifecycle()
     var scanOperation by rememberSaveable { mutableStateOf<String?>(null) }
     // A scan only stages a draft. Confirmation must use a separate idempotent
     // operation after the scan commit succeeds, even after configuration restore.
-    LaunchedEffect(c09, save.succeeded, save.operationId, scanOperation, operation.value) {
+    LaunchedEffect(save.succeeded, save.operationId, scanOperation, operation.value) {
         val scannerKey = scanOperation
-        if (c09 && scannerKey != null && save.succeeded && save.operationId == scannerKey && operation.value == scannerKey &&
+        if ((scannerKey != null) && save.succeeded && save.operationId == scannerKey && operation.value == scannerKey &&
             model.consumeC10Success(scannerKey)) {
             scanOperation = null
             manual = ""
@@ -44,48 +43,46 @@ internal fun ReceiptRecognitionEditor(data: LocalDataState, recognition: Recogni
     }
     fun openReview(id: String) {
         if (model.saveState.value.busy) return
-        if (c09) onStartOperation()
+        onStartOperation()
         model.showReceiptReview(id)
     }
-    if (c09) {
-        val selected by model.selectedReceiptScan.collectAsStateWithLifecycle()
-        if (selected.isNotEmpty()) {
-            var confirmedPurchaseDay by rememberSaveable(selected) { mutableStateOf<String?>(null) }
-            val back = {
-                if (!model.saveState.value.busy) {
-                    onStartOperation()
-                    model.showReceiptReview("")
-                }
+    val selected by model.selectedReceiptScan.collectAsStateWithLifecycle()
+    if (selected.isNotEmpty()) {
+        var confirmedPurchaseDay by rememberSaveable(selected) { mutableStateOf<String?>(null) }
+        val back = {
+            if (!model.saveState.value.busy) {
+                onStartOperation()
+                model.showReceiptReview("")
             }
-            BackHandler(onBack = back)
-            GlassTextButton(back, Modifier.testTag("c09_receipt_back"), enabled = !save.busy) { Text("‹ Zurück zu den Bonentwürfen") }
-            val resolution = recognition.scans.firstOrNull { it.scan.operationId == selected }?.resolution
-            val report = reviewUi.review?.takeIf { it.draft.scan.operationId == selected }
-            when {
-                resolution?.receiptId != null -> {
-                    Section("Bon als Kauf übernommen", "Die Einlagerung erfolgt je Belegposition unter Käufe.")
-                    Action("Käufe und Einlagerungen öffnen", false, "c09_receipt_open_purchases") {
-                        confirmedPurchaseDay?.let { model.showExpenses(it, it) }
-                        onStartOperation()
-                        onShowPurchases()
-                    }
-                }
-                resolution != null -> Section("Bonentwurf verworfen")
-                reviewUi.error != null -> Hint(requireNotNull(reviewUi.error))
-                report != null -> key(operation.value, selected, report.snapshot) {
-                    ReceiptReviewEditor(report, data, blocked, operation, model) { confirmedPurchaseDay = it }
-                }
-                else -> CircularProgressIndicator()
-            }
-            return
         }
+        BackHandler(onBack = back)
+        GlassTextButton(back, Modifier.testTag("c09_receipt_back"), enabled = !save.busy) { Text("‹ Zurück zu den Bonentwürfen") }
+        val resolution = recognition.scans.firstOrNull { it.scan.operationId == selected }?.resolution
+        val report = reviewUi.review?.takeIf { it.draft.scan.operationId == selected }
+        when {
+            resolution?.receiptId != null -> {
+                Section("Bon als Kauf übernommen", "Die Einlagerung erfolgt je Belegposition unter Käufe.")
+                Action("Käufe und Einlagerungen öffnen", false, "c09_receipt_open_purchases") {
+                    confirmedPurchaseDay?.let { model.showExpenses(it, it) }
+                    onStartOperation()
+                    onShowPurchases()
+                }
+            }
+            resolution != null -> Section("Bonentwurf verworfen")
+            reviewUi.error != null -> Hint(requireNotNull(reviewUi.error))
+            report != null -> key(operation.value, selected, report.snapshot) {
+                ReceiptReviewEditor(report, data, blocked, operation, model) { confirmedPurchaseDay = it }
+            }
+            else -> CircularProgressIndicator()
+        }
+        return
     }
     PhotoControls(true, blocked, model)
     photo.text?.let { result ->
         Fold("Erkannten Bontext ansehen") { SelectionContainer { Text(result.text) } }
         SaveButton("Erkannten Text als Bonentwurf speichern", blocked.value || photo.busy) {
             val key = operation.value; val method = photo.method ?: "GALLERY_OCR"
-            if (c09) scanOperation = key
+            scanOperation = key
             model.save(key) { saveReceiptScan(key, result.text, method, result.imageHash).also(model::showReceiptReview) }
         }
     }
@@ -95,30 +92,11 @@ internal fun ReceiptRecognitionEditor(data: LocalDataState, recognition: Recogni
             label = { Text("Lesbarer Bontext · mehrere Zeilen möglich") }, minLines = 4, maxLines = 12)
         SaveButton("Manuellen Bonentwurf speichern", blocked.value) {
             val key = operation.value; val text = manual
-            if (c09) scanOperation = key
+            scanOperation = key
             model.save(key) { saveReceiptScan(key, text, "MANUAL_TEXT").also(model::showReceiptReview) }
         }
     }
-    if (c09) {
-        C09ReceiptQueue(recognition.scans, ::openReview, { onStartOperation(); onShowPurchases() })
-        return
-    }
-    Text("Bonentwürfe sind keine Zahlungen. Derselbe Bildinhalt wird über seinen Prüfwert wiedergefunden; ein bereits übernommener Entwurf erzeugt keinen zweiten Kauf.")
-    recognition.scans.forEach { draft -> Panel {
-        val parsed = runCatching { ReceiptParser.parse(draft.scan.rawText) }.getOrNull()
-        Section(parsed?.merchant ?: "Händler ungeklärt", "${captureLabel(draft.scan.method)} · ${draft.scan.operationId.take(8)}")
-        Text("${parsed?.purchasedOn ?: "Datum ungeklärt"} · Vorschlag ${parsed?.totalCents?.let(Money::format) ?: "Betrag ungeklärt"}")
-        if (draft.resolution == null) Action("Bonentwurf prüfen ${draft.scan.operationId.take(8)}", true) { model.showReceiptReview(draft.scan.operationId) }
-        else Text(if (draft.resolution.receiptId != null) "Bereits als Kauf übernommen · ${draft.resolution.receiptId}" else "Verworfen · keine Zahlung")
-        if (draft.resolution?.receiptId != null) {
-            Action("Kauf und private Preisprüfung öffnen ${draft.scan.operationId.take(8)}", true) { onShowPurchases() }
-        }
-    } }
-    reviewUi.error?.let { Hint(it) }
-    if (reviewUi.resolved) Hint("Dieser Bonentwurf wurde bereits übernommen oder verworfen. Gespeicherte Käufe stehen unter Käufe; Lagerzugänge dort separat bestätigen.", Sage)
-    reviewUi.review?.let { report -> key(operation.value, report.draft.scan.operationId, report.snapshot) {
-        ReceiptReviewEditor(report, data, blocked, operation, model)
-    } }
+    C09ReceiptQueue(recognition.scans, ::openReview, { onStartOperation(); onShowPurchases() })
 }
 
 @Composable
@@ -141,7 +119,7 @@ private fun ReceiptReviewEditor(report: ReceiptReview, data: LocalDataState, blo
     var distinct by remember(operation.value, report.snapshot) { mutableStateOf(false) }
     var discard by remember(operation.value, report.snapshot) { mutableStateOf(false) }
     var reason by rememberSaveable { mutableStateOf("") }
-    val c09 = LocalC09Enabled.current
+
     var editHeader by rememberSaveable { mutableStateOf(false) }
     var editLine by rememberSaveable { mutableStateOf<Int?>(null) }
     fun clearLineIdentity(index: Int) {
@@ -150,12 +128,10 @@ private fun ReceiptReviewEditor(report: ReceiptReview, data: LocalDataState, blo
         confirmed = false
     }
     Panel {
-        Section("Bonvorschläge prüfen", if (c09) captureLabel(report.draft.scan.method) else "Entwurf ${report.draft.scan.operationId.take(8)} · ${captureLabel(report.draft.scan.method)}")
-        if (LocalC09Enabled.current) {
-            val kept = include.indices.filter { include[it] }
-            val missing = kept.count { versions[it].isBlank() }
-            Text("${kept.size} Positionen ausgewählt · $missing ohne Produktzuordnung", Modifier.testTag("c09_receipt_review_counts"))
-        }
+        Section("Bonvorschläge prüfen", captureLabel(report.draft.scan.method))
+        val kept = include.indices.filter { include[it] }
+        val missing = kept.count { versions[it].isBlank() }
+        Text("${kept.size} Positionen ausgewählt · $missing ohne Produktzuordnung", Modifier.testTag("c09_receipt_review_counts"))
         report.parsed.warnings.forEach { Hint(it) }
         Text("Vorbefüllte Angaben sind Vorschläge. Leere Felder bleiben unbekannt. Ändern sich Alias-/Produktdaten, wird diese Prüfung aus dem Originaltext neu aufgebaut.")
         Fold("Unveränderten Ausgangstext ansehen") { SelectionContainer { Text(current.value.draft.scan.rawText) } }
@@ -164,20 +140,17 @@ private fun ReceiptReviewEditor(report: ReceiptReview, data: LocalDataState, blo
             merchant = it; confirmed = false; distinct = false
             versions = versions.mapIndexed { i, value -> if (manualVersions[i]) value else "" }
         })
-        if (c09) StockDateField("Kaufdatum · optional", day, { day = it; confirmed = false; distinct = false }, calendarOnly = true, optional = true)
-        else Field("Geprüftes Kaufdatum JJJJ-MM-TT · optional", day, { day = it; confirmed = false; distinct = false })
+        StockDateField("Kaufdatum · optional", day, { day = it; confirmed = false; distinct = false }, calendarOnly = true, optional = true)
         Field("Geprüfter bezahlter Gesamtbetrag in EUR · optional", total, { total = it; confirmed = false; distinct = false })
         Text("Den wirklich bezahlten Betrag prüfen. Bar gegeben, Rückgeld, Steuer und Positionssumme ersetzen ihn nicht. Eine abfotografierte Rechnung beweist noch keine Zahlung.")
         }
-        if (c09) {
-            Section(merchant.ifBlank { "Händler ungeklärt" }, day.ifBlank { "Datum ungeklärt" })
-            Text(total.takeIf { it.isNotBlank() }?.let { runCatching { Money.parse(it) }.getOrNull()?.let(Money::format) }
-                ?: "Betrag ungeklärt", style = MaterialTheme.typography.headlineSmall)
-            Action("Bondaten bearbeiten", true, "c10_receipt_header_edit") { editHeader = true }
-            if (editHeader) StockTaskDialog("Bondaten prüfen", false, null, { editHeader = false },
-                closeLabel = "Fertig", tag = "c10_receipt_header_dialog", content = headerEditor)
-            Section("Bonpositionen")
-        } else headerEditor()
+        Section(merchant.ifBlank { "Händler ungeklärt" }, day.ifBlank { "Datum ungeklärt" })
+        Text(total.takeIf { it.isNotBlank() }?.let { runCatching { Money.parse(it) }.getOrNull()?.let(Money::format) }
+            ?: "Betrag ungeklärt", style = MaterialTheme.typography.headlineSmall)
+        Action("Bondaten bearbeiten", true, "c10_receipt_header_edit") { editHeader = true }
+        if (editHeader) StockTaskDialog("Bondaten prüfen", false, null, { editHeader = false },
+            closeLabel = "Fertig", tag = "c10_receipt_header_dialog", content = headerEditor)
+        Section("Bonpositionen")
         originals.indices.forEach { index ->
             val match = current.value.matches.getOrNull(index)
             val lineEditor: @Composable ColumnScope.() -> Unit = {
@@ -256,29 +229,27 @@ private fun ReceiptReviewEditor(report: ReceiptReview, data: LocalDataState, blo
                 sourceLine?.takeIf { it.originalText == originals[index] }?.quantityText?.let { Text("Gedruckte Mengenangabe: $it · Lagerbasis bleibt ungeklärt") }
                 Text("Die Produktzuordnung erzeugt hier keinen Lagerzugang. Nutzbare Menge, Einheit, Haltbarkeit und Ort später unter Käufe prüfen.")
             }
-            if (c09) {
-                val name = names[index].ifBlank { "Position ${index + 1}" }
-                val price = prices[index].takeIf(String::isNotBlank)?.let { runCatching { Money.parse(it) }.getOrNull()?.let(Money::format) } ?: "Betrag offen"
-                val linkedProduct = data.versions.find { it.id == versions[index] }
-                val status = when {
-                    !include[index] -> "Nicht übernehmen"
-                    linkedProduct != null -> linkedProduct.name
-                    else -> "Zuordnung offen"
-                }
-                Panel(Modifier.testTag("c10_receipt_position_$index")) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Column(Modifier.weight(1f)) {
-                            Text(name, style = MaterialTheme.typography.titleMedium)
-                            Text("$price · $status", style = MaterialTheme.typography.bodyMedium)
-                        }
-                        GlassTextButton({ editLine = index }, Modifier.testTag("c10_receipt_edit_$index"), enabled = !blocked.value) {
-                            Text("Prüfen")
-                        }
+            val name = names[index].ifBlank { "Position ${index + 1}" }
+            val price = prices[index].takeIf(String::isNotBlank)?.let { runCatching { Money.parse(it) }.getOrNull()?.let(Money::format) } ?: "Betrag offen"
+            val linkedProduct = data.versions.find { it.id == versions[index] }
+            val status = when {
+                !include[index] -> "Nicht übernehmen"
+                linkedProduct != null -> linkedProduct.name
+                else -> "Zuordnung offen"
+            }
+            Panel(Modifier.testTag("c10_receipt_position_$index")) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text(name, style = MaterialTheme.typography.titleMedium)
+                        Text("$price · $status", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    GlassTextButton({ editLine = index }, Modifier.testTag("c10_receipt_edit_$index"), enabled = !blocked.value) {
+                        Text("Prüfen")
                     }
                 }
-                if (editLine == index) StockTaskDialog("Bonposition ${index + 1} prüfen", false, null, { editLine = null },
-                    closeLabel = "Fertig", tag = "c10_receipt_line_dialog", content = lineEditor)
-            } else Fold("Bonposition ${index + 1} prüfen", content = lineEditor)
+            }
+            if (editLine == index) StockTaskDialog("Bonposition ${index + 1} prüfen", false, null, { editLine = null },
+                closeLabel = "Fertig", tag = "c10_receipt_line_dialog", content = lineEditor)
         }
         Action("Geprüfte Bonposition ergänzen", true) {
             if (originals.size < 200) {
@@ -289,10 +260,9 @@ private fun ReceiptReviewEditor(report: ReceiptReview, data: LocalDataState, blo
         val duplicateConfirmation: @Composable ColumnScope.() -> Unit = {
             Check("Falls ein passender Kauf existiert: eigenständigen weiteren realen Einkauf bestätigen", distinct) { distinct = it; confirmed = false }
         }
-        if (c09) Fold("Falls der Bon einem vorhandenen Kauf ähnelt", content = duplicateConfirmation)
-        else duplicateConfirmation()
+        Fold("Falls der Bon einem vorhandenen Kauf ähnelt", content = duplicateConfirmation)
         Check("Bonangaben geprüft und diesen Einkauf tatsächlich bezahlt · kein Lagerzugang", confirmed) { confirmed = it }
-        SaveButton("Geprüften Bon als bezahlten Einkauf übernehmen", blocked.value || (c09 && (!confirmed || reason.isBlank()))) {
+        SaveButton("Geprüften Bon als bezahlten Einkauf übernehmen", blocked.value || ((!confirmed || reason.isBlank()))) {
             val key = operation.value; val raw = originals.toList(); val labels = names.toList(); val costs = prices.toList()
             val selected = versions.toList(); val kept = include.toList(); val shop = merchant.trim().takeIf(String::isNotEmpty)
             val purchasedOn = day.trim().takeIf(String::isNotEmpty); val paid = total; val why = reason; val accepted = confirmed; val separate = distinct

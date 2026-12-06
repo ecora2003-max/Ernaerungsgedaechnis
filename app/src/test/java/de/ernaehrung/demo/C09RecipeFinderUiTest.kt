@@ -1,12 +1,8 @@
 package de.ernaehrung.demo
 
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import de.ernaehrung.demo.ui.c09.design.C12FinderFrame
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -17,7 +13,6 @@ import de.ernaehrung.demo.data.local.*
 import de.ernaehrung.demo.ui.DemoTheme
 import de.ernaehrung.demo.ui.LocalDataViewModel
 import de.ernaehrung.demo.ui.c09.C09MealContext
-import de.ernaehrung.demo.ui.c09.LocalC09Enabled
 import de.ernaehrung.demo.ui.screens.KitchenEditor
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -67,7 +62,7 @@ class C09RecipeFinderUiTest {
         rule.runOnUiThread {
             val model = LocalDataViewModel(store)
             rule.activity.setContent {
-                CompositionLocalProvider(LocalC09Enabled provides true) {
+                run {
                     DemoTheme {
                         val state by model.state.collectAsStateWithLifecycle()
                         C12FinderFrame(Modifier.fillMaxSize()) {

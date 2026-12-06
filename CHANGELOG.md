@@ -12,4 +12,5 @@
 ## A2 — Entwicklungsstand, noch nicht ausgeliefert
 - Organisatorischer Neustart: alte Zulieferer-/Abnahmedokumente, Automations-Workflows, historische Downloads und Prüfhilfen entfernt. Architektur/Changelog ersetzen alte Dokumentationsstruktur.
 - Produktive aktuelle UX dauerhaft als einzige Startoberfläche; Demo-Tour und ausschließlich zugehörige Beispieldaten/-screens entfernt. Alte isolierte Build-Profile entfernt, Paket-ID gegenüber A1 unverändert.
+- Codebereinigung fortgesetzt: globalen UX-Modusschalter, alte Oberflächenzweige und Startmenü-Hilfen entfernt; nicht angebundene Zulieferer-Preisübergabe und alte Einkaufsoptimierung samt zugehörigen Prüfdateien gelöscht. Aktive Preis-, Bestands-, Gesundheits-, Rezept- und Migrationslogik bleibt erhalten.
 - Keine neue APK veröffentlicht. A2 wird erst nach dem nächsten beauftragten Build in Drive abgelegt.

@@ -9,7 +9,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -18,7 +17,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import de.ernaehrung.demo.data.local.*
 import de.ernaehrung.demo.ui.*
 import de.ernaehrung.demo.ui.c09.C09MealContext
-import de.ernaehrung.demo.ui.c09.LocalC09Enabled
 import de.ernaehrung.demo.ui.c09.stock.C09CatalogProduct
 import de.ernaehrung.demo.ui.c09.stock.C10StockWorkspace
 import de.ernaehrung.demo.ui.c09.stock.StockDateField
@@ -84,7 +82,7 @@ fun LocalDataContent(model: LocalDataViewModel, initialSection: String = "Katalo
     val recognitionMode = recognitionModeState ?: localRecognitionMode
     val blocked = save.busy || save.succeeded
 
-    val c09 = LocalC09Enabled.current && !showSectionNavigation
+    val c09 = !showSectionNavigation
     if (!c09) {
     Heading(if (showSectionNavigation) "Lokaler Testbereich" else mode, "Produkte und tatsächliche Ereignisse lokal speichern")
     Hint(if (showSectionNavigation)
@@ -228,11 +226,8 @@ private fun LocalSections(selected: String, onSelect: (String) -> Unit) =
 internal fun WrappingChoices(options: List<String>, selected: String, tagPrefix: String, onSelect: (String) -> Unit) {
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         options.forEach { section ->
-            if (LocalC09Enabled.current) GlassFilterChip(selected == section, { onSelect(section) }, label = { Text(section) },
+            GlassFilterChip(selected == section, { onSelect(section) }, label = { Text(section) },
                 modifier = Modifier.heightIn(min = 48.dp).testTag("$tagPrefix$section"))
-            else FilterChip(selected == section, { onSelect(section) }, label = { Text(section) },
-                modifier = Modifier.heightIn(min = 48.dp).testTag("$tagPrefix$section"),
-                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Forest, selectedLabelColor = Color.White))
         }
     }
 }
@@ -378,7 +373,7 @@ internal fun ReceiptEditor(state: LocalDataState, busy: Boolean, operationId: St
             }
         }
         Field("Zugangsmenge in ${if (inputUnit == "Packung") "Packungen" else inputUnit ?: "Basiseinheiten"}", quantity, { quantity = it })
-        if (flat && LocalC09Enabled.current) {
+        if (flat) {
             StockDateField("Zugangsdatum · optional", acquired, { acquired = it }, calendarOnly = true, optional = true)
             StockDateField("Mindesthaltbarkeit · optional", bestBefore, { bestBefore = it }, calendarOnly = true, optional = true)
             StockDateField("Verbrauchsdatum · optional", useBy, { useBy = it }, calendarOnly = true, optional = true)
@@ -452,7 +447,7 @@ internal fun ConsumptionEditor(state: LocalDataState, busy: Boolean, operationId
                     Modifier.weight(1f), enabled = !busy) { Text("Alles") }
             }
         }
-        if (flat && LocalC09Enabled.current) StockDateField("Verzehrdatum", day, {
+        if (flat) StockDateField("Verzehrdatum", day, {
             day = it; confirmed = false
         }, calendarOnly = true) else Field("Verzehrdatum JJJJ-MM-TT", day, {
             day = it
@@ -485,8 +480,7 @@ private fun ContextEditor(title: String, flat: Boolean, content: @Composable Col
     }
 }
 @Composable internal fun SaveButton(label: String, busy: Boolean, onClick: () -> Unit) {
-    if (LocalC09Enabled.current) GlassButton(onClick, Modifier.fillMaxWidth().testTag(label), enabled = !busy) { Text(label) }
-    else Button(onClick, Modifier.fillMaxWidth().testTag(label), enabled = !busy) { Text(label) }
+    GlassButton(onClick, Modifier.fillMaxWidth().testTag(label), enabled = !busy) { Text(label) }
 }
 private fun optionalNutrient(value: String): Double? {
     if (value.isBlank()) return null

@@ -12,7 +12,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import de.ernaehrung.demo.data.local.*
 import de.ernaehrung.demo.ui.*
-import de.ernaehrung.demo.ui.c09.LocalC09Enabled
 import de.ernaehrung.demo.ui.c09.design.GlassTextButton
 import de.ernaehrung.demo.ui.c09.stock.StockDateField
 import kotlinx.coroutines.CancellationException
@@ -53,7 +52,7 @@ internal fun StockEventEditor(state: LocalDataState, blocked: Boolean, key: Stri
             }
         }
         Field(if (kind == "Istzählung") "Tatsächlich gezählter Restbestand · 0 erlaubt" else "Menge für Bestandsvorgang", quantity, { quantity = it; confirmed = false })
-        if (LocalC09Enabled.current && kind != "Istzählung" && batch != null && batch.stockAmount in 1L..Amounts.MAX) {
+        if ((kind != "Istzählung") && batch != null && batch.stockAmount in 1L..Amounts.MAX) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (batch.stockAmount % 2L == 0L) GlassTextButton(onClick = {
                     quantity = Amounts.format(batch.stockAmount / 2L); confirmed = false
@@ -68,7 +67,7 @@ internal fun StockEventEditor(state: LocalDataState, blocked: Boolean, key: Stri
         }
         StockDateField("Datum des Bestandsvorgangs", date, { date = it; confirmed = false }, calendarOnly = flat)
         Field("Begründung des Bestandsvorgangs", reason, { reason = it; confirmed = false })
-        if (LocalC09Enabled.current && batch != null && quantity.isNotBlank()) {
+        if ((batch != null) && quantity.isNotBlank()) {
             val amount = runCatching { if (kind == "Istzählung") Amounts.parseCount(quantity) else Amounts.parse(quantity) }.getOrNull()
             val remaining = amount?.let { if (kind == "Istzählung") it else batch.stockAmount - it }
             if (remaining != null && remaining >= 0) {

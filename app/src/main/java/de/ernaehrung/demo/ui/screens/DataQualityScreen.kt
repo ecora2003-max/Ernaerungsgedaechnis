@@ -17,7 +17,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import de.ernaehrung.demo.data.local.*
 import de.ernaehrung.demo.ui.*
-import de.ernaehrung.demo.ui.c09.LocalC09Enabled
 import de.ernaehrung.demo.ui.c09.data.C10TaskDetails
 
 @Composable
@@ -38,10 +37,10 @@ private fun countLabel(count: Int, singular: String, plural: String): String =
 internal fun DataQualityScreen(onOpen: (DataQualityIssue) -> Unit) {
     val model = rememberDataQualityModel()
     val state by model.state.collectAsStateWithLifecycle()
-    val c09 = LocalC09Enabled.current
+
     var categoryName by rememberSaveable { mutableStateOf<String?>(null) }
     val category = categoryName?.let(DataQualityCategory::valueOf)
-        ?: (if (c09) state.snapshot?.issues?.firstOrNull()?.category else null)
+        ?: (state.snapshot?.issues?.firstOrNull()?.category)
         ?: DataQualityCategory.PRODUCT
     LifecycleResumeEffect(model) {
         model.refresh()
@@ -59,15 +58,13 @@ internal fun DataQualityScreen(onOpen: (DataQualityIssue) -> Unit) {
         }
         snapshot == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
         else -> {
-            if (c09) {
-                val affected = snapshot.issues.map { it.category }.distinct().size
-                Panel(color = if (snapshot.issues.isEmpty()) Sage else Amber) {
-                    Text(countLabel(snapshot.issues.size, "offener Prüfpunkt", "offene Prüfpunkte") +
-                        " in " + countLabel(affected, "Bereich", "Bereichen"), Modifier.testTag("c09_quality_total"),
-                        style = MaterialTheme.typography.titleLarge)
-                    Text("Wähle einen Bereich und ergänze die tatsächlichen Angaben.")
-                    OutlinedButton({ model.refresh() }, Modifier.fillMaxWidth().testTag("c10_quality_refresh")) { Text("Daten erneut prüfen") }
-                }
+            val affected = snapshot.issues.map { it.category }.distinct().size
+            Panel(color = if (snapshot.issues.isEmpty()) Sage else Amber) {
+                Text(countLabel(snapshot.issues.size, "offener Prüfpunkt", "offene Prüfpunkte") +
+                    " in " + countLabel(affected, "Bereich", "Bereichen"), Modifier.testTag("c09_quality_total"),
+                    style = MaterialTheme.typography.titleLarge)
+                Text("Wähle einen Bereich und ergänze die tatsächlichen Angaben.")
+                OutlinedButton({ model.refresh() }, Modifier.fillMaxWidth().testTag("c10_quality_refresh")) { Text("Daten erneut prüfen") }
             }
             Text("Prüftag ${snapshot.checkedOn} · Europe/Berlin", Modifier.testTag("quality_checked_on"))
             val products = countLabel(snapshot.products, "aktuelles Produkt", "aktuelle Produkte")

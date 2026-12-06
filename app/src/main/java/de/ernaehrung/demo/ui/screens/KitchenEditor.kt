@@ -17,7 +17,6 @@ import androidx.compose.ui.platform.testTag
 import de.ernaehrung.demo.data.local.*
 import de.ernaehrung.demo.ui.*
 import de.ernaehrung.demo.ui.c09.C09MealContext
-import de.ernaehrung.demo.ui.c09.LocalC09Enabled
 import de.ernaehrung.demo.ui.c09.recipes.C09RecipeWorkspace
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
@@ -30,26 +29,17 @@ internal fun KitchenEditor(state: LocalDataState, blocked: Boolean, key: String,
     c09KitchenStart: Boolean = false,
     onPlanRecipe: ((String) -> Unit)? = null) {
     val productionPrefill by model.productionPrefillState.collectAsStateWithLifecycle()
-    if (LocalC09Enabled.current) {
-        C09RecipeWorkspace(state, blocked, model, c09MealContext, initialIngredient != null,
-            productionPrefill?.requestSequence,
-            onPlanRecipeWithContext,
-            onPlanPreparedWithContext,
-            aiEditor = { meal, plan, chat ->
-                RecipeSuggestions(state, blocked, model, meal, plan, chat)
-            },
-            manualEditor = { RecipeEditor(state, blocked, key, model, initialIngredient) },
-            kitchen = {
-                KitchenActuals(state, blocked, key, model, productionPrefill, onOpenStorageCapacity)
-            }, c09KitchenStart = c09KitchenStart)
-        return
-    }
-    Heading("Rezepte & tatsächliche Herstellung", "Kochen ist kein Essen.")
-    Hint("Rezept speichern erzeugt keinen Bestand. Erst die bestätigte Herstellung entnimmt Zutaten und legt eine neue Fertigportionencharge an. Portionsnährwerte werden aus tatsächlichen Zutaten und Ausbeuten berechnet; Datenlücken bleiben sichtbar.", Sage)
-    RecipeEditor(state, blocked, key, model, initialIngredient)
-    RecipeSuggestions(state, blocked, model)
-    KitchenActuals(state, blocked, key, model, productionPrefill, onOpenStorageCapacity)
-    RecipeLibrary(state,blocked,model,onPlanRecipe)
+    C09RecipeWorkspace(state, blocked, model, c09MealContext, initialIngredient != null,
+        productionPrefill?.requestSequence,
+        onPlanRecipeWithContext,
+        onPlanPreparedWithContext,
+        aiEditor = { meal, plan, chat ->
+            RecipeSuggestions(state, blocked, model, meal, plan, chat)
+        },
+        manualEditor = { RecipeEditor(state, blocked, key, model, initialIngredient) },
+        kitchen = {
+            KitchenActuals(state, blocked, key, model, productionPrefill, onOpenStorageCapacity)
+        }, c09KitchenStart = c09KitchenStart)
 }
 
 @Composable

@@ -1,7 +1,6 @@
 package de.ernaehrung.demo.ui.screens
 
 import de.ernaehrung.demo.ui.c09.design.WorkspaceTextButton as TextButton
-import de.ernaehrung.demo.ui.c09.design.WorkspaceFilterChip as FilterChip
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,8 +34,6 @@ import de.ernaehrung.demo.data.local.FoodDatabase
 import de.ernaehrung.demo.data.local.FoodStore
 import de.ernaehrung.demo.data.local.Nutrient
 import de.ernaehrung.demo.ui.Heading
-import de.ernaehrung.demo.ui.Panel
-import de.ernaehrung.demo.ui.c09.LocalC09Enabled
 import de.ernaehrung.demo.ui.FitnessPresentation
 import de.ernaehrung.demo.ui.Fold
 import kotlinx.coroutines.flow.catch
@@ -55,55 +52,44 @@ internal fun FitnessEnergyCoverageScreen(onOpenDiary: (String) -> Unit, embedded
     }
     val state by flow.collectAsStateWithLifecycle(initialValue = null)
     Column(Modifier.fillMaxWidth().testTag("fitness_energy_coverage"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        val c09 = LocalC09Enabled.current
-        if (c09) {
-            if (!embedded) Heading("Datenabdeckung")
-            C14Heading("Wie vollständig sind deine Daten?")
-            C14Small("Anzahl der Tage mit gespeicherten Angaben. Keine Verbrauchs- oder Bedarfsberechnung.")
-            C14Segments(EnergyCoveragePeriod.entries.map { "${it.days} Tage" }, "${period.days} Tage") { label ->
-                periodName = EnergyCoveragePeriod.entries.first { "${it.days} Tage" == label }.name
-            }
-        } else Text("Datenlage für die Energieanalyse", style = MaterialTheme.typography.headlineSmall)
-        if (!c09) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            EnergyCoveragePeriod.entries.forEach { choice ->
-                FilterChip(period == choice, { periodName = choice.name }, label = { Text("${choice.days} Tage") },
-                    modifier = Modifier.testTag("fitness_energy_period_${choice.days}"))
-            }
+
+        if (!embedded) Heading("Datenabdeckung")
+        C14Heading("Wie vollständig sind deine Daten?")
+        C14Small("Anzahl der Tage mit gespeicherten Angaben. Keine Verbrauchs- oder Bedarfsberechnung.")
+        C14Segments(EnergyCoveragePeriod.entries.map { "${it.days} Tage" }, "${period.days} Tage") { label ->
+            periodName = EnergyCoveragePeriod.entries.first { "${it.days} Tage" == label }.name
         }
+
         val days = state?.getOrNull()?.takeIf { it.size == period.days && it.first().date == today }
         when {
             state?.isFailure == true -> Text("Die lokale Datenlage ist gerade nicht lesbar.")
             days == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
             else -> {
-                if (c09) C14Small("${c14Date(days.last().date.toString())} – ${c14Date(days.first().date.toString())}") else Text("${days.last().date} bis ${days.first().date} · Europe/Berlin")
+                C14Small("${c14Date(days.last().date.toString())} – ${c14Date(days.first().date.toString())}")
                 val intakeDays = days.count { it.completeIntake }
                 val weightDays = days.count { it.weightMeasurements > 0 }
                 val activityDays = days.count { it.activitySources.isNotEmpty() }
                 val intakeLabel = "$intakeDays von ${period.days} Tagen mit bestätigter und vollständiger Ernährungsenergie"
                 val weightLabel = "$weightDays Tage mit bekannten, einbezogenen Gewichtsmessungen"
                 val activityLabel = "Tage mit Aktivenergie-Intervallen: $activityDays von ${period.days}"
-                if (c09) C14Tile {
+                C14Tile {
                     CoverageBar("Ernährung vollständig erfasst", intakeDays, period.days, Modifier.testTag("fitness_energy_food_count"))
                     CoverageBar("Gewicht gemessen", weightDays, period.days)
                     CoverageBar("Aktivenergie-Intervalle vorhanden", activityDays, period.days)
                     if (intakeDays == 0 && weightDays == 0 && activityDays == 0) C14Small("Noch keine passenden Angaben im gewählten Zeitraum.")
-                } else {
-                    Text(intakeLabel, Modifier.testTag("fitness_energy_food_count"))
-                    Text(weightLabel)
-                    Text(activityLabel)
                 }
                 val overlapDays = days.count { it.activityCoverage.hasOverlap }
                 if (overlapDays > 0) {
                     Text("Tage mit überlappenden Aktivenergie-Intervallen: $overlapDays",
                         Modifier.testTag("fitness_energy_overlap_days"))
                 }
-                if (c09) Fold("Was bedeutet die Abdeckung?") {
+                Fold("Was bedeutet die Abdeckung?") {
                     Text("Zeitraum: ${days.last().date} bis ${days.first().date} · Europe/Berlin")
                     Text(intakeLabel)
                     Text(weightLabel)
                     Text(activityLabel)
                     Text("Gewichtsmessungen zählen am Messtag. Die Zeitabdeckung der Aktivenergie-Daten sagt nichts über Trainingsdauer oder Kalorienverbrauch aus. Fehlende Daten bedeuten nicht null Aktivität oder null Energie.")
-                } else Text("Gewichtsmessungen zählen am Messtag. Die Zeitabdeckung der Aktivenergie-Daten sagt nichts über Trainingsdauer oder Kalorienverbrauch aus.")
+                }
                 Fold("Tagesdetails") {
                     days.forEach { item ->
                         Text(item.date.toString(), style = MaterialTheme.typography.titleSmall)

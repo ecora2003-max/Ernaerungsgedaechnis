@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -18,7 +17,6 @@ import androidx.test.core.app.ApplicationProvider
 import de.ernaehrung.demo.data.local.*
 import de.ernaehrung.demo.ui.LocalDataState
 import de.ernaehrung.demo.ui.LocalDataViewModel
-import de.ernaehrung.demo.ui.c09.LocalC09Enabled
 import de.ernaehrung.demo.ui.c09.design.C09Theme
 import de.ernaehrung.demo.ui.screens.LocalDataContent
 import de.ernaehrung.demo.ui.screens.StockOverviewContent
@@ -55,7 +53,7 @@ class C09StockReceiptJourneyTest {
 
     private fun mount(content: @Composable () -> Unit) {
         rule.runOnUiThread { rule.activity.setContent {
-            CompositionLocalProvider(LocalC09Enabled provides true) {
+            run {
                 C09Theme { Column(Modifier.verticalScroll(rememberScrollState())) { content() } }
             }
         } }

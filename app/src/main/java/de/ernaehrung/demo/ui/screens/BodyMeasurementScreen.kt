@@ -11,10 +11,8 @@ import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import de.ernaehrung.demo.ui.c09.LocalC09Enabled
 import de.ernaehrung.demo.ui.c09.fitness.C09DateButton
 import de.ernaehrung.demo.ui.c09.data.DataChoiceRow
-import de.ernaehrung.demo.ui.c09.data.C10TaskDialog
 import de.ernaehrung.demo.ui.c09.data.C10TaskDetails
 import de.ernaehrung.demo.ui.c09.design.GlassButton
 import de.ernaehrung.demo.ui.c09.design.EGFloatingSheet
@@ -91,8 +89,8 @@ internal fun BodyMeasurementSummary(onOpen: () -> Unit, onOpenHistory: (() -> Un
 @Composable
 internal fun BodyMeasurementScreen(model: BodyMeasurementViewModel = rememberBodyMeasurementModel(), openNewInitially: Boolean = true) {
     val state by model.state.collectAsStateWithLifecycle()
-    val c09 = LocalC09Enabled.current
-    var editorOpen by remember { mutableStateOf(c09 && openNewInitially) }
+
+    var editorOpen by remember { mutableStateOf(openNewInitially) }
     // No health value, draft or consent is retained in saved instance state.
     // Restore only the random operation key and whether it was a correction.
     var operation by rememberSaveable { mutableStateOf("body-${UUID.randomUUID()}") }
@@ -120,20 +118,18 @@ internal fun BodyMeasurementScreen(model: BodyMeasurementViewModel = rememberBod
             choosingLegacy = null
             showHistory = null
             begin()
-            if (c09) editorOpen = false
+            editorOpen = false
         }
     }
-    LaunchedEffect(c09, state.keyChecked, state.key, state.busy, state.run?.kind) {
-        if (c09 && state.keyChecked && state.key == operation && !state.busy && state.run?.kind?.let { it != "OPEN" } == true) {
+    LaunchedEffect(state.keyChecked, state.key, state.busy, state.run?.kind) {
+        if (state.keyChecked && state.key == operation && !state.busy && state.run?.kind?.let { it != "OPEN" } == true) {
             editorOpen = false
         }
     }
     Column(Modifier.fillMaxWidth().testTag("body_screen"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(if (c09) "Messhistorie" else "Körpermessungen", style = MaterialTheme.typography.headlineSmall)
-        if (c09) {
-            GlassButton({ begin() }, Modifier.fillMaxWidth().testTag("body_new"), enabled = !state.busy &&
-                !state.readError && state.history != null) { Text("Messung erfassen") }
-        }
+        Text("Messhistorie", style = MaterialTheme.typography.headlineSmall)
+        GlassButton({ begin() }, Modifier.fillMaxWidth().testTag("body_new"), enabled = !state.busy &&
+            !state.readError && state.history != null) { Text("Messung erfassen") }
         C10TaskDetails("Zu den Messdaten") {
             Text("Manuelle Werte bleiben auf diesem Gerät. Messungen und Geräteschätzungen sind getrennt gekennzeichnet. Möglichst unter vergleichbaren Bedingungen messen; Morgen- und Abendwerte können abweichen.")
             Text("Diese Angaben ändern keine Ernährungsziele, Verzehre oder Vorräte.")
@@ -151,7 +147,7 @@ internal fun BodyMeasurementScreen(model: BodyMeasurementViewModel = rememberBod
                 Text("Korrektur unterbrochen. Wähle den zu korrigierenden Wert erneut in der Messhistorie aus.",
                     Modifier.testTag("body_correction_interrupted"))
             }
-        } else if (!c09 || editorOpen) key(operation) {
+        } else if (editorOpen) key(operation) {
             val editorOperation = operation
             val titleRequester = remember { BringIntoViewRequester() }
             var titlePlaced by remember { mutableStateOf(false) }
@@ -180,7 +176,7 @@ internal fun BodyMeasurementScreen(model: BodyMeasurementViewModel = rememberBod
                     model.save(operation, input, correcting?.id, confirmed, legacyCorrection?.first?.id, legacyCorrection?.second)
                 }
             }
-            if (c09) EGFloatingSheet(
+            EGFloatingSheet(
                 if (correcting != null || legacyCorrection != null) "Messung korrigieren" else "Neue Messung",
                 close = { editorOpen = false }, modifier = Modifier.testTag("c10-body-measurement-dialog"), canClose = !state.busy,
             ) {
@@ -190,11 +186,10 @@ internal fun BodyMeasurementScreen(model: BodyMeasurementViewModel = rememberBod
                 if (!keyReady && !state.busy) OutlinedButton({ model.openOperation(operation) }) { Text("Vorgangsstatus erneut prüfen") }
                 if (state.readError) OutlinedButton({ model.retryHistory() }) { Text("Messdaten erneut lesen") }
                 form()
-            } else form()
+            }
         }
         if (!state.keyChecked && !state.busy) OutlinedButton({ model.openOperation(operation) }) { Text("Vorgangsstatus erneut prüfen") }
-        if (!c09) OutlinedButton({ begin() }, enabled = !state.busy && keyReady && !state.readError && state.history != null,
-            modifier = Modifier.testTag("body_new")) { Text("Neue Messung beginnen") }
+
         val history = state.history
         Text("Messhistorie", style = MaterialTheme.typography.titleMedium)
         if (history != null && history.latest.isEmpty() && history.legacy.isEmpty())
@@ -202,12 +197,10 @@ internal fun BodyMeasurementScreen(model: BodyMeasurementViewModel = rememberBod
         history?.latest?.take(shownCurrent)?.forEach { row ->
             OutlinedCard(Modifier.fillMaxWidth().testTag("body_row_${row.id}")) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (c09) {
-                        Text("${row.name ?: BodyMetric.valueOf(row.metric).label}: ${row.rawValue ?: "Unbekannt"} ${row.unit}",
-                            Modifier.testTag("body_value_${row.id}"), style = MaterialTheme.typography.titleLarge)
-                        Text("${row.localDate} · Manuell · ${BodyQuality.valueOf(row.quality).label}")
-                        C10TaskDetails("Messdetails & Herkunft") { BodyMeasurementDetails(row, "body_detail_${row.id}") }
-                    } else BodyMeasurementDetails(row)
+                    Text("${row.name ?: BodyMetric.valueOf(row.metric).label}: ${row.rawValue ?: "Unbekannt"} ${row.unit}",
+                        Modifier.testTag("body_value_${row.id}"), style = MaterialTheme.typography.titleLarge)
+                    Text("${row.localDate} · Manuell · ${BodyQuality.valueOf(row.quality).label}")
+                    C10TaskDetails("Messdetails & Herkunft") { BodyMeasurementDetails(row, "body_detail_${row.id}") }
                     TextButton({ showHistory = if (showHistory == row.seriesId) null else row.seriesId },
                         Modifier.testTag("body_history_${row.id}")) { Text("Korrekturhistorie anzeigen") }
                     if (showHistory == row.seriesId) {
@@ -315,10 +308,10 @@ private fun BodyMeasurementEditor(previous: BodyMeasurementVersionEntity?, block
         optional(device), optional(model), method, optional(methodDetail), optional(conditions),
         if (method == BodyMethod.BIA) BodyQuality.DEVICE_ESTIMATE else quality, excluded,
         optional(reason).takeIf { correcting })
-    val c09 = LocalC09Enabled.current
-    if (!c09 || correcting) Text(if (previous != null) "Korrektur zu Version ${previous.revision}" else if (legacyInput != null) "Korrektur eines früheren Messfeldes" else "Neue manuelle Messung",
+
+    if (correcting) Text(if (previous != null) "Korrektur zu Version ${previous.revision}" else if (legacyInput != null) "Korrektur eines früheren Messfeldes" else "Neue manuelle Messung",
         titleModifier.testTag("body_editor_title"), style = MaterialTheme.typography.titleMedium)
-    if (!correcting && c09) {
+    if (!correcting) {
         var menuOpen by remember { mutableStateOf(false) }
         Box(titleModifier.fillMaxWidth().testTag("body_editor_title")) {
             C14Action(if (useWaterPreset) "${LegacyBodyField.WATER.customName} (${LegacyBodyField.WATER.unit})" else metric.label,
@@ -346,11 +339,7 @@ private fun BodyMeasurementEditor(previous: BodyMeasurementVersionEntity?, block
         }
     } else Text("${original?.name ?: metric.label} · ${original?.customUnit ?: metric.unit} · Original bleibt erhalten")
     if (legacyInput != null) Text("Ursprüngliches Ortsdatum ist nicht überliefert. Datum ausdrücklich neu prüfen und eingeben; es wird nichts aus UTC vorbelegt.")
-    if (!c09) when (metric) {
-        BodyMetric.WEIGHT -> Text("Möglichst morgens nach dem Toilettengang und vor dem Essen oder Trinken dieselbe Waage verwenden. Ein auf der Uhr eingetragenes Gewicht ist eine Nutzerangabe.")
-        BodyMetric.WAIST -> Text("Die Taille regelmäßig an derselben festgelegten Stelle messen. Du kannst die Messstelle unter „Messbedingungen“ festhalten.")
-        else -> Unit
-    }
+
     fun Modifier.field(tag: String) = fillMaxWidth().testTag(tag)
     OutlinedTextField(raw, { raw = it }, enabled = !unknown, label = { Text("Messwert · ${if (metric == BodyMetric.OTHER) customUnit.orEmpty() else metric.unit}") },
         modifier = Modifier.field("body_input_value"), singleLine = true)
@@ -359,16 +348,12 @@ private fun BodyMeasurementEditor(previous: BodyMeasurementVersionEntity?, block
         OutlinedTextField(name, { name = it }, label = { Text("Körpermaß eindeutig benennen") }, modifier = Modifier.field("body_input_name"))
         OutlinedTextField(unit, { unit = it }, label = { Text("Originaleinheit") }, modifier = Modifier.field("body_input_unit"))
     }
-    if (LocalC09Enabled.current) {
-        C09DateButton(date, "Messdatum · ${if (date == LocalDate.now().toString()) "Heute" else de.ernaehrung.demo.ui.c14.c14Date(date)}", "c09_body_date") { date = it }
-    } else OutlinedTextField(date, { date = it }, label = { Text("Messdatum JJJJ-MM-TT") }, modifier = Modifier.field("body_input_date"), singleLine = true)
-    C10TaskDetails(if (c09) "Weitere Angaben (optional)" else "Uhrzeit, Gerät & Messmethode") {
-        if (c09) {
-            C14Small("Uhrzeit, Gerät, Messmethode und Qualität")
-            OutlinedTextField(date, { date = it }, label = { Text("Messdatum JJJJ-MM-TT") }, modifier = Modifier.field("body_input_date"), singleLine = true)
-            if (metric == BodyMetric.WEIGHT) C14Small("Für vergleichbare Messungen möglichst dieselbe Waage unter ähnlichen Bedingungen verwenden.")
-            if (metric == BodyMetric.WAIST) C14Small("Die Messstelle kannst du unter Messbedingungen festhalten.")
-        }
+    C09DateButton(date, "Messdatum · ${if (date == LocalDate.now().toString()) "Heute" else de.ernaehrung.demo.ui.c14.c14Date(date)}", "c09_body_date") { date = it }
+    C10TaskDetails("Weitere Angaben (optional)") {
+        C14Small("Uhrzeit, Gerät, Messmethode und Qualität")
+        OutlinedTextField(date, { date = it }, label = { Text("Messdatum JJJJ-MM-TT") }, modifier = Modifier.field("body_input_date"), singleLine = true)
+        if (metric == BodyMetric.WEIGHT) C14Small("Für vergleichbare Messungen möglichst dieselbe Waage unter ähnlichen Bedingungen verwenden.")
+        if (metric == BodyMetric.WAIST) C14Small("Die Messstelle kannst du unter Messbedingungen festhalten.")
         OutlinedTextField(time, { time = it }, label = { Text("Uhrzeit HH:MM[:SS] · leer = unbekannt") }, modifier = Modifier.field("body_input_time"), singleLine = true)
         OutlinedTextField(zone, { zone = it }, label = { Text("Zeitzone · leer = unbekannt") }, modifier = Modifier.field("body_input_zone"), singleLine = true)
         OutlinedTextField(offset, { offset = it }, label = { Text("UTC-Versatz bei doppelter Uhrzeit, z.B. +01:00") }, modifier = Modifier.field("body_input_offset"), singleLine = true)
@@ -392,19 +377,18 @@ private fun BodyMeasurementEditor(previous: BodyMeasurementVersionEntity?, block
     }
     if (correcting) OutlinedTextField(reason, { reason = it }, label = { Text("Grund der Korrektur") }, modifier = Modifier.field("body_input_reason"))
     val validation = runCatching { BodyMeasurementRules.normalize(input, Instant.now()) }
-    if (date.isNotBlank() && (!c09 || raw.isNotBlank() || unknown || correcting)) validation.exceptionOrNull()?.message?.let { Text(it) }
+    if (date.isNotBlank() && (raw.isNotBlank() || unknown || correcting)) validation.exceptionOrNull()?.message?.let { Text(it) }
     // Keep fields stable while editing; only the approval subtree changes key.
     // Every input change and immutable predecessor requires a fresh gesture.
     key(input, previous?.id, useWaterPreset) {
         var approved by remember { mutableStateOf(false) }
-        Row { Checkbox(approved, { approved = it }, Modifier.testTag("body_confirm")); Text(if (c09) "Messung bestätigen" else "Diese Messung mit den angezeigten Angaben ausdrücklich bestätigen") }
+        Row { Checkbox(approved, { approved = it }, Modifier.testTag("body_confirm")); Text("Messung bestätigen") }
         val canSave = approved && !blocked && validation.isSuccess && (!correcting || reason.isNotBlank())
         val submit = { val accepted = approved; approved = false; save(input, accepted) }
-        if (c09) EGSheetFooter {
+        EGSheetFooter {
             C12PrimaryButton(if (correcting) "Korrektur speichern" else "Messung speichern", submit,
                 Modifier.testTag("body_save"), enabled = canSave)
-        } else Button(submit, enabled = canSave,
-            modifier = Modifier.testTag("body_save")) { Text(if (!correcting) "Messung speichern" else "Korrekturversion speichern") }
+        }
     }
 }
 
