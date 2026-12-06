@@ -19,3 +19,7 @@
 - Produktive aktuelle UX dauerhaft als einzige Startoberfläche; Demo-Tour und ausschließlich zugehörige Beispieldaten/-screens entfernt. Alte isolierte Build-Profile entfernt, Paket-ID gegenüber A1 unverändert.
 - Codebereinigung fortgesetzt: globalen UX-Modusschalter, alte Oberflächenzweige und Startmenü-Hilfen entfernt; nicht angebundene Zulieferer-Preisübergabe und alte Einkaufsoptimierung samt zugehörigen Prüfdateien gelöscht. Aktive Preis-, Bestands-, Gesundheits-, Rezept- und Migrationslogik bleibt erhalten.
 - Reihendokumentation in `docs/A-Reihe/` zusammengeführt. Build mit `./gradlew :app:assembleDebug` und anschließender A-Reihe-Signierung. Keine automatisierten Funktionstests durchgeführt.
+
+## A3 — Entwicklungsstand, noch nicht ausgeliefert
+- Einkauf → Artikel hinzufügen: Eingabemodus „Packungen“. Packungsanzahl mit hinterlegtem oder manuell angegebenem Packungsinhalt in die Basiseinheit umrechnen; Gesamtmenge anzeigen. Bereits vorgemerkte Mengen werden wie bisher berücksichtigt.
+- APK erst nach ausdrücklicher Nutzerfreigabe.

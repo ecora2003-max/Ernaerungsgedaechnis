@@ -11,8 +11,8 @@ android {
         applicationId="de.ernaehrung.demo.c13functional"
         minSdk=26
         targetSdk=35
-        versionCode = 25
-        versionName="A2"
+        versionCode = 26
+        versionName="A3"
         manifestPlaceholders["appLabel"] = "EG"
         resValue("bool", "c09_functional_enabled", "true")
         testInstrumentationRunner = "de.ernaehrung.demo.SyntheticPersistenceInstrumentation"

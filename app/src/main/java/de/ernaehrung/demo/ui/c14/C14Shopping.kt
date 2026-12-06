@@ -107,9 +107,9 @@ internal fun C14Sheet(title: String, close: ()->Unit, leadingIcon: ImageVector? 
     }, content=content)
 }
 @Composable
-internal fun C14Field(label: String, value: String, onChange: (String)->Unit, decimal: Boolean=false) {
+internal fun C14Field(label: String, value: String, onChange: (String)->Unit, decimal: Boolean=false, wholeNumber: Boolean=false) {
     OutlinedTextField(value,onChange,Modifier.fillMaxWidth(),label={Text(label)},singleLine=true,
-        shape=RoundedCornerShape(16.dp),keyboardOptions=KeyboardOptions(keyboardType=if(decimal)KeyboardType.Decimal else KeyboardType.Text))
+        shape=RoundedCornerShape(16.dp),keyboardOptions=KeyboardOptions(keyboardType=when { wholeNumber->KeyboardType.Number; decimal->KeyboardType.Decimal; else->KeyboardType.Text }))
 }
 @Composable
 internal fun C14Picker(label: String, choices: List<Pair<String,String>>, current: String?, onSelect: (String)->Unit) {

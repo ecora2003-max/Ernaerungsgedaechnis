@@ -51,26 +51,72 @@ internal fun C14AddDialog(request:C14Add,data:LocalDataState,close:()->Unit,enab
     var name by remember(request){mutableStateOf(product?.name ?: request.name)}
     var unit by remember(request){mutableStateOf(product?.baseUnit ?: request.unit)}
     var amount by remember(request){mutableStateOf((request.amount ?: product?.packageAmount)?.let(Amounts::format).orEmpty())}
-    val number=runCatching{Amounts.parse(amount)}.getOrNull()
+    var packageMode by remember(request){mutableStateOf(false)}
+    var packageCount by remember(request){mutableStateOf("")}
+    var manualPackageSize by remember(request){mutableStateOf("")}
+    val baseUnit=product?.baseUnit ?: unit
+    val knownPackageSize=product?.packageAmount?.takeIf{it in 1..Amounts.MAX}
+    val packageSize=knownPackageSize ?: runCatching{Amounts.parse(manualPackageSize)}.getOrNull()
+    val directAmount=runCatching{Amounts.parse(amount)}.getOrNull()
+    val count=packageCount.trim().takeIf{it.matches(Regex("[0-9]+"))}?.toLongOrNull()?.takeIf{it>0}
+    val packageAmount=if(count!=null && packageSize!=null)
+        runCatching{Amounts.positive(Math.multiplyExact(count,packageSize))}.getOrNull() else null
+    val number=if(packageMode) packageAmount else directAmount
     val matches=products.filter{ name.isBlank() || it.name.contains(name.trim(),true) || it.brand?.contains(name.trim(),true)==true }.take(8)
     C14Sheet(if(request.restock)"Vorrat ergänzen" else "Artikel hinzufügen",close){
         C14Field("Artikel suchen oder eingeben",name,{
-            if(it!=name){id=null;name=it}
+            if(it!=name){
+                if(id!=null) manualPackageSize=""
+                id=null;name=it
+            }
         })
         if(product==null && matches.isNotEmpty()){
             C14Small("Passende Artikel")
             matches.forEach{p->C14Action(p.name,p.brand ?: p.baseUnit.label,Icons.Outlined.Add){
-                id=p.id;name=p.name;unit=p.baseUnit
+                id=p.id;name=p.name;unit=p.baseUnit;manualPackageSize=""
                 if(amount.isBlank()) amount=p.packageAmount?.let(Amounts::format).orEmpty()
             }}
         }
         if(product!=null) C14Badge("Aus deinem Katalog: ${product.name}",true)
         else if(name.isNotBlank()) C14Small("Ohne Auswahl wird der Name als eigener Einkaufswunsch gespeichert.")
-        if(product==null)C14Segments(BaseUnit.entries.map{it.label},unit.label){label->unit=BaseUnit.entries.first{it.label==label}}
-        C14Field("Gewünschte Menge (${(product?.baseUnit ?: unit).label})",amount,{amount=it},true)
+        val units=if(product==null) BaseUnit.entries.map{it.label} else listOf(baseUnit.label)
+        C14Segments(units+"Packungen",if(packageMode)"Packungen" else baseUnit.label){label->
+            if(label=="Packungen"){
+                if(!packageMode && directAmount!=null && packageSize!=null)
+                    packageCount=if(directAmount%packageSize==0L) (directAmount/packageSize).toString() else ""
+                packageMode=true
+            } else {
+                val selectedUnit=BaseUnit.entries.first{it.label==label}
+                if(packageMode && selectedUnit==baseUnit && packageAmount!=null) amount=Amounts.format(packageAmount)
+                if(selectedUnit!=baseUnit) manualPackageSize=""
+                unit=selectedUnit;packageMode=false
+            }
+        }
+        if(packageMode){
+            C14Field("Anzahl Packungen",packageCount,{packageCount=it},wholeNumber=true)
+            if(knownPackageSize!=null){
+                C14Small("1 Packung = ${Amounts.format(knownPackageSize)} ${baseUnit.label} (Katalog)")
+            } else {
+                if(product==null){
+                    C14Small("Einheit des Packungsinhalts")
+                    C14Segments(BaseUnit.entries.map{it.label},baseUnit.label){label->
+                        val selected=BaseUnit.entries.first{it.label==label}
+                        if(selected!=unit){unit=selected;manualPackageSize=""}
+                    }
+                }
+                C14Field("Inhalt je Packung (${baseUnit.label})",manualPackageSize,{manualPackageSize=it},true)
+                C14Small("Packungsgröße angeben, damit die Einkaufsmenge und der Preisvergleich stimmen.")
+            }
+            if(packageAmount!=null) C14Small("Gesamtmenge: ${Amounts.format(packageAmount)} ${baseUnit.label}",C12Forest)
+            else if(packageCount.isNotBlank() && count==null) C14Small("Bitte eine positive, ganze Anzahl eingeben.")
+            else if(count!=null && packageSize!=null) C14Small("Die Gesamtmenge ist zu groß.")
+        } else {
+            C14Field("Gewünschte Menge (${baseUnit.label})",amount,{amount=it},true)
+        }
         C14Small(if(request.restock)"Zusätzlich zum aktuellen Mahlzeitenplan." else "Bereits vorgemerkte Mengen werden berücksichtigt.")
-        EGSheetFooter { C12PrimaryButton("Zur Einkaufsliste",{if(number!=null)save(product?.id,product?.name ?: name.trim(),product?.baseUnit ?: unit,number)},
-            enabled=enabled && number!=null && name.trim().isNotBlank() && name.trim().length<=200 && (!request.restock || product!=null)) }
+        EGSheetFooter { C12PrimaryButton("Zur Einkaufsliste",{
+            if(number!=null)save(product?.id,product?.name ?: name.trim(),baseUnit,number)
+        },enabled=enabled && number!=null && name.trim().isNotBlank() && name.trim().length<=200 && (!request.restock || product!=null)) }
     }
 }
 @Composable
