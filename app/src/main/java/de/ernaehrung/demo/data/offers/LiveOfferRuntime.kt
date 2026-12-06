@@ -42,7 +42,7 @@ internal data class LiveSourceInfo(val retailer: LiveRetailer, val sourceId: Str
 /** Source states are configuration diagnostics, not universal licence requirements.
  * A real source/branch profile is still required for HTTP. GET success cannot create one. */
 internal object LiveSourceCatalogue {
-    const val SOURCE_EVIDENCE = "https://github.com/ecora2003-max/Ernaerungsgedaechnis/blob/main/ARCHITEKTUR.md#preise-und-h%C3%A4ndler"
+    const val SOURCE_EVIDENCE = "https://github.com/ecora2003-max/Ernaerungsgedaechnis/blob/main/docs/A-Reihe/ARCHITEKTUR.md#preise-und-h%C3%A4ndler"
     val sources = LiveRetailer.entries.map { retailer -> when (retailer) {
         LiveRetailer.KNUSPR -> LiveSourceInfo(retailer, "knuspr-official-mcp", LiveSourceStatus.DEFERRED,
             "https://www.knuspr.de/mcp-docs", "Für später zurückgestellt. Zuerst werden die acht stationären Händler angeschlossen. Eine vorhandene Anmeldung bleibt erhalten; es wird kein automatischer Knuspr-Abruf gestartet.")
