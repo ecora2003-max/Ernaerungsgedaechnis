@@ -3,10 +3,11 @@ package de.ernaehrung.demo.ui.screens
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import de.ernaehrung.demo.ui.c09.design.WorkspaceButton as Button
+import de.ernaehrung.demo.ui.c09.design.WorkspaceOutlinedButton as OutlinedButton
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -36,6 +37,9 @@ import de.ernaehrung.demo.data.local.ProductVersionEntity
 import de.ernaehrung.demo.ui.Fold
 import de.ernaehrung.demo.ui.Picker
 import de.ernaehrung.demo.ui.RecipeTypedContext
+import de.ernaehrung.demo.ui.c09.C09MealContext
+import de.ernaehrung.demo.ui.c09.recipes.c09RecipeWish
+import de.ernaehrung.demo.ui.c09.recipes.RecipeOptionalTools
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -63,8 +67,20 @@ internal fun RecipeAiExchangePanel(
     preferences: RecipeRequestPreferences?, flags: Gate.Flags, typedContext: RecipeTypedContext?,
     editingEnabled: Boolean, onResponse: (String, RecipeDraftV1Import.Imported) -> Unit,
     providedDirectModel: DirectRecipeAiViewModel? = null,
-    recheckForReply: (suspend () -> Boolean)? = null
+    recheckForReply: (suspend () -> Boolean)? = null,
+    mealContext: C09MealContext? = null,
+    chatSession: C11RecipeChatSession? = null,
+    onChatAction: (C11RecipeChatAction, String, RecipeDraftV1Import.Imported) -> Unit = { _, _, _ -> },
+    onChatClear: () -> Unit = {},
+    canPlan: Boolean = false,
+    canReviewChat: Boolean = true
 ) {
+    if (chatSession != null && mealContext != null) {
+        C11RecipeChatPanel(catalog, portions, restrictions, preferences, flags, typedContext,
+            editingEnabled, chatSession, mealContext, onResponse, onChatAction, onChatClear, canPlan, canReviewChat,
+            providedDirectModel, recheckForReply)
+        return
+    }
     val androidContext = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val directFactory = remember(androidContext.applicationContext) { object : ViewModelProvider.Factory {
@@ -77,7 +93,7 @@ internal fun RecipeAiExchangePanel(
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val selected = catalog.filter { it.id in selectedIds }.sortedBy { it.id }
     val localInput = if (portions != null && preferences != null && selected.size == selectedIds.size)
-        RecipeAiExchange.Input(wish, portions, restrictions, preferences,
+        RecipeAiExchange.Input(c09RecipeWish(if (mealContext == null) wish else wish.ifBlank { "Entwirf eine passende Mahlzeit." }, mealContext), portions, restrictions, preferences,
             selected.map { RecipeAiExchange.Product(it.id, it.name, it.baseUnit.label) }, flags, typedContext)
     else null
     var includeBudget by remember(localInput, directState.binding, editingEnabled) { mutableStateOf(false) }
@@ -189,12 +205,22 @@ internal fun RecipeAiExchangePanel(
             error = "Anfrage nicht mehr vorhanden oder geändert. Neue Anfrage vorbereiten; keine alte Antwort übernommen."
         }
     }
-    Fold("Rezept mit ChatGPT oder anderer KI entwerfen") {
-        Text("Freier Rezeptwunsch statt fester Vorlage: direkt mit einer gewählten Gemini-Variante generieren oder die vorbereitete Anfrage gezielt mit einer KI-App teilen. Nano arbeitet auf dem Gerät; Cloud bleibt ausdrücklich optional. Kein kostenpflichtiger Pflichtdienst oder automatisches Cloud-Ausweichen. Der Offline-Generator bleibt weiter unten verfügbar.")
-        Text("Portionen, Ausschlüsse und Vorgaben oben einstellen. Anfragen und Antworten bleiben hier nur im Arbeitsspeicher; nach Neustart oder Prozessverlust neu beginnen.")
-        OutlinedTextField(wish, { if (it.length <= 2_000 && !busy) wish = it },
+    RecipeOptionalTools(mealContext == null, "Rezept mit ChatGPT oder anderer KI entwerfen") {
+        if (mealContext == null) Text("Freier Rezeptwunsch statt fester Vorlage: direkt mit einer gewählten Gemini-Variante generieren oder die vorbereitete Anfrage gezielt mit einer KI-App teilen. Nano arbeitet auf dem Gerät; Cloud bleibt ausdrücklich optional. Kein kostenpflichtiger Pflichtdienst oder automatisches Cloud-Ausweichen. Der Offline-Generator bleibt weiter unten verfügbar.")
+        else Text("Lokal mit Nano · Cloud und Weitergabe nur nach eigener Freigabe.")
+        if (mealContext == null) Text("Portionen, Ausschlüsse und Vorgaben oben einstellen. Anfragen und Antworten bleiben hier nur im Arbeitsspeicher; nach Neustart oder Prozessverlust neu beginnen.")
+        OutlinedTextField(wish, { if (c09RecipeWish(it, mealContext).length <= 2_000 && !busy) wish = it },
             enabled = editingEnabled && !busy, modifier = Modifier.fillMaxWidth().testTag("recipe_ai_wish"),
-            label = { Text("Was möchtest du kochen?") }, minLines = 2, maxLines = 4)
+            label = { Text(if (mealContext == null) "Was möchtest du kochen?" else "Rezeptwunsch (optional)") }, minLines = 2, maxLines = 4)
+        val focusProduct = mealContext?.productVersionId?.let { id -> catalog.singleOrNull { it.id == id } }
+        if (focusProduct != null && focusProduct.id !in selectedIds) {
+            Button({ selectedIds = selectedIds + focusProduct.id },
+                enabled = editingEnabled && !busy && selectedIds.size < 32,
+                modifier = Modifier.testTag("c09_recipe_include_focus")) {
+                Text("${focusProduct.name} in die KI-Anfrage aufnehmen")
+            }
+        }
+        RecipeOptionalTools(mealContext != null, "Vorrat, weitere Zutaten und Budget teilen") {
         preferences?.budgetCents?.let { amount ->
             Row(Modifier.fillMaxWidth().testTag("recipe_ai_include_budget").toggleable(
                 value = includeBudget, enabled = editingEnabled && !busy, role = Role.Checkbox,
@@ -222,7 +248,10 @@ internal fun RecipeAiExchangePanel(
         if (selected.size != selectedIds.size) Button(onClick = { selectedIds = emptySet() }, enabled = !busy) {
             Text("Veraltete Produktauswahl entfernen")
         }
-        DirectRecipeAiControls(directModel, directState, editingEnabled && !busy)
+        }
+        RecipeOptionalTools(mealContext != null, "Modell prüfen und einrichten · ${directState.mode.title}") {
+            DirectRecipeAiControls(directModel, directState, editingEnabled && !busy)
+        }
         if (prepared == null) DirectRecipeAiFeedback(directModel, directState)
         Button(enabled = editingEnabled && !busy && inputKey != null,
             modifier = Modifier.testTag("recipe_ai_prepare"), onClick = {
@@ -230,7 +259,7 @@ internal fun RecipeAiExchangePanel(
                     prepared = RecipeAiExchange.prepare(requireNotNull(input), "ai-" + UUID.randomUUID(), OffsetDateTime.now())
                     approved = false; reply = ""; error = null
                 } catch (failure: IllegalArgumentException) { error = failure.message ?: "Anfrage nicht verfügbar." }
-            }) { Text("KI-Anfrage lokal vorbereiten") }
+            }) { Text(if (mealContext == null) "KI-Anfrage lokal vorbereiten" else "Rezeptvorschlag vorbereiten") }
         if (wish.isNotBlank() && inputResult.isFailure) Text(inputResult.exceptionOrNull()?.message ?: "Vorgaben prüfen.",
             Modifier.testTag("recipe_ai_request_error"))
         prepared?.let { request ->
@@ -238,15 +267,18 @@ internal fun RecipeAiExchangePanel(
             if (localNano) {
                 Text("Diesen Auftrag verarbeitet die gewählte Nano-Variante auf dem Gerät.")
                 val nanoPrompt = if (directState.mode == DirectRecipeMode.NANO4_FAST) request.nano4FastPrompt else request.nanoPrompt
-                OutlinedTextField(nanoPrompt, {}, readOnly = true,
-                    modifier = Modifier.fillMaxWidth().testTag("recipe_ai_nano_prompt"),
-                    label = { Text("Vorbereitete Nano-Anfrage prüfen") }, minLines = 4, maxLines = 10)
+                RecipeOptionalTools(mealContext != null, "Anfragetext ansehen") {
+                    OutlinedTextField(nanoPrompt, {}, readOnly = true,
+                        modifier = Modifier.fillMaxWidth().testTag("recipe_ai_nano_prompt"),
+                        label = { Text("Vorbereitete Nano-Anfrage prüfen") }, minLines = 4, maxLines = 10)
+                }
             } else {
                 ExternalRecipeAiPrompt(request.prompt, includesCloud = true)
             }
             DirectRecipeGenerationControls(directModel, directState, request, inputKey, editingEnabled && !busy) {
                 directDestination = latestResponse
             }
+            RecipeOptionalTools(mealContext != null, "Andere KI-App oder Antwortdatei") {
             if (localNano) ExternalRecipeAiPrompt(request.prompt, includesCloud = false)
             Row {
                 Checkbox(approved, { approved = it }, enabled = editingEnabled && !busy,
@@ -288,6 +320,7 @@ internal fun RecipeAiExchangePanel(
                         error = "Android-Dateiauswahl nicht verfügbar."
                     }
                 }) { Text("KI-Antwortdatei auswählen") }
+            }
         }
         if (busy) Text("KI-Antwort wird lokal geprüft.")
         error?.let { Text(it, Modifier.testTag("recipe_ai_result")) }

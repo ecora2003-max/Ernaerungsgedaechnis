@@ -18,7 +18,8 @@ data class LocalDataState(val loading: Boolean = true, val catalog: List<Catalog
     val movements: List<MovementRow> = emptyList(), val error: String? = null,
     val recipes: List<RecipeVersionEntity> = emptyList(), val ingredients: List<IngredientRow> = emptyList(),
     val versions: List<ProductVersionEntity> = emptyList(), val operations: List<OperationRow> = emptyList())
-data class SaveState(val busy: Boolean = false, val message: String? = null, val succeeded: Boolean = false)
+data class SaveState(val busy: Boolean = false, val message: String? = null, val succeeded: Boolean = false,
+    val operationId: String? = null, val result: String? = null)
 internal data class StockHistoryUiState(val query: StockHistoryQuery = StockHistoryQuery(),
     val report: StockHistoryPage? = null, val loading: Boolean = true, val error: String? = null)
 data class DayUiState(val date: String, val report: DayNutrition? = null, val error: String? = null)
@@ -77,6 +78,43 @@ class LocalDataViewModel internal constructor(
     private val pendingKeyStore: RecipeDraftPendingKeyStore = EphemeralRecipeDraftPendingKeyStore,
     private val personalIntentCacheInvalidator: () -> Unit = {}
 ) : ViewModel() {
+    internal suspend fun saveC13Recipe(key: String, draft: de.ernaehrung.demo.data.ai.C13Recipe) = store.saveC13Recipe(key, draft)
+    internal suspend fun planC13Meal(key: String, version: String, day: String, portions: Long, slot: String) =
+        store.planC13Meal(key, version, day, portions, slot)
+    internal suspend fun addC13Shopping(items: List<de.ernaehrung.demo.data.ai.C13Ingredient>) = store.addC13Shopping(items)
+    internal suspend fun c14Checkout(key: String, merchant: String, day: String, paid: Long?, lines: List<C14CheckoutLine>) =
+        store.c14Checkout(key, merchant, day, paid, lines)
+    internal suspend fun c14SavePurchase(key: String, input: PurchaseInput) = store.savePurchase(key,input,true)
+    internal suspend fun c14BookLine(key: String, receiptId: String, input: PurchaseStockInput, product: ProductInput?) =
+        store.c14BookLine(key, receiptId, input, product)
+    internal suspend fun c14SaveBudget(key: String, input: BudgetInput, previousId: String?) =
+        store.saveBudget(key, input, previousId)
+    internal suspend fun c14SavePrice(key: String, input: PriceInput, previousId: String?) =
+        store.savePrice(key, input, previousId)
+    internal suspend fun c14ExpenseStatus(key: String, report: ExpenseReport) =
+        store.setExpenseStatus(key, ExpenseStatusInput(report.scope, true, report.snapshot,
+            "Alle Ausgaben des angezeigten Zeitraums geprüft"), true)
+    internal suspend fun egRecipe(id: String) = store.egRecipe(id)
+    internal suspend fun egPlanRecipe(entryId:String) = store.planExecution(entryId).entry.recipeVersionId
+    internal suspend fun egChangeMeal(key:String,id:String,day:String?,amount:Long?,slot:String?) = store.egChangeMeal(key,id,day,amount,slot)
+    internal suspend fun egCook(key: String,input: ProductionInput,prepId:String?,deviation:Boolean) = store.egCook(key,input,prepId,deviation)
+    internal suspend fun egDirectEat(key:String,entryId:String,amount:Long,allocations:List<Allocation>,deviation:Boolean) = store.egDirectEat(key,entryId,amount,allocations,deviation)
+    internal suspend fun egEat(key:String,batch:String,amount:Long,meal:String,entryId:String?,deviation:Boolean) =
+        store.egEat(key,batch,amount,meal,entryId,deviation)
+    internal suspend fun egLocation(name:String) = store.addLocation(java.util.UUID.randomUUID().toString(),name,true)
+    internal suspend fun egSaveRecipe(key:String,input:RecipeInput,old:RecipeVersionEntity?) =
+        store.saveRecipe(key,input,old?.recipeId,if(old==null)"Eigenes Rezept" else "Rezept bearbeitet",old?.id)
+    internal suspend fun egScan(key:String,text:String,method:String,hash:String?) = store.saveReceiptScan(key,text,method,hash)
+    internal suspend fun egReceipt(id:String) = store.reviewReceiptScan(id)
+    internal suspend fun egAcceptScan(key:String,review:ReceiptReview,input:PurchaseInput,distinct:Boolean) =
+        store.acceptReceiptScan(key,review.draft.scan.operationId,input,review.snapshot,true,distinct)
+    internal suspend fun egDiscardScan(id:String) = store.discardReceiptScan(java.util.UUID.randomUUID().toString(),id,"Bonentwurf verworfen",true)
+    internal suspend fun egPay(id:String) = store.confirmReceiptPayment(java.util.UUID.randomUUID().toString(),id,"Zahlung ausdrücklich bestätigt",true)
+    internal suspend fun egCancelPurchase(input:ReversalInput) = store.cancelPurchase(java.util.UUID.randomUUID().toString(),input,true)
+    internal suspend fun egReverse(input:ReversalInput) = store.reverse(java.util.UUID.randomUUID().toString(),input,true)
+    internal fun egWatchBatchReview(id: String) = store.watchBatchReview(id)
+    internal fun egResetPhoto() { if(!photoResult.value.busy) photoResult.value=PhotoUiState() }
+    internal val c10ShoppingIntents = store.c10ShoppingIntents
     private val stockHistoryQuery = MutableStateFlow(StockHistoryQuery() to 0L)
     internal val stockHistory = stockHistoryQuery.flatMapLatest { (query, _) ->
         store.watchStockHistory(query).map { StockHistoryUiState(query,it,false) }
@@ -209,6 +247,33 @@ class LocalDataViewModel internal constructor(
         shoppingQuery.value = ShoppingScope(first, last, purchase.trim(), budgetId) to shoppingQuery.value.second + 1
     }
     internal fun appliedShoppingScope() = shoppingQuery.value.first
+
+    /** Called only after the plan is saved and the user requested shopping.
+     * Extend the current list when possible. For distant dates use that day
+     * instead of silently exceeding the reader's supported 56-day window.
+     * Regenerate the plan-derived quantities, never duplicate them as wishes.
+     */
+    internal suspend fun egIncludePlannedShopping(day: String): Boolean {
+        val today = AppCalendar.today()
+        val target = java.time.LocalDate.parse(day)
+        require(target >= today)
+        val old = appliedShoppingScope()
+        val oldStart = java.time.LocalDate.parse(old.startsOn)
+        val oldEnd = java.time.LocalDate.parse(old.endsOn)
+        var from = maxOf(today, minOf(oldStart, target))
+        var until = maxOf(from, oldEnd, target)
+        if (java.time.temporal.ChronoUnit.DAYS.between(from, until) > 55L) {
+            from = target
+            until = target
+        }
+        val purchase = maxOf(today, minOf(target, java.time.LocalDate.parse(old.purchaseOn)))
+        val next = ShoppingScope(from.toString(), until.toString(), purchase.toString(), old.budgetId)
+        val report = store.shoppingReport(next)
+        val entries = c10ShoppingIntents.entries()
+        c10ShoppingIntents.c14SyncPlan(report, entries)
+        showShopping(next.startsOn, java.time.temporal.ChronoUnit.DAYS.between(from, until) + 1, next.purchaseOn, next.budgetId)
+        return report.hasUnresolvedPlanRequirements || report.items.any { it.need.unknownRequirements > 0 }
+    }
     private val shoppingNavigationMessage = MutableStateFlow<String?>(null)
     internal val shoppingNavigationError = shoppingNavigationMessage.asStateFlow()
     /** Only changes the read scope. Purchase day and budget remain the user's
@@ -247,6 +312,22 @@ class LocalDataViewModel internal constructor(
     internal fun consumeShoppingPurchase(requestId: String) {
         if (shoppingPurchaseHandoff.value.request?.requestId == requestId)
             shoppingPurchaseHandoff.value = ShoppingPurchaseHandoffUiState()
+    }
+    internal fun prepareManualPurchase(versionId: String?): Boolean {
+        val current = state.value
+        val version = versionId?.let { id -> current.catalog.singleOrNull { it.version.id == id }?.version }
+        val usableVersion = version != null && version.source != Source.DEMO &&
+            current.versions.any { it.id == version.id } &&
+            current.versions.none { it.productId == version.productId && it.revision > version.revision }
+        if (current.loading || current.error != null || saveState.value.busy || saveState.value.succeeded ||
+            (versionId != null && !usableVersion)) {
+            shoppingPurchaseHandoff.value = ShoppingPurchaseHandoffUiState(error =
+                "Kaufentwurf noch nicht bereit. Katalogstand und laufenden Vorgang prüfen.")
+            return false
+        }
+        shoppingPurchaseHandoff.value = ShoppingPurchaseHandoffUiState(ShoppingPurchasePrefill(
+            java.util.UUID.randomUUID().toString(), version?.id, version?.name.orEmpty()))
+        return true
     }
     private val historicalPaidResult = MutableStateFlow(HistoricalPaidUiState())
     val historicalPaid = historicalPaidResult.asStateFlow()
@@ -305,6 +386,10 @@ class LocalDataViewModel internal constructor(
         val end = runCatching { java.time.LocalDate.parse(first).plusDays(days - 1).toString() }.getOrDefault(first)
         planRange.value = first to end
     }
+    /** Independent read-only projection; selecting a meal never changes the editor range. */
+    internal fun watchFinderPlanning(start: String, end: String): kotlinx.coroutines.flow.Flow<PlanningUiState> =
+        store.watchPlanning(start, end).map { PlanningUiState(it) }.onStart { emit(PlanningUiState()) }
+            .catch { emit(PlanningUiState(error = "Bestandsbedarf konnte nicht gelesen werden: ${it.message}")) }
     private val chosenDay = MutableStateFlow(AppCalendar.today().toString())
     val selectedDay = chosenDay.asStateFlow()
     val daily: StateFlow<DayUiState> = chosenDay.flatMapLatest { date ->
@@ -327,6 +412,24 @@ class LocalDataViewModel internal constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LocalDataState())
     private val saving = MutableStateFlow(SaveState())
     val saveState = saving.asStateFlow()
+    /** A contextual screen may consume only its own successful, completed write.
+     * Failure preserves the original id for a safe retry; recomposition cannot replay it. */
+    internal fun consumeC10Success(operationId: String): Boolean {
+        val completed = saving.value
+        if (!completed.succeeded || completed.busy || completed.operationId != operationId) return false
+        saving.value = SaveState()
+        return true
+    }
+
+    /** Independent, read-only home projection; does not change the shopping tab's range. */
+    internal fun watchHomeShopping(scope: ShoppingScope): Flow<ShoppingUiState> =
+        store.watchShopping(scope).map { ShoppingUiState(it) }
+            .onStart { emit(ShoppingUiState()) }
+            .catch { emit(ShoppingUiState(error = "Einkauf konnte nicht gelesen werden.")) }
+
+    internal fun saveC10(operationId: String, action: suspend FoodStore.() -> String) =
+        save(operationId, action)
+
     fun newOperation() { if (!saving.value.busy) saving.value = SaveState() }
     suspend fun operationDetails(id: String) = store.operationDetails(id)
     internal suspend fun previewTimedMealStock(versionId: String, amount: Long, date: String, occurredAt: Long) =
@@ -334,15 +437,15 @@ class LocalDataViewModel internal constructor(
 
     fun save(operationId: String, action: suspend FoodStore.() -> String) {
         if (saving.value.busy || saving.value.succeeded) return
-        saving.value = SaveState(busy = true)
+        saving.value = SaveState(busy = true, operationId = operationId)
         viewModelScope.launch {
             try {
                 val result = store.action()
-                saving.value = SaveState(message = "Gespeichert im lokalen Testbereich.\nVorgang: $operationId\nReferenz: $result", succeeded = true)
+                saving.value = SaveState(message = "Gespeichert im lokalen Testbereich.\nVorgang: $operationId\nReferenz: $result", succeeded = true, operationId = operationId, result = result)
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                saving.value = SaveState(message = "Nicht gespeichert. ${error.message}\nVorgang: $operationId")
+                saving.value = SaveState(message = "Nicht gespeichert. ${error.message}\nVorgang: $operationId", operationId = operationId)
             }
         }
     }
@@ -447,14 +550,37 @@ class LocalDataViewModel internal constructor(
     }
     private val recipePlanHandoff = MutableStateFlow(RecipePlanHandoffUiState())
     internal val recipePlanHandoffState = recipePlanHandoff.asStateFlow()
-    internal fun prepareRecipePlanDraft(recipeVersionId: String): Boolean {
+    internal fun prepareRecipePlanDraft(recipeVersionId: String, date: String? = null, portions: Long? = null): Boolean {
         val current = state.value
         val recipe = current.recipes.singleOrNull { it.id == recipeVersionId }
-        if (current.loading || current.error != null || recipe == null || saveState.value.busy || saveState.value.succeeded) {
+        if (current.loading || current.error != null || recipe == null || saveState.value.busy || saveState.value.succeeded || !validMealContext(date, portions)) {
             recipePlanHandoff.value = RecipePlanHandoffUiState(error = "Rezeptfassung oder Vorgang nicht bereit. Aktuellen Stand prüfen und gegebenenfalls einen neuen Vorgang beginnen.")
             return false
         }
-        recipePlanHandoff.value = RecipePlanHandoffUiState(RecipePlanPrefill(java.util.UUID.randomUUID().toString(),recipe.id,recipe.name))
+        if (date != null) showPlanning(date, 1L)
+        recipePlanHandoff.value = RecipePlanHandoffUiState(RecipePlanPrefill(java.util.UUID.randomUUID().toString(),recipe.id,recipe.name,date,portions))
+        return true
+    }
+    private fun validMealContext(date: String?, portions: Long?): Boolean =
+        if (date == null) portions == null else portions != null && portions in 1..Amounts.MAX &&
+            runCatching { java.time.LocalDate.parse(date) >= AppCalendar.today() }.getOrDefault(false)
+
+    /** Prepared food is a plan draft only; the normal planning reader determines FEFO availability. */
+    internal fun preparePreparedPlanDraft(versionId: String, date: String, portions: Long): Boolean {
+        val current = state.value
+        val version = current.versions.singleOrNull { it.id == versionId && it.baseUnit == BaseUnit.PORTION }
+        val hasEvidence = current.batches.any { row ->
+            row.batch.versionId == versionId && row.stockAmount > 0 && !row.originReversed &&
+                row.batch.recipeVersionId != null && row.batch.release == ReleaseStatus.RELEASED
+        }
+        if (current.loading || current.error != null || version == null || !hasEvidence ||
+            saveState.value.busy || saveState.value.succeeded || !validMealContext(date, portions)) {
+            recipePlanHandoff.value = RecipePlanHandoffUiState(error = "Fertigportion oder Vorgang nicht bereit. Chargen und aktuellen Stand prüfen.")
+            return false
+        }
+        showPlanning(date, 1L)
+        recipePlanHandoff.value = RecipePlanHandoffUiState(RecipePlanPrefill(
+            java.util.UUID.randomUUID().toString(), "", version.name, date, portions, version.id))
         return true
     }
     internal fun consumeRecipePlanDraft(requestId: String) {

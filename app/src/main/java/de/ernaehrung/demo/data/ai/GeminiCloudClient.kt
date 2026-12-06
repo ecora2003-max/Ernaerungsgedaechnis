@@ -93,6 +93,13 @@ internal class GeminiCloudClient(private val http: OfferHttp = HttpsOfferHttp(),
         }
         throw DirectModelFailure("CLOUD_MODEL_LIST_LIMIT")
     }
+    /** Exact named metadata lookup; the C11 caller never needs a list of alternative models. */
+    suspend fun checkModel(key: String, modelName: String): GeminiCloudModel {
+        require(key.isNotBlank())
+        if (!validModelName(modelName)) throw DirectModelFailure("CLOUD_MODEL_INVALID")
+        return model(get(modelName, key))?.takeIf { it.name == modelName }
+            ?: throw DirectModelFailure("CLOUD_MODEL_NOT_AVAILABLE")
+    }
     private fun requireFresh(prepared: RecipeAiExchange.Prepared, currentBinding: String) {
         try {
             RecipeAiExchange.requireSendable(prepared, currentBinding, now())
@@ -109,8 +116,7 @@ internal class GeminiCloudClient(private val http: OfferHttp = HttpsOfferHttp(),
         if (!validModelName(modelName)) throw DirectModelFailure("CLOUD_MODEL_INVALID")
         requireFresh(prepared, currentBinding)
         if (!consent.consume()) throw DirectModelFailure("CLOUD_CONSENT_ALREADY_USED")
-        val selected = model(get(modelName, key))?.takeIf { it.name == modelName }
-            ?: throw DirectModelFailure("CLOUD_MODEL_NOT_AVAILABLE")
+        val selected = checkModel(key, modelName)
         // Model discovery can suspend long enough for a context to expire.
         // Re-check at the final data-bearing boundary, not only in the UI.
         currentCoroutineContext().ensureActive()
@@ -142,4 +148,30 @@ internal class GeminiCloudClient(private val http: OfferHttp = HttpsOfferHttp(),
         if (text.isBlank() || text.length > 262144) throw DirectModelFailure("REPLY_LIMIT")
         return DirectModelReply(text, "$modelName · API-Version ${version ?: "nicht gemeldet"}")
     }
+    /** Free conversation; the optional machine-readable recipe is not the response format. */
+    suspend fun chat(key: String, modelName: String, context: String, messages: List<C13Message>): String {
+        require(modelName == "models/gemini-3.5-flash-lite" && messages.isNotEmpty())
+        val selected = checkModel(key, modelName)
+        val payload = mapOf(
+            "systemInstruction" to mapOf("parts" to listOf(mapOf("text" to C13_SYSTEM + "\nLokaler Kontext:\n" + context))),
+            "contents" to messages.takeLast(30).map { message ->
+                mapOf("role" to if (message.user) "user" else "model", "parts" to listOf(mapOf("text" to message.raw)))
+            },
+            "generationConfig" to mapOf("candidateCount" to 1, "maxOutputTokens" to 4096))
+        val response = OfferJson.read(execute(OfferHttpRequest(URI(ROOT + modelName + ":generateContent"), "POST",
+            JsonOutput.encode(payload).toByteArray(), mapOf("Content-Type" to "application/json", "x-goog-api-key" to key)),
+            modelRequest = true).text)
+        val version = OfferJson.text(response["modelVersion"])
+        if (version != null && !selected.matchesReportedVersion(version)) throw DirectModelFailure("CLOUD_MODEL_VERSION_MISMATCH")
+        val candidate = (response["candidates"] as? List<*>)?.firstOrNull()?.let(OfferJson::objectValue)
+            ?: throw DirectModelFailure("CLOUD_EMPTY_OR_AMBIGUOUS")
+        val parts = OfferJson.objectValue(candidate["content"])?.get("parts") as? List<*>
+            ?: throw DirectModelFailure("CLOUD_REPLY_SCHEMA")
+        val answer = parts.mapNotNull { part ->
+            OfferJson.objectValue(part)?.takeUnless { it["thought"] == true }?.get("text") as? String
+        }.joinToString("")
+        if (answer.isBlank() || answer.length > 100000) throw DirectModelFailure("REPLY_LIMIT")
+        return answer
+    }
+
 }

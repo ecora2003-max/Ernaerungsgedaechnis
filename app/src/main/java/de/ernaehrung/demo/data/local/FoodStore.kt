@@ -113,6 +113,7 @@ class FoodStore(private val db: FoodDatabase, private val now: () -> Long = Syst
     internal suspend fun reviewStorageCapacity(key: String, input: StorageCapacityInput, confirmed: Boolean) =
         storageCapacity.save(key, input, confirmed)
     private val backups = FoodBackupStore(db, now)
+    internal val c10ShoppingIntents = C10ShoppingIntentStore(db, now)
     private val nutritionGoals = NutritionGoalOperations(db, now)
     private val personalRestrictions = PersonalRestrictionOperations(db, now)
     private val recipeFavorites = RecipeFavoriteOperations(db, now)
@@ -749,6 +750,53 @@ class FoodStore(private val db: FoodDatabase, private val now: () -> Long = Syst
         dao.insertOperation(OperationEntity(key, "RECOGNIZED_PRODUCT", hash, now(), version))
         version
     }
+    /** User-confirmed checkout. Payment, stock receipts and list matching are distinct
+     * persisted facts, but this explicit combined gesture is atomic. No stock is inferred from checking. */
+    internal suspend fun c14Checkout(key: String, merchant: String, day: String, paid: Long?,
+        items: List<C14CheckoutLine>): String = db.withTransaction {
+        require(items.isNotEmpty() && items.size <= 200)
+        require(merchant.isNotBlank() && items.all { it.locationId != null })
+        val current = c10ShoppingIntents.entries().associateBy { it.intent.id }
+        require(items.flatMap { it.entries }.map { it.intent.id }.distinct().size == items.sumOf { it.entries.size })
+        require(items.all { line -> line.entries.isNotEmpty() && line.entries.all { it.intent.checked && current[it.intent.id] == it } }) {
+            "Einkaufsliste geändert. Bitte erneut öffnen."
+        }
+        val catalog = dao.allVersions()
+        val resolved = items.mapIndexed { index, item ->
+            Amounts.positive(item.amount)
+            val named = item.entries.first().intent
+            require(item.entries.all { it.intent.unit == named.unit && it.intent.versionId == named.versionId })
+            val id = named.versionId ?: item.selectedVersionId ?: rememberProduct("$key-product-$index",
+                ProductInput(named.name, unit = named.unit, quality = Quality.UNKNOWN,
+                    sourceDetail = "Tatsächlich eingekaufter Artikel; Nährwerte nicht erfasst"), reason = "Bezahlter Einkauf: neuer Artikel")
+            val version = requireNotNull(dao.version(id))
+            require(version.source != Source.DEMO && version.baseUnit == named.unit)
+            require(named.versionId != null || item.selectedVersionId == null ||
+                catalog.none { it.productId == version.productId && it.revision > version.revision }) { "Aktuelle Produktfassung wählen." }
+            item.entries.filter { it.intent.versionId == null }.forEach { c10ShoppingIntents.c14BindFreeText(it, id) }
+            item to version
+        }
+        val receipt = savePurchase(key, PurchaseInput(merchant, day, paid, resolved.map { (line, version) ->
+            PurchaseLineInput(interpretedName = version.name, versionId = version.id, amount = line.amount, unit = version.baseUnit, totalCents = line.lineCents)
+        }, "Tatsächlich bezahlter Einkauf bestätigt"), true)
+        val persisted = dao.receiptLines(receipt).toMutableList()
+        resolved.forEachIndexed { index, (line, version) ->
+            val saved = persisted.firstOrNull { it.versionId == version.id && it.amount == line.amount }
+                ?: error("Belegposition fehlt.")
+            persisted.remove(saved)
+            if (line.locationId != null) {
+                bookPurchaseLine("$key-stock-$index", PurchaseStockInput(saved.id,
+                    BatchInput(version.id, line.locationId, line.amount, acquiredOn = day,
+                        release = if (line.release) ReleaseStatus.RELEASED else ReleaseStatus.UNCHECKED,
+                        safetyNote = if (line.release) "Nutzer hat Zustand und Eignung geprüft" else null),
+                    true, "Tatsächlich nutzbare Menge in ${version.baseUnit.label} bestätigt", "Einkauf und Einlagerung bestätigt"), true)
+            }
+        }
+        val matches = c10ShoppingIntents.previewReceipt(receipt)
+        if (matches.isNotEmpty()) c10ShoppingIntents.reconcileReceipt(receipt, matches, true)
+        receipt
+    }
+
     suspend fun savePurchase(key: String, input: PurchaseInput, confirmed: Boolean) = purchaseWriter.save(key, input, confirmed)
     suspend fun confirmReceiptPayment(key: String, receiptId: String, reason: String, confirmed: Boolean) = purchaseWriter.confirmReceipt(key, receiptId, reason, confirmed)
     /** Review-only: verified paid evidence, not a price_observations write or a current offer. */
@@ -795,6 +843,19 @@ class FoodStore(private val db: FoodDatabase, private val now: () -> Long = Syst
     /** Past-only private evidence, never a current price or an implicit shopping choice. */
     suspend fun historicalPaidComparison(scope: HistoricalPaidComparisonScope): HistoricalPaidComparison =
         historicalPaidComparisonReader.compare(scope)
+    internal suspend fun c14BookLine(key: String, receiptId: String, input: PurchaseStockInput,
+        newProduct: ProductInput? = null): String = db.withTransaction {
+        require(dao.receiptLines(receiptId).any { it.id == input.lineId })
+        val actual = if (newProduct == null) input else {
+            require(input.batch.versionId == "new")
+            val id = rememberProduct("$key-new-product", newProduct, reason = "Bezahlter Artikel neu erfasst")
+            input.copy(batch = input.batch.copy(versionId = id))
+        }
+        val batch = bookPurchaseLine(key, actual, true)
+        val matches = c10ShoppingIntents.previewReceipt(receiptId)
+        if (matches.isNotEmpty()) c10ShoppingIntents.reconcileReceipt(receiptId, matches, true)
+        batch
+    }
     suspend fun bookPurchaseLine(key: String, input: PurchaseStockInput, confirmed: Boolean) = purchaseWriter.bookLine(key, input, confirmed)
     suspend fun cancelPurchase(key: String, input: ReversalInput, confirmed: Boolean) = purchaseWriter.cancel(key, input, confirmed)
     suspend fun expenseReport(scope: ExpenseScope) = expenseReader.report(scope)
@@ -849,6 +910,110 @@ class FoodStore(private val db: FoodDatabase, private val now: () -> Long = Syst
     suspend fun reverse(key: String, input: ReversalInput, confirmed: Boolean) = stock.reverse(key, input, confirmed)
     suspend fun saveRecipe(key: String, input: RecipeInput, recipeId: String? = null, reason: String = "Erste Fassung",
         expectedVersionId: String? = null) = kitchen.saveRecipe(key, input, recipeId, reason, expectedVersionId = expectedVersionId)
+    /** The user's Save/Plan gesture stores a recipe, not independently verified product facts.
+     * Unknown ingredients get local provisional catalogue items with no nutrition or stock. */
+    internal suspend fun saveC13Recipe(key: String, draft: de.ernaehrung.demo.data.ai.C13Recipe): String = db.withTransaction {
+        val catalog = dao.allVersions().groupBy { it.productId }.values.map { it.maxBy { v -> v.revision } }
+        val items = draft.ingredients.mapIndexed { index, ingredient ->
+            val candidates = catalog.filter { it.source != Source.DEMO && it.baseUnit == ingredient.unit &&
+                it.name.trim().equals(ingredient.name.trim(), ignoreCase = true) }
+            val versionId = candidates.singleOrNull()?.id ?: rememberProduct("$key-ingredient-$index",
+                ProductInput(ingredient.name, unit = ingredient.unit, quality = Quality.UNKNOWN,
+                    sourceDetail = "Rezeptzutat aus KI-Vorschlag; Produktdaten nicht geprüft"), reason = "Rezeptzutat gespeichert")
+            RecipeItemInput(versionId, ingredient.amount)
+        }
+        saveRecipe(key, RecipeInput(draft.title, draft.portions, items, draft.steps,
+            mealPrep = false, totalMinutes = draft.minutes), reason = "KI-Rezept ausdrücklich gespeichert")
+    }
+
+    /** Planning does not require available stock. Shopping synchronization is a
+     * separate operation and must never roll back a successfully saved meal. */
+    internal suspend fun planC13Meal(key: String, versionId: String, day: String, portions: Long, slot: String): String = db.withTransaction {
+        require(java.time.LocalDate.parse(day) >= AppCalendar.today()) { "Bitte heute oder einen zukünftigen Tag wählen." }
+        val recipe = requireNotNull(dao.recipeVersion(versionId))
+        val label = "$slot · ${recipe.name}"
+        val entries = listOf(
+            PlanEntryInput("$key-cook", day, PlanKind.PREPARATION, recipeVersionId = versionId, amount = portions, unit = BaseUnit.PORTION, label = label),
+            PlanEntryInput("$key-meal", day, PlanKind.PREPARED_PORTION, amount = portions, unit = BaseUnit.PORTION, preparationKey = "$key-cook", label = label))
+        savePlan(key, PlanInput(label, day, day, entries, "Mahlzeit eingeplant"), null)
+    }
+
+    internal suspend fun addC13Shopping(items: List<de.ernaehrung.demo.data.ai.C13Ingredient>): String = db.withTransaction {
+        val catalog = dao.allVersions().groupBy { it.productId }.values.map { it.maxBy { v -> v.revision } }
+        var added = 0
+        items.groupBy { it.name.lowercase() to it.unit }.values.forEach { group ->
+            val item = group.first()
+            val version = catalog.filter { it.source != Source.DEMO && it.baseUnit == item.unit &&
+                it.name.equals(item.name, ignoreCase = true) }.singleOrNull()
+            val pending = c10ShoppingIntents.entries().filter { it.intent.unit == item.unit &&
+                (it.intent.versionId == version?.id && version != null || it.intent.name.equals(item.name, ignoreCase = true)) }
+                .sumOf { it.remaining }
+            val missing = group.sumOf { it.amount } - pending
+            if (missing > 0) {
+                c10ShoppingIntents.add(version?.id, item.name, item.unit, missing, false)
+                added++
+            }
+        }
+        "$added Einkaufspositionen ergänzt"
+    }
+
+    internal suspend fun egRecipe(id: String) = db.withTransaction {
+        dao.recipeVersion(id)?.let { it to dao.ingredients(id) }
+    }
+    internal suspend fun egChangeMeal(key:String,entryId:String,day:String?,amount:Long?,slot:String?):String = db.withTransaction {
+        val entry=requireNotNull(dao.plannedEntry(entryId)) { "Mahlzeit nicht gefunden." }
+        val record=requireNotNull(dao.plan(entry.planId))
+        require(record.status==EntryStatus.CONFIRMED && record.seriesId!=null && dao.latestPlan(record.seriesId)?.id==record.id) { "Planung wurde inzwischen geändert." }
+        val entries=dao.allPlannedEntries().filter{it.planId==record.id}
+        val prepId=entry.preparationEntryId ?: entry.id.takeIf{entry.kind==PlanKind.PREPARATION}
+        val targets=if(prepId==null)setOf(entry.id) else {
+            // Only the simple one-meal preparation pair can be edited directly.
+            val linked=entries.filter{it.preparationEntryId==prepId}
+            require(linked.size<=1) { "Diese Herstellung versorgt mehrere Mahlzeiten." }
+            setOf(entry.id,prepId)+linked.map{it.id}
+        }
+        require(entries.filter{it.id in targets}.all{planExecution(it.id).status.events.none{event->event.effective}}) {
+            "Für diese Mahlzeit sind bereits tatsächliche Buchungen vorhanden."
+        }
+        val next=entries.mapNotNull{old->
+            if(old.id !in targets)PlanEntryInput.from(old)
+            else if(day==null)null
+            else {
+                val label=slot+" · "+(old.label?.substringAfter(" · ") ?: record.title ?: "Mahlzeit")
+                PlanEntryInput.from(old).copy(date=day,amount=requireNotNull(amount),label=label)
+            }
+        }
+        if(next.isEmpty())cancelPlan(key,record.id,"Mahlzeit entfernt")
+        else savePlan(key,PlanInput(record.title ?: "Mahlzeiten",next.minOf{it.date},next.maxOf{it.date},next,
+            if(day==null)"Mahlzeit entfernt" else "Mahlzeit geändert"),record.id)
+    }
+    internal suspend fun egCook(key: String, input: ProductionInput, prepId: String?, deviation: Boolean): String = db.withTransaction {
+        val plan = prepId?.let { planExecution(it) }
+        require(plan == null || plan.current && plan.status.remainingAmount != 0L) { "Diese Planung ist bereits erledigt oder wurde geändert." }
+        val batch = produce(key, input, true)
+        if(plan != null) linkPlanExecution("$key-plan", LinkPlanExecutionInput(plan.entry.id,key,plan.status.snapshot,
+            "Zubereitung ausdrücklich der Mahlzeit zugeordnet",deviation),true)
+        batch
+    }
+    internal suspend fun egDirectEat(key:String,entryId:String,amount:Long,allocations:List<Allocation>,deviation:Boolean):String = db.withTransaction {
+        val plan=planExecution(entryId)
+        require(plan.current && plan.entry.kind in setOf(PlanKind.DIRECT_CONSUMPTION,PlanKind.PREPARED_PORTION) && plan.entry.productVersionId!=null && plan.entry.preparationEntryId==null && plan.status.remainingAmount!=0L) { "Planung wurde geändert oder bereits erledigt." }
+        val version=requireNotNull(plan.entry.productVersionId)
+        val result=consume(key,ConsumptionInput(version,AppCalendar.today().toString(),plan.entry.label ?: "Mahlzeit",
+            amount,allocations,quality=Quality.CONFIRMED,note="Tatsächlich verzehrt"),true)
+        linkPlanExecution("$key-plan",LinkPlanExecutionInput(entryId,key,plan.status.snapshot,"Verzehr der Planung zugeordnet",deviation),true)
+        result
+    }
+    internal suspend fun egEat(key: String, batchId: String, amount: Long, meal: String, entryId: String?, deviation: Boolean): String = db.withTransaction {
+        val batch = requireNotNull(dao.batch(batchId)) { "Portion nicht gefunden." }
+        val plan = entryId?.let { planExecution(it) }
+        require(plan == null || plan.current && plan.status.remainingAmount != 0L) { "Diese Planung ist bereits erledigt oder wurde geändert." }
+        val result = consume(key,ConsumptionInput(batch.versionId,AppCalendar.today().toString(),meal,amount,
+            listOf(Allocation(batchId,amount)),quality=Quality.CONFIRMED,note="Tatsächlich gegessene Portionen"),true)
+        if(plan != null) linkPlanExecution("$key-plan",LinkPlanExecutionInput(plan.entry.id,key,plan.status.snapshot,
+            "Tatsächlichen Verzehr der Mahlzeit zugeordnet",deviation),true)
+        result
+    }
     suspend fun produce(key: String, input: ProductionInput, confirmed: Boolean) = kitchen.produce(key, input, confirmed)
     fun catalog() = dao.observeCatalog()
     fun batches() = dao.observeBatches()
@@ -905,7 +1070,38 @@ class FoodStore(private val db: FoodDatabase, private val now: () -> Long = Syst
         locationId
     }
 
-    /** This is an explicit opening/receipt record in the sandbox, not a receipt or an expense. */
+    /** Create product and receive stock atomically, on explicit confirmation only. */
+    internal suspend fun egStockReceive(key: String, versionId: String?, product: ProductInput?,
+        locationId: String, amount: Long, acquiredOn: String?, bestBefore: String?, useBy: String?,
+        usable: Boolean): String = db.withTransaction {
+        require((versionId == null) != (product == null)) { "Produkt eindeutig auswählen." }
+        val version = if (product != null) {
+            val barcode = product.metadata?.barcode
+            if (barcode != null) {
+                val canonical = de.ernaehrung.demo.data.recognition.Gtin.parse(barcode).canonical
+                val replayedVersion = dao.operation("$key-product")?.resultId
+                val replayedProduct = replayedVersion?.let { dao.version(it)?.productId }
+                require(dao.allVersions().none { v -> v.barcode?.let {
+                    runCatching { de.ernaehrung.demo.data.recognition.Gtin.parse(it).canonical == canonical }.getOrDefault(false)
+                } == true && v.productId != replayedProduct }) {
+                    "Barcode bereits gespeichert. Bitte das vorhandene Produkt auswählen."
+                }
+                rememberRecognizedProduct("$key-product", RecognizedProductInput(product, null, null,
+                    basisConfirmed = true, barcodeConfirmed = true, reason = "Produkt und Einheit beim Einlagern geprüft"), true)
+            } else rememberProduct("$key-product", product, reason = "Beim Einlagern erfasst")
+        } else {
+            val chosen = requireNotNull(dao.version(requireNotNull(versionId))) { "Produkt nicht mehr vorhanden." }
+            require(chosen.source != Source.DEMO) { "Bitte ein eigenes Produkt wählen." }
+            require(dao.latestVersion(chosen.productId)?.id == chosen.id) { "Produkt wurde geändert. Aktuelle Angaben wählen." }
+            chosen.id
+        }
+        if (usable) require(useBy == null || useBy >= AppCalendar.today().toString()) { "Verbrauchsdatum überschritten." }
+        receive(key, BatchInput(version, locationId, amount, acquiredOn, bestBefore, useBy,
+            if (usable) ReleaseStatus.RELEASED else ReleaseStatus.UNCHECKED,
+            if (usable) "Lebensmittel und Lagerbedingungen beim Einlagern geprüft" else null), true)
+    }
+
+    /** This is an explicit opening/receipt record, not a paid purchase. */
     suspend fun receive(operationId: String, input: BatchInput, confirmed: Boolean): String = db.withTransaction {
         require(confirmed) { "Zugang muss ausdrücklich bestätigt werden." }
         Amounts.positive(input.amount)

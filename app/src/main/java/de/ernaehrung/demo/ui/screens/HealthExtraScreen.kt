@@ -1,5 +1,9 @@
 package de.ernaehrung.demo.ui.screens
 
+import de.ernaehrung.demo.ui.c09.design.WorkspaceButton as Button
+import de.ernaehrung.demo.ui.c09.design.WorkspaceOutlinedButton as OutlinedButton
+import de.ernaehrung.demo.ui.c09.design.WorkspaceTextButton as TextButton
+import de.ernaehrung.demo.ui.c09.design.WorkspaceFilterChip as FilterChip
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.layout.*
@@ -7,6 +11,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import de.ernaehrung.demo.ui.Heading
+import de.ernaehrung.demo.ui.c09.design.GlassFilterChip
+import de.ernaehrung.demo.ui.c09.LocalC09Enabled
+import de.ernaehrung.demo.ui.c09.data.C10TaskDialog
+import de.ernaehrung.demo.ui.c09.data.C10TaskDetails
+import de.ernaehrung.demo.ui.c09.data.DataRecordCard
+import de.ernaehrung.demo.ui.c09.fitness.C09DateButton
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -83,73 +95,96 @@ internal fun HealthExtraScreen(model: HealthExtraViewModel = rememberHealthExtra
     val editable = !state.busy && !state.awaitingPermission
     val selection = state.selection
     val preview = model.preview()
+    val c09 = LocalC09Enabled.current
+    var showRecords by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().testTag("health_extra_screen"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Weitere Gesundheitsdaten", style = MaterialTheme.typography.headlineSmall)
-        Text("Wähle die Datentypen, die du zusätzlich aus Health Connect lokal übernehmen möchtest. Es werden alle von Health Connect freigegebenen Quellen gelesen – auch Telefon und Waage. Die Basisfreigabe für Samsung-Schritte und Trainings gilt hier nicht.")
-        Text(when (state.availability) {
-            FitnessHealthSource.Availability.AVAILABLE -> "Health Connect ist verfügbar."
-            FitnessHealthSource.Availability.INSTALL_OR_UPDATE_REQUIRED -> "Health Connect muss installiert oder aktualisiert werden. Die lokale Kopie bleibt lesbar."
-            FitnessHealthSource.Availability.UNSUPPORTED -> "Health Connect ist auf diesem Gerät nicht verfügbar. Die lokale Kopie bleibt lesbar."
-            null -> "Health Connect wird geprüft."
-        })
+        if (c09) {
+            Heading("Gesundheitsdaten", "Weitere Quellen aus Health Connect")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                GlassFilterChip(!showRecords, { showRecords = false; eraseApproved = false },
+                    label = { Text("Freigabe") }, enabled = editable, modifier = Modifier.testTag("c09_health_access"))
+                GlassFilterChip(showRecords, { showRecords = true; approved = false },
+                    label = { Text("Gespeicherte Daten") }, enabled = editable, modifier = Modifier.testTag("c09_health_records"))
+            }
+        } else Text("Weitere Gesundheitsdaten", style = MaterialTheme.typography.headlineSmall)
         val auth = state.cache?.state
-        if (auth?.enabled == true) {
-            Text("Gespeicherte Freigabe: ${auth.selection().kinds.joinToString { it.label }}. ${auth.windowDays} Tage, bis ${auth.endDay ?: "heute"}. Automatische Aktualisierung beim Öffnen dieser Ansicht.")
-            Text("Eine geänderte Auswahl gilt erst nach „Auswahl freigeben und übernehmen“. Du kannst die gespeicherte Übernahme jederzeit ausschalten.")
-            Button(model::resync, enabled = editable, modifier = Modifier.testTag("health_extra_refresh")) { Text("Gespeicherte Auswahl aktualisieren") }
-            OutlinedButton(model::stop, modifier = Modifier.testTag("health_extra_stop")) { Text("Zusätzliche Übernahme ausschalten") }
-        } else Text("Zusätzliche Übernahme ausgeschaltet. Gespeicherte Werte bleiben lokal lesbar.")
-        Text("Auswahl", style = MaterialTheme.typography.titleMedium)
-        HealthExtraKind.entries.forEach { kind ->
-            Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                Checkbox(kind in selection.kinds, enabled = editable, onCheckedChange = { checked ->
-                    model.edit(selection.copy(kinds = if (checked) selection.kinds + kind else selection.kinds - kind))
-                }, modifier = Modifier.testTag("health_extra_kind_${kind.name}"))
-                Text(kind.label)
-            }
-        }
-        Text("Schritte: nur der Health-Connect-Tageswert für das gewählte Enddatum. Einzelne Telefon- und Uhrintervalle werden nicht addiert. Energiearten bleiben getrennt; Tages- und Trainingswerte werden nicht summiert oder automatisch einem Workout zugeordnet.")
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            HealthExtraKernel.WINDOWS.sorted().forEach { days ->
-                FilterChip(selected = selection.windowDays == days, enabled = editable,
-                    onClick = { model.edit(selection.copy(windowDays = days)) }, label = { Text("$days T") },
-                    modifier = Modifier.testTag("health_extra_days_$days"))
-            }
-        }
-        OutlinedTextField(selection.endDay.orEmpty(), onValueChange = { model.edit(selection.copy(endDay = it.ifBlank { null })) },
-            label = { Text("Enddatum JJJJ-MM-TT · leer = heute") }, enabled = editable, singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag("health_extra_end_day"))
-        if (preview == null) Text("Wähle mindestens einen Datentyp und ein gültiges Enddatum bis heute.")
-        else {
-            Text("Lesefenster: ${extraTime(preview.windowStart)} bis ${extraTime(preview.windowEnd)} (${preview.zone}).")
-            if (preview.needsHistory) {
-                Text(if (state.historyAvailable) "Für diesen Zeitraum ist zusätzlich das Health-Connect-Leserecht für ältere Daten nötig."
-                    else "Ältere Daten benötigen eine hier noch nicht verfügbare Health-Connect-Historienfunktion. Wähle einen jüngeren Zeitraum oder aktualisiere Health Connect.")
-                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    Checkbox(selection.historyOptIn, onCheckedChange = { model.edit(selection.copy(historyOptIn = it)) },
-                        enabled = editable && state.historyAvailable, modifier = Modifier.testTag("health_extra_history_consent"))
-                    Text("Ich möchte auch ältere Quelldaten dieses Zeitraums lesen.")
+        if (!c09 || !showRecords) {
+            Text("Wähle die Datentypen, die du zusätzlich aus Health Connect lokal übernehmen möchtest. Es werden alle von Health Connect freigegebenen Quellen gelesen – auch Telefon und Waage. Die Basisfreigabe für Samsung-Schritte und Trainings gilt hier nicht.")
+            Text(when (state.availability) {
+                FitnessHealthSource.Availability.AVAILABLE -> "Health Connect ist verfügbar."
+                FitnessHealthSource.Availability.INSTALL_OR_UPDATE_REQUIRED -> "Health Connect muss installiert oder aktualisiert werden. Die lokale Kopie bleibt lesbar."
+                FitnessHealthSource.Availability.UNSUPPORTED -> "Health Connect ist auf diesem Gerät nicht verfügbar. Die lokale Kopie bleibt lesbar."
+                null -> "Health Connect wird geprüft."
+            })
+            if (auth?.enabled == true) {
+                Text("Gespeicherte Freigabe: ${auth.selection().kinds.joinToString { it.label }}. ${auth.windowDays} Tage, bis ${auth.endDay ?: "heute"}. Automatische Aktualisierung beim Öffnen dieser Ansicht.")
+                Text("Eine geänderte Auswahl gilt erst nach „Auswahl freigeben und übernehmen“. Du kannst die gespeicherte Übernahme jederzeit ausschalten.")
+                Button(model::resync, enabled = editable, modifier = Modifier.testTag("health_extra_refresh")) { Text("Gespeicherte Auswahl aktualisieren") }
+                OutlinedButton(model::stop, modifier = Modifier.testTag("health_extra_stop")) { Text("Zusätzliche Übernahme ausschalten") }
+            } else if (LocalC09Enabled.current && auth == null) Text("Der lokale Freigabestand liegt noch nicht vor.")
+            else Text("Zusätzliche Übernahme ausgeschaltet. Gespeicherte Werte bleiben lokal lesbar.")
+            Text("Auswahl", style = MaterialTheme.typography.titleMedium)
+            HealthExtraKind.entries.forEach { kind ->
+                Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Checkbox(kind in selection.kinds, enabled = editable, onCheckedChange = { checked ->
+                        model.edit(selection.copy(kinds = if (checked) selection.kinds + kind else selection.kinds - kind))
+                    }, modifier = Modifier.testTag("health_extra_kind_${kind.name}"))
+                    Text(kind.label)
                 }
             }
+            Text("Schritte: nur der Health-Connect-Tageswert für das gewählte Enddatum. Einzelne Telefon- und Uhrintervalle werden nicht addiert. Energiearten bleiben getrennt; Tages- und Trainingswerte werden nicht summiert oder automatisch einem Workout zugeordnet.")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                HealthExtraKernel.WINDOWS.sorted().forEach { days ->
+                    FilterChip(selected = selection.windowDays == days, enabled = editable,
+                        onClick = { model.edit(selection.copy(windowDays = days)) }, label = { Text("$days T") },
+                        modifier = Modifier.testTag("health_extra_days_$days"))
+                }
+            }
+            val dateField: @Composable () -> Unit = {
+                OutlinedTextField(selection.endDay.orEmpty(), onValueChange = { model.edit(selection.copy(endDay = it.ifBlank { null })) },
+                    label = { Text("Enddatum JJJJ-MM-TT · leer = heute") }, enabled = editable, singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("health_extra_end_day"))
+            }
+            if (c09) {
+                C09DateButton(selection.endDay.orEmpty(), "Enddatum · ${selection.endDay ?: "Heute"}", "c09_health_end_date", editable) {
+                    model.edit(selection.copy(endDay = it))
+                }
+                if (selection.endDay != null) OutlinedButton({ model.edit(selection.copy(endDay = null)) }, enabled = editable) { Text("Heute") }
+                C10TaskDetails("Datum manuell eingeben") { dateField() }
+            } else dateField()
+            if (preview == null) Text("Wähle mindestens einen Datentyp und ein gültiges Enddatum bis heute.")
+            else {
+                Text("Lesefenster: ${extraTime(preview.windowStart)} bis ${extraTime(preview.windowEnd)} (${preview.zone}).")
+                if (preview.needsHistory) {
+                    Text(if (state.historyAvailable) "Für diesen Zeitraum ist zusätzlich das Health-Connect-Leserecht für ältere Daten nötig."
+                        else "Ältere Daten benötigen eine hier noch nicht verfügbare Health-Connect-Historienfunktion. Wähle einen jüngeren Zeitraum oder aktualisiere Health Connect.")
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Checkbox(selection.historyOptIn, onCheckedChange = { model.edit(selection.copy(historyOptIn = it)) },
+                            enabled = editable && state.historyAvailable, modifier = Modifier.testTag("health_extra_history_consent"))
+                        Text("Ich möchte auch ältere Quelldaten dieses Zeitraums lesen.")
+                    }
+                }
+            }
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Checkbox(approved, onCheckedChange = { approved = it }, enabled = editable,
+                    modifier = Modifier.testTag("health_extra_consent"))
+                Text("Ich bestätige die lokale Übernahme dieser Auswahl und die Aktualisierung beim Öffnen dieser Ansicht.")
+            }
+            Button({ model.connect(approved) }, enabled = editable && approved && preview != null &&
+                (!preview.needsHistory || (selection.historyOptIn && state.historyAvailable)),
+                modifier = Modifier.testTag("health_extra_connect")) { Text("Auswahl freigeben und übernehmen") }
+            OutlinedButton({
+                try { context.startActivity(Intent(HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS)) }
+                catch (_: Exception) { model.permissionLaunchFailed() }
+            }) { Text("Health-Connect-Rechte verwalten") }
+            OutlinedButton({ context.startActivity(Intent(context, FitnessPrivacyActivity::class.java)) }) { Text("Datenschutz der Gesundheitsverbindung") }
         }
-        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            Checkbox(approved, onCheckedChange = { approved = it }, enabled = editable,
-                modifier = Modifier.testTag("health_extra_consent"))
-            Text("Ich bestätige die lokale Übernahme dieser Auswahl und die Aktualisierung beim Öffnen dieser Ansicht.")
-        }
-        Button({ model.connect(approved) }, enabled = editable && approved && preview != null &&
-            (!preview.needsHistory || (selection.historyOptIn && state.historyAvailable)),
-            modifier = Modifier.testTag("health_extra_connect")) { Text("Auswahl freigeben und übernehmen") }
-        OutlinedButton({
-            try { context.startActivity(Intent(HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS)) }
-            catch (_: Exception) { model.permissionLaunchFailed() }
-        }) { Text("Health-Connect-Rechte verwalten") }
-        OutlinedButton({ context.startActivity(Intent(context, FitnessPrivacyActivity::class.java)) }) { Text("Datenschutz der Gesundheitsverbindung") }
         if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         state.message?.let { Text(it, Modifier.testTag("health_extra_message")) }
         auth?.lastErrorCode?.let { Text(FitnessImportDiagnostics.explain(it)) }
         val run = state.cache?.lastSuccess
-        if (run == null) Text("Noch keine zusätzliche Gesundheitskopie übernommen.")
+        if (LocalC09Enabled.current && state.cache == null) Text("Gespeicherte Quelldaten sind noch nicht lesbar.")
+        else if (run == null) Text("Noch keine zusätzliche Gesundheitskopie übernommen.")
         else {
             Text("Letzte erfolgreiche Übernahme: ${extraTime(requireNotNull(run.capturedAt))}.")
             Text("Geprüftes Fenster: ${extraTime(requireNotNull(run.windowStart))} bis ${extraTime(requireNotNull(run.windowEnd))} (${run.zone}). Andere gespeicherte Datentypen und ältere Werte wurden dabei nicht neu geprüft.")
@@ -160,8 +195,10 @@ internal fun HealthExtraScreen(model: HealthExtraViewModel = rememberHealthExtra
                 })
             }
         }
+        if (c09 && !showRecords) return@Column
         Text("Rohwerte und Quellen", style = MaterialTheme.typography.titleMedium)
         Text("Fehlende Geräteangaben bleiben unbekannt. Ein Quellpaket belegt allein kein bestimmtes Uhrenmodell. Grundumsatzrate und Energieeinträge sind Quelldaten; es wird kein TDEE berechnet und kein Ernährungsziel geändert.")
+        if (LocalC09Enabled.current && state.cache == null) return@Column
         val rows = state.cache?.records.orEmpty()
         val sources = rows.map { it.record.sourcePackage }.distinct().sorted()
         LaunchedEffect(sources) { if (displayedSource !in sources) displayedSource = null }
@@ -195,7 +232,9 @@ internal fun HealthExtraScreen(model: HealthExtraViewModel = rememberHealthExtra
             modifier = Modifier.testTag("health_extra_erase")) { Text("Zusätzliche lokale Kopie löschen") }
     }
     state.history?.let { history ->
-        AlertDialog(onDismissRequest = model::closeHistory, title = { Text("Änderungen dieses Quelleintrags") },
+        if (c09) C10TaskDialog("Änderungen dieses Quelleintrags", "c10-health-history", true, model::closeHistory) {
+            history.forEach { HealthExtraRecordCard(it) }
+        } else AlertDialog(onDismissRequest = model::closeHistory, title = { Text("Änderungen dieses Quelleintrags") },
             text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 history.forEach { HealthExtraRecordCard(it) }
             } }, confirmButton = { TextButton(model::closeHistory) { Text("Schließen") } })
@@ -206,7 +245,7 @@ internal fun HealthExtraScreen(model: HealthExtraViewModel = rememberHealthExtra
 private fun HealthExtraRecordCard(row: HealthExtraStored, onHistory: (() -> Unit)? = null) {
     val r = row.record
     var samplesShown by remember(row.fingerprint, row.revision) { mutableIntStateOf(0) }
-    Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+    DataRecordCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
         Text("${r.kind.label}: ${extraValue(r)}", style = MaterialTheme.typography.titleSmall)
         Text("${extraTime(r.startAt)}" + (r.endAt?.let { " bis ${extraTime(it)}" } ?: " · Einzelmessung"))
         Text("Quellpaket: ${r.sourcePackage}")

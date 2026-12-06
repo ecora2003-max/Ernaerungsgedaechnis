@@ -18,7 +18,7 @@ internal enum class LiveRetailer(val title: String, val stationary: RetailerPoli
     LIDL("Lidl", RetailerPolicy.Retailer.LIDL), REWE("REWE", RetailerPolicy.Retailer.REWE),
     PENNY("PENNY", RetailerPolicy.Retailer.PENNY), KAUFLAND("Kaufland", RetailerPolicy.Retailer.KAUFLAND),
     NETTO_MD("Netto Marken-Discount", RetailerPolicy.Retailer.NETTO_MD), EDEKA("EDEKA", RetailerPolicy.Retailer.EDEKA),
-    KNUSPR("Knuspr")
+    KNUSPR("Knuspr"), NETTO_SCHWARZ("Netto Schwarz")
 }
 
 internal data class LiveOfferScope(val retailer: LiveRetailer, val storeId: String?, val regionId: String?,
@@ -28,7 +28,7 @@ internal data class LiveOfferScope(val retailer: LiveRetailer, val storeId: Stri
         if (retailer == LiveRetailer.KNUSPR) require(storeId == null && regionId == null) { "Knuspr-Liefergebiet ist keine stationäre Filiale oder Verkaufsregion." }
         else require(deliveryAreaId == null) { "Stationäre Filiale und Liefergebiet getrennt wählen." }
         if (searchTerm != null) {
-            require(retailer in setOf(LiveRetailer.REWE, LiveRetailer.ALDI_SUED) && storeId != null && regionId == null)
+            require(retailer in nearbyCatalogueRetailers && storeId != null && regionId == null)
             require(searchTerm.isNotBlank() && searchTerm.length <= 200 && searchTerm == searchTerm.trim() &&
                 searchTerm.none(Char::isISOControl)) { "Einen Suchbegriff mit höchstens 200 Zeichen eingeben." }
         }
@@ -46,12 +46,14 @@ internal object LiveSourceCatalogue {
     val sources = LiveRetailer.entries.map { retailer -> when (retailer) {
         LiveRetailer.KNUSPR -> LiveSourceInfo(retailer, "knuspr-official-mcp", LiveSourceStatus.DEFERRED,
             "https://www.knuspr.de/mcp-docs", "Für später zurückgestellt. Zuerst werden die acht stationären Händler angeschlossen. Eine vorhandene Anmeldung bleibt erhalten; es wird kein automatischer Knuspr-Abruf gestartet.")
-        LiveRetailer.EDEKA -> LiveSourceInfo(retailer, "edeka-published-offers", LiveSourceStatus.RIGHTS_RESTRICTED,
-            "https://www.edeka.de/services/nutzungsbedingungen/",
-            "EDEKA.de beschränkt den automatisierten Abruf. Für einzelne Märkte gibt es eigene Händlerseiten.")
+        LiveRetailer.EDEKA -> LiveSourceInfo(retailer, "edeka-published-offers", LiveSourceStatus.BLOCKED,
+            "https://www.edeka.de/maerkte/",
+            "Automatischer Abruf gemäß bestätigter Freigabe vorgesehen. Filialkennung und Angebotsgültigkeit werden getrennt geprüft.")
         LiveRetailer.NETTO_MD -> LiveSourceInfo(retailer, "netto-published-offers", LiveSourceStatus.BLOCKED,
             "https://www.netto-online.de/angebote/c-N07",
             "Die allgemeine Angebotsübersicht hat den Android-Abruf abgewiesen. Für einzelne Märkte gibt es eigene Filialseiten.")
+        LiveRetailer.NETTO_SCHWARZ -> LiveSourceInfo(retailer, "dyn-netto-schwarz-national", LiveSourceStatus.BLOCKED,
+            "https://netto.de/angebote/", "Veröffentlichte Angebote werden über die standortbezogene Marktsuche geladen. Reguläre deutsche Katalogpreise sind noch nicht bestätigt.")
         LiveRetailer.REWE -> LiveSourceInfo(retailer, "rewe-market-offers", LiveSourceStatus.BLOCKED,
             "https://www.rewe.de/angebote/berlin-mitte/1356345/rewe-leipziger-platz-12/",
             "Die Angebotsseite dieses Markts hat den Android-Abruf mit HTTP 403 abgewiesen. Du kannst sie im Browser öffnen.")
@@ -68,6 +70,7 @@ internal object LiveSourceCatalogue {
         LiveRetailer.PENNY -> "https://www.penny.de/"
         LiveRetailer.KAUFLAND -> "https://filiale.kaufland.de/"
         LiveRetailer.NETTO_MD -> "https://www.netto-online.de/"
+        LiveRetailer.NETTO_SCHWARZ -> "https://netto.de/"
         LiveRetailer.EDEKA -> "https://www.edeka.de/"
         LiveRetailer.KNUSPR -> null
     }?.let(::URI)
@@ -152,6 +155,7 @@ internal data class LiveOfferBatch(val sourceId: String, val scope: LiveOfferSco
 internal interface AuthorizedOfferSource {
     val endpoint: URI
     val maximumOffers: Int get() = 256
+    val batchedTargetedQueries: Boolean get() = false
     val endpoints: Set<URI> get() = setOf(endpoint)
     val capability: RetailerPolicy.Capability get() = RetailerPolicy.Capability.PUBLISHED_OFFER_COLLECTION
     suspend fun fetch(scope: LiveOfferScope): LiveOfferBatch
@@ -198,6 +202,7 @@ internal class LiveOfferRuntime(private val sources: LiveOfferSourceResolver,
         val grant = permissions.grant(scope)?.snapshot()
         grant?.takeIf { source != null && it.capability == source.capability &&
             it.capability != RetailerPolicy.Capability.PUBLISHED_OFFER_CATALOG_DISCOVERY &&
+            (scope.retailer != LiveRetailer.NETTO_SCHWARZ || it.capability == RetailerPolicy.Capability.PUBLISHED_OFFER_COLLECTION) &&
             scope.retailer.stationary?.let { retailer -> RetailerPolicy.supports(retailer, it.capability) } != false &&
             source.endpoints.isNotEmpty() && source.endpoint in source.endpoints &&
             source.endpoints.all { uri -> it.permits(scope, uri, now()) } }
@@ -221,12 +226,31 @@ internal class LiveOfferRuntime(private val sources: LiveOfferSourceResolver,
     suspend fun refresh(scope: LiveOfferScope, automatic: Boolean = false): LiveRefreshResult = mutex.withLock {
         refreshLocked(scope, automatic)
     }
-    private suspend fun refreshLocked(scope: LiveOfferScope, automatic: Boolean): LiveRefreshResult {
+    /** One explicit bounded search can include several product names per reviewed
+     * store. Every call retains its exact scope/permission. The source refresh
+     * floor still applies across actions and a failed read stops its batch. */
+    suspend fun refreshTargeted(
+        scopes: List<LiveOfferScope>,
+        onResult: suspend (LiveOfferScope, LiveRefreshResult) -> Unit
+    ) = mutex.withLock {
+        require(scopes.size in 1..36 && scopes.distinct().size == scopes.size)
+        require(scopes.all { it.searchTerm != null } && scopes.map { it.purchaseOn }.distinct().size == 1)
+        require(scopes.groupBy { it.retailer to it.storeId }.values.all { it.size <= 6 })
+        val started = mutableMapOf<String, Instant>()
+        for (scope in scopes) onResult(scope, refreshLocked(scope, automatic = false, started = started))
+    }
+
+    private suspend fun refreshLocked(scope: LiveOfferScope, automatic: Boolean,
+        started: MutableMap<String, Instant>? = null): LiveRefreshResult {
         scope.validate()
         val source = try { sources.source(scope) } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { return LiveRefreshResult(LiveRefreshStatus.BLOCKED, code = "SOURCE_CONFIGURATION_INVALID") }
             ?: return LiveRefreshResult(LiveRefreshStatus.BLOCKED, code = "SOURCE_NOT_CONFIGURED")
+        if (started != null && (!source.batchedTargetedQueries ||
+                source.capability != RetailerPolicy.Capability.TARGETED_PRODUCT_PRICE_QUERY))
+            return LiveRefreshResult(LiveRefreshStatus.BLOCKED, code = "TARGETED_BATCH_NOT_CONFIGURED")
         if (source.capability == RetailerPolicy.Capability.PUBLISHED_OFFER_CATALOG_DISCOVERY ||
+            (scope.retailer == LiveRetailer.NETTO_SCHWARZ && source.capability != RetailerPolicy.Capability.PUBLISHED_OFFER_COLLECTION) ||
             scope.retailer.stationary?.let { !RetailerPolicy.supports(it, source.capability) } == true)
             return LiveRefreshResult(LiveRefreshStatus.BLOCKED, code = "CAPABILITY_NOT_PERMITTED")
         val grant = try { permissions.grant(scope)?.snapshot() } catch (cancelled: CancellationException) { throw cancelled }
@@ -242,15 +266,17 @@ internal class LiveOfferRuntime(private val sources: LiveOfferSourceResolver,
             return LiveRefreshResult(LiveRefreshStatus.BLOCKED, code = "AUTOMATIC_REFRESH_NOT_PERMITTED")
         // An expired/revoked/differently scoped grant cannot revive old prices.
         if (cached?.first != grant || cached?.second?.scope != scope) cached = null
+        val batchStartedAt = started?.remove(grant.sourceId)
         val next = previous?.at?.let { last -> grant.minimumRefreshSeconds?.let(last::plusSeconds) }
-        if (next != null && at < next) return LiveRefreshResult(LiveRefreshStatus.THROTTLED,
+        if (batchStartedAt == null && next != null && at < next) return LiveRefreshResult(LiveRefreshStatus.THROTTLED,
             batch = cached?.takeIf { grant.cachePermitted }?.second, code = "REFRESH_INTERVAL",
             cachePermitted = grant.cachePermitted, minimumRefreshSeconds = grant.minimumRefreshSeconds,
             fromCache = cached != null && grant.cachePermitted, refreshAfter = next,
             authorization = cached?.first)
         // Durable before IO. A crash, cancellation or provider error pauses
         // automatic reads until another explicit successful manual read.
-        try { journal.record(grant.sourceId, OfferRefreshAttempt(at, automaticPaused = true)) }
+        val attemptAt = batchStartedAt ?: at
+        try { journal.record(grant.sourceId, OfferRefreshAttempt(attemptAt, automaticPaused = true)) }
         catch (_: Exception) { return LiveRefreshResult(LiveRefreshStatus.BLOCKED, code = "REFRESH_JOURNAL_UNAVAILABLE") }
         return try {
             val maximum = source.maximumOffers.also { require(it in 1..1024) }
@@ -267,10 +293,11 @@ internal class LiveOfferRuntime(private val sources: LiveOfferSourceResolver,
             else {
                 val accepted = data.copy(coverageComplete = false)
                 cached = if (grant.cachePermitted) grant to accepted else null
-                journal.record(grant.sourceId, OfferRefreshAttempt(at, automaticPaused = false))
+                journal.record(grant.sourceId, OfferRefreshAttempt(attemptAt, automaticPaused = false))
+                started?.put(grant.sourceId, attemptAt)
                 LiveRefreshResult(LiveRefreshStatus.LOADED, accepted,
                     cachePermitted = grant.cachePermitted, minimumRefreshSeconds = grant.minimumRefreshSeconds,
-                    refreshAfter = grant.minimumRefreshSeconds?.let(at::plusSeconds), authorization = grant)
+                    refreshAfter = grant.minimumRefreshSeconds?.let(attemptAt::plusSeconds), authorization = grant)
             }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: OfferSourceFailure) {

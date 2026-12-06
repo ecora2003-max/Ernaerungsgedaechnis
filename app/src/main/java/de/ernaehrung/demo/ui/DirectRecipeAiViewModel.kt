@@ -11,6 +11,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.time.OffsetDateTime
 import java.util.UUID
 
+internal const val C11_RECIPE_MODEL = "models/gemini-3.5-flash-lite"
+
 internal data class DirectRecipeCompletion(val id: String, val requestId: String, val inputBinding: String,
     val configurationBinding: String, val reply: DirectModelReply)
 internal data class DirectRecipeAiState(val loaded: Boolean = false, val mode: DirectRecipeMode = DirectRecipeMode.NANO3,
@@ -26,9 +28,13 @@ internal data class DirectRecipeAiState(val loaded: Boolean = false, val mode: D
  * All clients are called on demand, and an old result cannot cross a mode/key/
  * request change. Activity recreation retains no prompt, approval or result. */
 internal class DirectRecipeAiViewModel(context: Context,
-    private val nano: NanoRecipeEngine = NanoRecipeEngine(), private val cloud: GeminiCloudClient = GeminiCloudClient()) : ViewModel() {
+    private val nano: NanoRecipeEngine = NanoRecipeEngine(), private val cloud: GeminiCloudClient = GeminiCloudClient(),
+    internal val fixedC11Model: Boolean = false,
+    private val readConfigurationOverride: (() -> PrivateGeminiSettings.Settings)? = null) : ViewModel() {
     private val store = PrivateGeminiSettings.forApp(context)
-    private val mutable = MutableStateFlow(DirectRecipeAiState())
+    private fun readConfiguration() = readConfigurationOverride?.invoke() ?: store.read()
+    private val mutable = MutableStateFlow(if (fixedC11Model) DirectRecipeAiState(mode = DirectRecipeMode.CLOUD,
+        selectedCloudModel = C11_RECIPE_MODEL) else DirectRecipeAiState())
     val state = mutable.asStateFlow()
     private var generation = 0L
     private var work: Job? = null
@@ -36,7 +42,7 @@ internal class DirectRecipeAiViewModel(context: Context,
         val expected = generation
         viewModelScope.launch {
             try {
-                val settings = withContext(Dispatchers.IO) { store.read() }
+                val settings = withContext(Dispatchers.IO) { readConfiguration() }
                 if (generation == expected) applySettings(settings)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { if (generation == expected) mutable.value = mutable.value.copy(loaded = true,
@@ -44,8 +50,9 @@ internal class DirectRecipeAiViewModel(context: Context,
         }
     }
     private fun applySettings(value: PrivateGeminiSettings.Settings) {
-        mutable.value = DirectRecipeAiState(loaded = true, mode = value.mode, revision = value.revision,
-            keyConfigured = value.key != null, selectedCloudModel = value.model)
+        mutable.value = DirectRecipeAiState(loaded = true, mode = if (fixedC11Model) DirectRecipeMode.CLOUD else value.mode,
+            revision = value.revision, keyConfigured = value.key != null,
+            selectedCloudModel = if (fixedC11Model) C11_RECIPE_MODEL else value.model)
     }
     private fun action(configuration: Boolean = false, block: suspend (Long) -> Unit) {
         work?.cancel(); val expected = ++generation
@@ -62,8 +69,10 @@ internal class DirectRecipeAiViewModel(context: Context,
     private fun fail(code: String) {
         val message = when (code) {
             "CLOUD_CONSENT_ALREADY_USED" -> "Für eine weitere Cloud-Anfrage brauchst du eine neue Zustimmung."
-            "CLOUD_MODEL_VERSION_MISMATCH" -> "Gemini meldet eine Modellversion, die nicht zur geprüften Auswahl passt. Prüfe die offizielle Modellliste erneut."
-            "CLOUD_MODEL_NOT_AVAILABLE" -> "Das gewählte Modell steht über die API nicht mehr zur Verfügung. Prüfe die Modellliste erneut."
+            "CLOUD_MODEL_VERSION_MISMATCH" -> if (fixedC11Model) "Gemini meldet eine Modellversion, die nicht zu Gemini 3.5 Flash-Lite passt. Keine Übernahme." else
+                "Gemini meldet eine Modellversion, die nicht zur geprüften Auswahl passt. Prüfe die offizielle Modellliste erneut."
+            "CLOUD_MODEL_NOT_AVAILABLE" -> if (fixedC11Model) "Gemini 3.5 Flash-Lite steht für diesen Schlüssel über die API nicht zur Verfügung. Kein Ausweichmodell." else
+                "Das gewählte Modell steht über die API nicht mehr zur Verfügung. Prüfe die Modellliste erneut."
             "CLOUD_KEY_OR_ACCESS" -> "Gemini hat den Zugriff abgewiesen. Prüfe den Schlüssel und den API-Zugriff in deinem Google-Konto."
             "CLOUD_QUOTA" -> "Gemini meldet ein erreichtes Abfragelimit. Prüfe das Kontingent deines Tarifs vor einem erneuten Versuch."
             "CLOUD_BILLING" -> "Gemini verlangt eine Prüfung der Abrechnung. Öffne die Abrechnung deines Google-Projekts."
@@ -84,9 +93,12 @@ internal class DirectRecipeAiViewModel(context: Context,
             message = "$message Fehlercode $code."
         )
     }
-    fun choose(mode: DirectRecipeMode) = action(configuration = true) { expected ->
-        val settings = withContext(Dispatchers.IO) { store.mode(mode) }
-        if (generation == expected) applySettings(settings)
+    fun choose(mode: DirectRecipeMode) {
+        if (fixedC11Model) return
+        action(configuration = true) { expected ->
+            val settings = withContext(Dispatchers.IO) { store.mode(mode) }
+            if (generation == expected) applySettings(settings)
+        }
     }
     fun saveKey(key: String) = action(configuration = true) { expected ->
         val settings = withContext(Dispatchers.IO) { store.saveKey(key) }
@@ -97,6 +109,7 @@ internal class DirectRecipeAiViewModel(context: Context,
         if (generation == expected) applySettings(settings)
     }
     fun selectCloudModel(id: String) {
+        if (fixedC11Model) return
         if (mutable.value.cloudModels.none { it.name == id }) return
         val models = mutable.value.cloudModels
         action(configuration = true) { expected ->
@@ -114,8 +127,15 @@ internal class DirectRecipeAiViewModel(context: Context,
             val info = withTimeout(30_000) { nano.check(selected) }
             if (generation == expected) mutable.value = mutable.value.copy(info = info)
         } else {
-            val config = withContext(Dispatchers.IO) { store.read() }
+            val config = withContext(Dispatchers.IO) { readConfiguration() }
             val key = config.key ?: throw DirectModelFailure("CLOUD_KEY_REQUIRED")
+            if (fixedC11Model) {
+                val checked = withTimeout(30_000) { cloud.checkModel(key, C11_RECIPE_MODEL) }
+                if (generation == expected) mutable.value = mutable.value.copy(
+                    selectedCloudModel = C11_RECIPE_MODEL, cloudModels = emptyList(),
+                    info = DirectModelInfo(DirectModelStatus.READY, modelName = checked.name))
+                return@action
+            }
             val models = withTimeout(30_000) { cloud.listModels(key) }
             if (generation == expected) {
                 val id = config.model?.takeIf { saved -> models.any { it.name == saved } }
@@ -139,7 +159,8 @@ internal class DirectRecipeAiViewModel(context: Context,
     }
     fun generate(request: RecipeAiExchange.Prepared, inputBinding: String, consent: GeminiCloudConsent?) {
         val current = mutable.value
-        if (!current.ready || current.busy || request.inputBinding != inputBinding) return
+        if (!current.ready || current.busy || request.inputBinding != inputBinding ||
+            (fixedC11Model && (current.mode != DirectRecipeMode.CLOUD || current.selectedCloudModel != C11_RECIPE_MODEL))) return
         try {
             RecipeAiExchange.requireSendable(request, inputBinding, OffsetDateTime.now())
         } catch (_: IllegalArgumentException) {
@@ -148,10 +169,13 @@ internal class DirectRecipeAiViewModel(context: Context,
         }
         action { expected ->
             val reply = if (current.mode == DirectRecipeMode.CLOUD) {
-                val config = withContext(Dispatchers.IO) { store.read() }
-                if (config.revision != current.revision || config.model != current.selectedCloudModel) throw DirectModelFailure("CLOUD_CONFIGURATION_CHANGED")
+                val config = withContext(Dispatchers.IO) { readConfiguration() }
+                val modelName = if (fixedC11Model) C11_RECIPE_MODEL else config.model
+                // A stored legacy Nano mode or cloud model must never affect the C11 route.
+                if (config.revision != current.revision || modelName != current.selectedCloudModel)
+                    throw DirectModelFailure("CLOUD_CONFIGURATION_CHANGED")
                 withTimeout(120_000) { cloud.generate(requireNotNull(config.key), request, inputBinding, config.revision,
-                    requireNotNull(config.model), consent ?: throw DirectModelFailure("CLOUD_CONSENT_REQUIRED")) }
+                    requireNotNull(modelName), consent ?: throw DirectModelFailure("CLOUD_CONSENT_REQUIRED")) }
             } else {
                 try {
                     nano.generate(current.mode, request) {

@@ -1,11 +1,11 @@
 package de.ernaehrung.demo.ui.screens
 
+import de.ernaehrung.demo.ui.c09.design.WorkspaceOutlinedButton as OutlinedButton
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import de.ernaehrung.demo.ui.c09.design.WorkspaceDropdownMenu as DropdownMenu
+import de.ernaehrung.demo.ui.c09.design.WorkspaceMenuItem as DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -22,6 +22,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import de.ernaehrung.demo.data.fitness.*
 import de.ernaehrung.demo.ui.Forest
+import de.ernaehrung.demo.ui.c09.LocalC09Enabled
+import de.ernaehrung.demo.ui.c09.fitness.C09BodyPlot
 import java.time.LocalDate
 
 @Composable
@@ -57,6 +59,10 @@ internal fun BodyRawScatter(series: BodyRawSeries, start: LocalDate?, end: Local
     Text("Rohmesspunkte · ${plot.points.size} darstellbar · ${plot.unknownCount} unbekannt",
         Modifier.testTag("body_plot_count_$suffix"), style = MaterialTheme.typography.titleSmall)
     if (plot.unplottableCount > 0) Text("${plot.unplottableCount} Originaltexte haben keine darstellbare Dezimalposition. Sie bleiben in der Liste erhalten.")
+    if (LocalC09Enabled.current) {
+        C09BodyPlot(plot, series.measure.unit, suffix, colors, sourceIndex)
+        return
+    }
     if (plot.points.isNotEmpty()) {
         Text("${plot.first} bis ${plot.last} · Wertebereich ${plot.minimum?.stripTrailingZeros()?.toPlainString()} bis ${plot.maximum?.stripTrailingZeros()?.toPlainString()} ${series.measure.unit}")
         Canvas(Modifier.fillMaxWidth().height(176.dp).testTag("body_plot_$suffix").semantics {

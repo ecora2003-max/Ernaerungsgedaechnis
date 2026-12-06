@@ -24,7 +24,7 @@ internal class FoodBackupStore(private val db: FoodDatabase, private val now: ()
             "body_measurements", "body_measurement_runs", "body_measurement_versions", "training_events", "training_sets",
             "manual_workout_runs", "manual_workout_versions", "manual_workout_sets") + EXTRA_TABLES
         // Deliberately pinned. Adding a domain table must update and test backup coverage.
-        internal val TABLES = setOf("storage_location_reviews", "alias_decisions", "recipe_favorites",
+        internal val TABLES = setOf("c10_shopping_intents", "c10_shopping_reconciliations", "storage_location_reviews", "alias_decisions", "recipe_favorites",
             "personal_restrictions", "nutrition_goal_runs", "nutrition_goal_versions", "nutrition_goal_values",
             "storage_capacity_reviews",
             "batch_reviews",
@@ -193,7 +193,8 @@ internal class FoodBackupStore(private val db: FoodDatabase, private val now: ()
                 16 -> setOf("storage_location_reviews", "recipe_favorites")
                 17 -> setOf("storage_location_reviews")
                 else -> emptySet()
-            } + if (original.databaseVersion < 20) EXTRA_TABLES else emptySet()
+            } + (if (original.databaseVersion < 20) EXTRA_TABLES else emptySet()) +
+                setOf("c10_shopping_intents", "c10_shopping_reconciliations")
             val pin = when (original.databaseVersion) {
                 13 -> "ddbdbf0fb475ae9d3a5c9a40b4284aa3"
                 14 -> "adf43266f88da0de1632891687871124"
@@ -203,16 +204,17 @@ internal class FoodBackupStore(private val db: FoodDatabase, private val now: ()
                 18 -> "ee216143184cd60023a7c45e8dd1db92"
                 19 -> "8f344563dbaf81105d195b506157c252"
                 20 -> "116f8038c5cdfc021c1a113b53022b17"
+                21 -> "d75a7e1cffeffa857724e437e5e4e96c"
                 else -> null
             }
-            require(sql.version == 21 && pin != null && original.identityHash == pin &&
+            require(sql.version == 22 && pin != null && original.identityHash == pin &&
                 original.tables.map { it.name }.toSet() == TABLES - missing && original.tables.size == TABLES.size - missing.size) {
                 "Datenbankschema dieser Sicherung wird noch nicht unterstützt. Keine Daten wurden geändert." }
             val metricColumns = listOf("workoutExternalId", "workoutRecordRevision", "workoutRecordFingerprint",
                 "workoutDurationMillis", "workoutDurationStatus", "workoutDurationAttempt")
             val bridged = original.tables.map { table ->
                 val added = when {
-                    table.name == "consumption_events" -> listOf("reportedUnit")
+                    table.name == "consumption_events" && original.databaseVersion < 21 -> listOf("reportedUnit")
                     table.name == "health_import_runs" && original.databaseVersion < 19 -> metricColumns
                     else -> return@map table
                 }
@@ -225,7 +227,7 @@ internal class FoodBackupStore(private val db: FoodDatabase, private val now: ()
                 }
                 table.copy(columns = expected, rows = table.rows.map { it + List(added.size) { BackupCell.Unknown } })
             }
-            original.copy(databaseVersion = 21, identityHash = identity(sql), tables = bridged + missing.sorted().map {
+            original.copy(databaseVersion = 22, identityHash = identity(sql), tables = bridged + missing.sorted().map {
                 BackupTable(it, currentSchema.getValue(it).map { column -> column.name }, emptyList())
             })
         }
@@ -275,6 +277,86 @@ internal class FoodBackupStore(private val db: FoodDatabase, private val now: ()
         }
         validateUnidentifiedMeals(archive)
         validateStockHistory(archive)
+        validateC10Shopping(archive)
+    }
+
+    /** New domains are covered by the same encrypted backup and validated before any restore. */
+    private fun validateC10Shopping(archive: BackupArchive) {
+        val tables = archive.tables.associateBy { it.name }
+        fun rows(name: String): List<Map<String, BackupCell>> = tables.getValue(name).let { table ->
+            table.rows.map { table.columns.zip(it).toMap() }
+        }
+        fun Map<String, BackupCell>.text(column: String) = (getValue(column) as? BackupCell.Text)?.value
+        fun Map<String, BackupCell>.number(column: String) = (getValue(column) as BackupCell.Integer).value
+        val products = rows("product_versions").associateBy { it.text("id") }
+        val intents = rows("c10_shopping_intents").associateBy { it.text("id") }
+        for (intent in intents.values) {
+            Amounts.positive(intent.number("amount"))
+            require(intent.text("name")?.let { it.isNotBlank() && it.length <= 200 } == true)
+            require(intent.text("unit") in BaseUnit.entries.map { it.name })
+            require(intent.text("kind") in setOf("MANUAL", "PLAN", "RESTOCK"))
+            require(intent.number("checked") in 0L..1L && intent.number("dismissed") in 0L..1L &&
+                intent.number("createdAt") >= 0L && intent.number("revision") >= 0L)
+            val versionId = intent.text("versionId")
+            if (versionId == null) require(intent.text("kind") == "MANUAL")
+            else {
+                val product = products.getValue(versionId)
+                require(product.text("baseUnit") == intent.text("unit") && product.text("source") != "DEMO")
+            }
+            if (intent.text("kind") == "PLAN") {
+                val start = requireNotNull(intent.text("startsOn")); val end = requireNotNull(intent.text("endsOn"))
+                WriteRules.date(start); WriteRules.date(end); require(start <= end)
+            } else require(intent.text("startsOn") == null && intent.text("endsOn") == null)
+        }
+        val receipts = rows("receipts").associateBy { it.text("id") }
+        val receiptLines = rows("receipt_lines").associateBy { it.text("id") }
+        val purchases = rows("purchase_events").associateBy { it.text("operationId") }
+        val operations = rows("operations").associateBy { it.text("id") }
+        val bookings = rows("receipt_stock_bookings").associateBy { it.text("lineId") }
+        val movements = rows("stock_movements").groupBy { it.text("operationId") }
+        val batches = rows("batches").associateBy { it.text("id") }
+        val reconciliations = rows("c10_shopping_reconciliations")
+        val inboundByLine = mutableMapOf<String?, Long>()
+        for (match in reconciliations) {
+            Amounts.positive(match.number("amount"))
+            val intent = intents.getValue(match.text("intentId"))
+            val line = receiptLines.getValue(match.text("receiptLineId"))
+            val purchase = purchases.getValue(match.text("purchaseOperationId"))
+            val receipt = receipts.getValue(line.text("receiptId"))
+            val stock = match.text("stockOperationId")
+            val purchaseOp = operations.getValue(match.text("purchaseOperationId"))
+            require(purchase.text("receiptId") == line.text("receiptId") &&
+                purchaseOp.text("kind") == "PURCHASE" &&
+                purchaseOp.text("resultId") == line.text("receiptId") &&
+                receipt.text("source") != "DEMO" &&
+                receipt.number("recordedAt") in 0L..purchaseOp.number("recordedAt") &&
+                intent.number("createdAt") <= purchaseOp.number("recordedAt")) {
+                "Der Einkaufsabgleich belegt keine passende, tatsächlich bestätigte Zahlung."
+            }
+            require(stock != null && stock == (bookings[line.text("id")]?.text("operationId") ?: line.text("stockOperationId")))
+            val inbound = movements[stock].orEmpty().single { it.text("kind") == "RECEIPT" &&
+                it.number("delta") > 0L && it.text("source") != "DEMO" }
+            val batch = batches.getValue(inbound.text("batchId"))
+            val stockOp = operations.getValue(stock)
+            require(stockOp.text("kind") == "RECEIPT" &&
+                stockOp.number("recordedAt") >= purchaseOp.number("recordedAt") &&
+                stockOp.number("recordedAt") == inbound.number("recordedAt") &&
+                batch.text("originOperationId") == stock && stockOp.text("resultId") == batch.text("id") &&
+                batch.text("versionId") == intent.text("versionId") && intent.text("versionId") != null) {
+                "Der Einkaufsabgleich belegt keinen passenden, tatsächlich bestätigten Lagerzugang."
+            }
+            require(line.text("versionId") == null || line.text("versionId") == intent.text("versionId"))
+            require(line.text("unit") == null || line.text("unit") == intent.text("unit"))
+            inboundByLine[line.text("id")] = inbound.number("delta")
+        }
+        reconciliations.groupBy { it.text("receiptLineId") }.forEach { (line, records) ->
+            require(c10AmountSum(records.map { it.number("amount") }) <= inboundByLine.getValue(line))
+        }
+        val reversed = rows("operation_reversals").map { it.text("originalOperationId") }.toSet()
+        reconciliations.filter { it.text("purchaseOperationId") !in reversed && it.text("stockOperationId") !in reversed }
+            .groupBy { it.text("intentId") }.forEach { (id, records) ->
+                require(c10AmountSum(records.map { it.number("amount") }) <= intents.getValue(id).number("amount"))
+            }
     }
 
     private fun validateUnidentifiedMeals(archive: BackupArchive) {

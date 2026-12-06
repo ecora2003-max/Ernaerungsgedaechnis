@@ -37,7 +37,7 @@ class ReviewedOfferSourcesTest {
         assertEquals(2, calls.size)
     }
     @Test fun allEightFormatsReachTheirExistingCapabilityWithoutKnusprOrBulkDiscovery() {
-        val rows = LiveRetailer.entries.filter { it != LiveRetailer.KNUSPR }.map {
+        val rows = LiveRetailer.entries.filter { it.stationary != null }.map {
             ReviewedOfferSourceFixtures.row(it, day, if (it == LiveRetailer.EDEKA) "123" else "DE123")
         }
         val directory = decode(*rows.toTypedArray()); assertEquals(0, directory.invalidProfiles); assertEquals(8, directory.profiles.size)

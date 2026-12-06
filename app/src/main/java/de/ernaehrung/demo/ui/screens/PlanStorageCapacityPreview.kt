@@ -2,6 +2,7 @@ package de.ernaehrung.demo.ui.screens
 
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.*
+import de.ernaehrung.demo.ui.c09.design.WorkspaceOutlinedButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -19,12 +20,12 @@ internal fun PlanStorageCapacityPreview(model: LocalDataViewModel, onOpen: ((Str
         Text("Diese Übersicht reserviert keinen Lagerplatz. Geplanter Verzehr oder Entsorgung belegt kein tatsächlich ausgeräumtes Gefäß.")
         if (state.readError) {
             Hint("Lagerprüfungen gerade nicht lesbar. Freier Platz bleibt unbekannt.")
-            OutlinedButton(model::retryStorageCapacity) { Text("Lagerprüfungen neu lesen") }
+            WorkspaceOutlinedButton(model::retryStorageCapacity) { Text("Lagerprüfungen neu lesen") }
         } else if (state.snapshot == null) LinearProgressIndicator(Modifier.fillMaxWidth())
         state.snapshot?.let { snapshot ->
             if (snapshot.locations.isEmpty()) {
                 Text("Noch keine Lagerorte erfasst. Kapazität und Lagerbedingungen sind unbekannt.")
-                if (onOpen != null) OutlinedButton({ onOpen(null) }) { Text("Lagerorte und Kapazität prüfen") }
+                if (onOpen != null) WorkspaceOutlinedButton({ onOpen(null) }) { Text("Lagerorte und Kapazität prüfen") }
             }
             snapshot.locations.sortedBy { it.name }.forEach { place -> Panel {
                 Section(place.name,if (place.confirmed) "Physisch vorhandener Lagerort" else "Geplanter oder ungeprüfter Lagerort")
@@ -34,7 +35,7 @@ internal fun PlanStorageCapacityPreview(model: LocalDataViewModel, onOpen: ((Str
                     if (latest == null) Text("Noch keine physische Kapazitätsprüfung. Freier Platz unbekannt.",Modifier.testTag("plan_storage_unchecked_${place.id}"))
                     else CapacityFacts(latest,snapshot,"plan_storage_${place.id}_")
                 }
-                if (onOpen != null) OutlinedButton({ onOpen(place.id) },Modifier.testTag("plan_storage_open_${place.id}")) {
+                if (onOpen != null) WorkspaceOutlinedButton({ onOpen(place.id) },Modifier.testTag("plan_storage_open_${place.id}")) {
                     Text("Lagerdaten dieses Ortes prüfen")
                 }
             } }

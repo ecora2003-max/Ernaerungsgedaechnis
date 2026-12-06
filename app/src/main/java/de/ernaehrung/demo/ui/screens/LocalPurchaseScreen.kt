@@ -8,6 +8,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.ernaehrung.demo.data.local.*
 import de.ernaehrung.demo.ui.*
+import de.ernaehrung.demo.ui.c09.stock.StockDateField
+import de.ernaehrung.demo.ui.c09.LocalC09Enabled
+import de.ernaehrung.demo.ui.c09.receipt.C09PurchaseStatus
+import de.ernaehrung.demo.ui.c09.shopping.C10ReceiptReconciliation
 
 @Composable
 internal fun LocalPurchaseScreen(data: LocalDataState, blocked: Boolean, operationId: String, model: LocalDataViewModel) {
@@ -15,16 +19,29 @@ internal fun LocalPurchaseScreen(data: LocalDataState, blocked: Boolean, operati
     val guard = rememberUpdatedState(blocked); val operation = rememberUpdatedState(operationId)
     var start by rememberSaveable { mutableStateOf(AppCalendar.today().withDayOfMonth(1).toString()) }
     var end by rememberSaveable { mutableStateOf(AppCalendar.today().toString()) }
-    Heading("Käufe und Ausgaben", "Manuelle Testereignisse · EUR")
-    Hint("Ein bestätigter bezahlter Einkauf zählt einmal als Ausgabe. Belegpositionen werden getrennt ins Lager gebucht. Leere Beträge und Kaufdaten bleiben unbekannt.", Sage)
+    val c09 = LocalC09Enabled.current
+    if (c09) {
+        val scope = ui.report?.scope
+        LaunchedEffect(scope) {
+            if (scope != null) { start = scope.startsOn; end = scope.endsOn }
+        }
+        Heading("Käufe und Belege", "Bezahlte Einkäufe und Lagerzugänge je Position")
+    }
+    else {
+        Heading("Käufe und Ausgaben", "Manuelle Testereignisse · EUR")
+        Hint("Ein bestätigter bezahlter Einkauf zählt einmal als Ausgabe. Belegpositionen werden getrennt ins Lager gebucht. Leere Beträge und Kaufdaten bleiben unbekannt.", Sage)
+    }
     key(operationId) { PurchaseEditor(data.versions, guard, operation, model) }
-    Field("Ausgaben ab JJJJ-MM-TT", start, { start = it })
-    Field("Ausgaben bis JJJJ-MM-TT", end, { end = it })
-    Action("Ausgabenzeitraum anzeigen", true) { model.showExpenses(start, end) }
+    val periodFields: @Composable () -> Unit = {
+        Field("Ausgaben ab JJJJ-MM-TT", start, { start = it })
+        Field("Ausgaben bis JJJJ-MM-TT", end, { end = it })
+        Action("Ausgabenzeitraum anzeigen", true) { model.showExpenses(start, end) }
+    }
+    if (c09) Fold("Ausgabenzeitraum wählen") { periodFields() } else periodFields()
     ui.error?.let { Hint(it) }
     val report = ui.report
     if (report == null) { if (ui.error == null) CircularProgressIndicator(); return }
-    Panel {
+    val expenseSummary: @Composable () -> Unit = {
         Section("Ausgabenabgleich", "${report.scope.startsOn}–${report.scope.endsOn}")
         Text("Erfasste Teilsumme: ${report.knownSubtotalCents?.let(Money::format) ?: "Zahlenbereich ungeklärt"}", Modifier.testTag("expense_subtotal"))
         Text("Vollständig abgeglichene Ausgaben: ${report.totalCents?.let(Money::format) ?: "Ungeklärt"}", Modifier.testTag("expense_total"))
@@ -33,6 +50,8 @@ internal fun LocalPurchaseScreen(data: LocalDataState, blocked: Boolean, operati
         Hint("Auch 0 € ist erst nach ausdrücklichem vollständigem Abgleich eine Gesamtausgabe. Undatierte Einkäufe bleiben in jedem Zeitraum prüfpflichtig. Nur den Betrag bestätigen, der tatsächlich zu diesem Ausgabenbereich gehört.", Sage)
         key(operationId, report.snapshot) { ExpenseStatusEditor(rememberUpdatedState(report), guard, operation, model) }
     }
+    if (!c09) Panel { expenseSummary() }
+    else Section("Einkäufe im Zeitraum", "${report.scope.startsOn} – ${report.scope.endsOn}")
     report.unconfirmedReceipts.forEach { receipt -> key(operationId, receipt.id) {
         LegacyPaymentEditor(receipt, guard, operation, model)
     } }
@@ -40,6 +59,7 @@ internal fun LocalPurchaseScreen(data: LocalDataState, blocked: Boolean, operati
     report.purchases.forEach { purchase -> key(operationId, purchase.event.operationId) {
         PurchaseHistory(purchase, data, guard, operation, model)
     } }
+    if (c09) Panel { expenseSummary() }
 }
 
 @Composable
@@ -57,10 +77,11 @@ private fun PurchaseEditor(versions: List<ProductVersionEntity>, blocked: State<
     var appliedRequestId by remember { mutableStateOf<String?>(null) }
     val handoff by model.shoppingPurchaseHandoffState.collectAsStateWithLifecycle()
     val request = handoff.request
-    LaunchedEffect(request?.requestId) {
-        if (request != null && versions.any { it.id == request.versionId }) {
+    val versionAvailable = request?.versionId?.let { id -> versions.any { it.id == id } } ?: true
+    LaunchedEffect(request?.requestId, versionAvailable) {
+        if (request != null && versionAvailable) {
             merchant = ""; date = ""; total = ""; reason = ""
-            originals = listOf(""); names = listOf(request.name); prices = listOf(""); versionIds = listOf(request.versionId)
+            originals = listOf(""); names = listOf(request.name); prices = listOf(""); versionIds = listOf(request.versionId.orEmpty())
             confirmed = false
             draftOperationId = request.requestId
             appliedRequestId = request.requestId
@@ -148,8 +169,11 @@ private fun PurchaseHistory(purchase: PurchaseView, data: LocalDataState, blocke
     Panel {
         val value = current.value
         Section(value.receipt.merchant ?: "Händler unbekannt", value.receipt.purchasedOn ?: "Kaufdatum unbekannt")
+        if (LocalC09Enabled.current) C09PurchaseStatus(value)
         Text("Bezahlter Betrag: ${value.receipt.totalCents?.let(Money::format) ?: "Ungeklärt"}")
-        Text("Quelle: ${value.receipt.source} · Beleg ${value.receipt.id}\nKaufvorgang: ${value.event.operationId}")
+        val provenance = "Quelle: ${value.receipt.source} · Beleg ${value.receipt.id}\nKaufvorgang: ${value.event.operationId}"
+        if (LocalC09Enabled.current) Fold("Buchungsnachweis ${value.receipt.id.take(8)}") { Text(provenance) }
+        else Text(provenance)
         if (value.cancellation != null) Text("Fehlerhafte Kaufbuchung storniert · bleibt in Historie")
         if (value.lines.isEmpty()) Text("Keine einzelnen Belegpositionen erfasst.")
         value.lines.forEach { line -> key(line.line.id) {
@@ -169,6 +193,7 @@ private fun PurchaseHistory(purchase: PurchaseView, data: LocalDataState, blocke
                 if (line.reversedBy == null) PurchaseReversalEditor(stockId, false, blocked, operation, model)
             } else if (value.cancellation == null) PurchaseStockEditor(line.line, value.receipt.purchasedOn, data, blocked, operation, model)
         } }
+        if (LocalC09Enabled.current) C10ReceiptReconciliation(value, model.c10ShoppingIntents, !blocked.value)
         if (value.cancellation == null) PurchaseReversalEditor(value.event.operationId, true, blocked, operation, model)
     }
 }
@@ -271,8 +296,8 @@ private fun PurchaseStockEditor(line: ReceiptLineEntity, purchasedOn: String?, d
             Field("Mengenbasis der Position ${line.id.take(8)}", basis, { basis = it; basisConfirmed = false; confirmed = false })
         }
         Text("Nutzbare Gramm, Milliliter oder Portionen klären. Brutto-, Abtropf- und Stückgewicht sind nicht automatisch gleich. Zugang am ${purchasedOn ?: "ungeklärten Kaufdatum"}.")
-        Field("MHD der Kaufposition ${line.id.take(8)} · optional", bestBefore, { bestBefore = it; confirmed = false; released = false })
-        Field("Verbrauchsdatum der Kaufposition ${line.id.take(8)} · optional", useBy, { useBy = it; confirmed = false; released = false })
+        StockDateField("MHD der Kaufposition ${line.id.take(8)} · optional", bestBefore, { bestBefore = it; confirmed = false; released = false })
+        StockDateField("Verbrauchsdatum der Kaufposition ${line.id.take(8)} · optional", useBy, { useBy = it; confirmed = false; released = false })
         val basisLabel = if (inPacks) "Nutzbaren Inhalt je Packung und Packungsanzahl geprüft" else "Nutzbare Menge und Einheit dieser Position geprüft"
         Check("$basisLabel ${line.id.take(8)}", basisConfirmed) { basisConfirmed = it; confirmed = false }
         Check("Charge dieser Kaufposition ausdrücklich freigeben ${line.id.take(8)}", released) { released = it; confirmed = false }

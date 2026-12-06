@@ -1,39 +1,98 @@
 package de.ernaehrung.demo.ui.screens
 
+import de.ernaehrung.demo.ui.c09.design.WorkspaceButton as Button
+import de.ernaehrung.demo.ui.c09.design.WorkspaceOutlinedButton as OutlinedButton
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material3.*
+import de.ernaehrung.demo.ui.c09.design.C12FinderDialog
+import de.ernaehrung.demo.ui.c09.design.GlassButton
+import de.ernaehrung.demo.ui.c09.design.GlassOutlinedButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import de.ernaehrung.demo.data.local.*
 import de.ernaehrung.demo.ui.*
+import de.ernaehrung.demo.ui.c09.C09MealContext
+import de.ernaehrung.demo.ui.c09.LocalC09Enabled
+import de.ernaehrung.demo.ui.c09.recipes.C09RecipeWorkspace
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 @Composable
 internal fun KitchenEditor(state: LocalDataState, blocked: Boolean, key: String, model: LocalDataViewModel,
     onOpenStorageCapacity: ((String?) -> Unit)? = null, initialIngredient: RecipeIngredientTarget? = null,
+    c09MealContext: C09MealContext? = null,
+    onPlanRecipeWithContext: ((String, C09MealContext) -> Unit)? = null,
+    onPlanPreparedWithContext: ((String, C09MealContext) -> Unit)? = null,
+    c09KitchenStart: Boolean = false,
     onPlanRecipe: ((String) -> Unit)? = null) {
+    val productionPrefill by model.productionPrefillState.collectAsStateWithLifecycle()
+    if (LocalC09Enabled.current) {
+        C09RecipeWorkspace(state, blocked, model, c09MealContext, initialIngredient != null,
+            productionPrefill?.requestSequence,
+            onPlanRecipeWithContext,
+            onPlanPreparedWithContext,
+            aiEditor = { meal, plan, chat ->
+                RecipeSuggestions(state, blocked, model, meal, plan, chat)
+            },
+            manualEditor = { RecipeEditor(state, blocked, key, model, initialIngredient) },
+            kitchen = {
+                KitchenActuals(state, blocked, key, model, productionPrefill, onOpenStorageCapacity)
+            }, c09KitchenStart = c09KitchenStart)
+        return
+    }
     Heading("Rezepte & tatsächliche Herstellung", "Kochen ist kein Essen.")
     Hint("Rezept speichern erzeugt keinen Bestand. Erst die bestätigte Herstellung entnimmt Zutaten und legt eine neue Fertigportionencharge an. Portionsnährwerte werden aus tatsächlichen Zutaten und Ausbeuten berechnet; Datenlücken bleiben sichtbar.", Sage)
     RecipeEditor(state, blocked, key, model, initialIngredient)
+    RecipeSuggestions(state, blocked, model)
+    KitchenActuals(state, blocked, key, model, productionPrefill, onOpenStorageCapacity)
+    RecipeLibrary(state,blocked,model,onPlanRecipe)
+}
+
+@Composable
+private fun RecipeSuggestions(state: LocalDataState, blocked: Boolean, model: LocalDataViewModel,
+    mealContext: C09MealContext? = null, onPlanSaved: ((String) -> Unit)? = null,
+    chatSession: C11RecipeChatSession? = null) {
     val draftConsent by model.recipeDraftConsentState.collectAsStateWithLifecycle()
+    // Intent is deliberately RAM-only and bound to the exact reviewed digest and current meal.
+    // Recipe persistence and plan persistence stay separate verified transactions.
+    var planAfterSaveDigest by remember(mealContext) { mutableStateOf<String?>(null) }
+    var planAfterSaveVersion by remember(mealContext) { mutableStateOf<String?>(null) }
+    val latestPlan by rememberUpdatedState(onPlanSaved)
+    LaunchedEffect(draftConsent, state.recipes, blocked, planAfterSaveDigest) {
+        val digest = planAfterSaveDigest ?: return@LaunchedEffect
+        if (draftConsent.recordedDigest != digest || (!draftConsent.busy && draftConsent.error != null)) {
+            planAfterSaveDigest = null
+            return@LaunchedEffect
+        }
+        val version = draftConsent.savedRecipeVersionId ?: return@LaunchedEffect
+        if (!draftConsent.busy && !blocked && state.recipes.any { it.id == version } && planAfterSaveVersion != version) {
+            planAfterSaveVersion = version
+            planAfterSaveDigest = null
+            latestPlan?.invoke(version)
+        }
+    }
     val recipeContext by model.recipeContextState.collectAsStateWithLifecycle()
-    val productionPrefill by model.productionPrefillState.collectAsStateWithLifecycle()
     val personal by model.personalRestrictionState.collectAsStateWithLifecycle()
     val personalReady = personal.snapshot != null && !personal.readError
-    if (personalReady) {
-        Text(if (personal.snapshot!!.tokens.isEmpty()) "Keine eigenen bestätigten Rezeptausschlüsse. Das ist kein Nachweis von Allergenfreiheit."
-            else "Eigene bestätigte Rezeptvorgaben: ${personal.snapshot!!.tokens.sorted().joinToString(", ")}", Modifier.testTag("recipe_personal_restrictions"))
+    if (personalReady && chatSession == null) {
+        Text(if (personal.snapshot!!.tokens.isEmpty()) {
+            if (mealContext == null) "Keine eigenen bestätigten Rezeptausschlüsse. Das ist kein Nachweis von Allergenfreiheit."
+            else "Keine Ausschlüsse hinterlegt · Allergenfreiheit ungeprüft."
+        } else "Eigene bestätigte Rezeptvorgaben: ${personal.snapshot!!.tokens.sorted().joinToString(", ")}",
+            Modifier.testTag("recipe_personal_restrictions"))
     } else if (personal.readError) {
         Hint("Eigene Vorgaben gerade nicht lesbar. Vor einer neuen Rezeptprüfung erneut lesen.")
         OutlinedButton(model::retryPersonalRestrictions) { Text("Eigene Vorgaben neu lesen") }
     }
     RecipeDraftImportPanel(
         catalog = state.versions,
+        mealContext = mealContext,
+        chatSession = chatSession,
+        canPlanChat = mealContext != null && onPlanSaved != null,
         editingEnabled = !draftConsent.busy && personalReady,
         personalRestrictions = personal.snapshot?.tokens.orEmpty(),
         personalRestrictionsBinding = personal.snapshot?.binding,
@@ -50,7 +109,8 @@ internal fun KitchenEditor(state: LocalDataState, blocked: Boolean, key: String,
     )
     // This panel appears only after a separately host-reviewed draft was supplied
     // to the ViewModel. No untrusted generator output can activate it on its own.
-    if (personalReady && (draftConsent.review != null || draftConsent.error != null)) {
+    if (personalReady && (draftConsent.review != null || draftConsent.error != null || (chatSession?.tool == C12RecipeTool.CONFIRM && draftConsent.busy))) {
+        val confirmationContent: @Composable () -> Unit = {
         Panel {
             draftConsent.previewNutrition?.let { nutrition ->
                 Section("Nährwerte der geprüften Vorschau", "Je Soll-Portion aus den zugeordneten Produktversionen")
@@ -77,7 +137,24 @@ internal fun KitchenEditor(state: LocalDataState, blocked: Boolean, key: String,
             draftConsent.recordedDigest?.let { digest ->
                 if (draftConsent.savedRecipeVersionId == null) {
                     Text("Rezeptvorschau ausdrücklich bestätigt und lokal protokolliert. Noch kein Rezept gespeichert.")
-                    Button(
+                    if (mealContext != null && onPlanSaved != null) {
+                        GlassButton(
+                            onClick = {
+                                planAfterSaveDigest = digest
+                                model.saveConfirmedRecipeDraft(digest)
+                            },
+                            enabled = !blocked && !draftConsent.busy,
+                            modifier = Modifier.fillMaxWidth().testTag("c10_recipe_save_and_plan")
+                        ) { Text("Rezept speichern und einplanen") }
+                        GlassOutlinedButton(
+                            onClick = {
+                                planAfterSaveDigest = null
+                                model.saveConfirmedRecipeDraft(digest)
+                            },
+                            enabled = !draftConsent.busy,
+                            modifier = Modifier.fillMaxWidth().testTag("recipe_draft_save_confirmed")
+                        ) { Text("Nur in Rezepte speichern") }
+                    } else Button(
                         onClick = { model.saveConfirmedRecipeDraft(digest) },
                         enabled = !draftConsent.busy,
                         modifier = Modifier.testTag("recipe_draft_save_confirmed")
@@ -85,7 +162,17 @@ internal fun KitchenEditor(state: LocalDataState, blocked: Boolean, key: String,
                 }
             }
             draftConsent.savedRecipeVersionId?.let { version ->
-                Text("Rezeptversion lokal gespeichert: $version. Keine Herstellung oder Verzehrbuchung.")
+                Text(if (mealContext == null) "Rezeptversion lokal gespeichert: $version. Keine Herstellung oder Verzehrbuchung."
+                    else "Rezept gespeichert. Herstellung und Verzehr wurden nicht gebucht.")
+                if (mealContext != null && onPlanSaved != null) {
+                    GlassButton({
+                        planAfterSaveDigest = null
+                        onPlanSaved(version)
+                    }, enabled = !blocked && !draftConsent.busy && state.recipes.any { it.id == version },
+                        modifier = Modifier.fillMaxWidth().testTag("c09_recipe_ai_plan_saved")) {
+                        Text("Gespeichertes Rezept für den ${mealContext.day} einplanen")
+                    }
+                }
                 Button(
                     onClick = { model.prepareProductionForSavedRecipe(version) },
                     enabled = !draftConsent.busy && state.recipes.any { it.id == version },
@@ -93,14 +180,25 @@ internal fun KitchenEditor(state: LocalDataState, blocked: Boolean, key: String,
                 ) { Text("Herstellung mit dieser Rezeptversion vorbereiten") }
             }
         }
+        }
+        if (chatSession == null) confirmationContent()
+        else if (chatSession.tool == C12RecipeTool.CONFIRM) {
+            C12FinderDialog("Rezept bestätigen", { if (!draftConsent.busy) chatSession.tool = C12RecipeTool.REVIEW }) {
+                confirmationContent()
+            }
+        }
     }
+}
+
+@Composable
+private fun KitchenActuals(state: LocalDataState, blocked: Boolean, key: String, model: LocalDataViewModel,
+    productionPrefill: ProductionPrefillUiState?, onOpenStorageCapacity: ((String?) -> Unit)?) {
     if (state.recipes.isNotEmpty()) ProductionEditor(state, blocked, key, model, productionPrefill, onOpenStorageCapacity)
     // Consumption is a distinct user gesture and FoodStore transaction, never a side effect
     // of recipe save or production. Only released output batches are offered here.
     if (eligibleConsumptionBatches(state.batches, preparedOnly = true).isNotEmpty()) {
         ConsumptionEditor(state, blocked, key, model, preparedOnly = true)
     }
-    RecipeLibrary(state,blocked,model,onPlanRecipe)
 }
 
 @Composable

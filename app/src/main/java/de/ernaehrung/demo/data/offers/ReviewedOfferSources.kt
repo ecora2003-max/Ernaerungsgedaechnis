@@ -26,9 +26,11 @@ internal class ReviewedOfferSources private constructor(
         val endpoint: URI, val availabilityEndpoint: URI?, val weekStartsOn: LocalDate?,
         private val sourceId: String, private val evidence: String, private val fingerprint: String,
         private val hosts: Set<String>, private val cachePermitted: Boolean,
-        private val minimumRefreshSeconds: Long?, val interactiveSearch: Boolean, private val nextWeekEndpoint: URI?
+        private val minimumRefreshSeconds: Long?, val interactiveSearch: Boolean, private val nextWeekEndpoint: URI?,
+        private val factory: ((LiveOfferScope, OfferHttp, () -> Instant) -> AuthorizedOfferSource)? = null
     ) {
-        val allowsGoodsComparison get() = format != PublishedOfferHttpSource.Format.LIDL_PLUS_MARKET
+        val allowsGoodsComparison get() = format !in setOf(PublishedOfferHttpSource.Format.LIDL_PLUS_MARKET,
+            PublishedOfferHttpSource.Format.NETTO_SCHWARZ_NATIONAL_HTML)
 
         fun scope(day: LocalDate, searchTerm: String? = null) = LiveOfferScope(retailer, storeId, regionId, null, day, searchTerm)
         fun supportsDay(day: LocalDate, at: Instant): Boolean {
@@ -36,7 +38,8 @@ internal class ReviewedOfferSources private constructor(
             val monday = today.with(DayOfWeek.MONDAY)
             return day in permittedFrom..permittedUntil && at >= reviewedAt &&
                 (!interactiveSearch || day == today) &&
-                (format != PublishedOfferHttpSource.Format.REWE_NATIONAL_HTML || day in monday..monday.plusDays(6)) &&
+                (format !in setOf(PublishedOfferHttpSource.Format.REWE_NATIONAL_HTML,
+                    PublishedOfferHttpSource.Format.NETTO_SCHWARZ_NATIONAL_HTML) || day in monday..monday.plusDays(6)) &&
                 (nextWeekEndpoint == null || day in monday..monday.plusDays(13)) &&
                 (weekStartsOn == null || day in weekStartsOn..weekStartsOn.plusDays(6))
         }
@@ -45,7 +48,7 @@ internal class ReviewedOfferSources private constructor(
             scope.retailer == retailer && scope.storeId == storeId && scope.regionId == regionId &&
                 scope.deliveryAreaId == null && interactiveSearch == (scope.searchTerm != null) &&
                 supportsDay(scope.purchaseOn, at)
-        fun source(scope: LiveOfferScope, http: OfferHttp, now: () -> Instant): AuthorizedOfferSource = when (format) {
+        fun source(scope: LiveOfferScope, http: OfferHttp, now: () -> Instant): AuthorizedOfferSource = factory?.invoke(scope, http, now) ?: when (format) {
             PublishedOfferHttpSource.Format.PENNY_STORE_WEEK ->
                 PennyStoreOfferSource(endpoint, requireNotNull(availabilityEndpoint), sourceId, scope, http, now)
             PublishedOfferHttpSource.Format.KAUFLAND_MARKET_HTML ->
@@ -90,6 +93,17 @@ internal class ReviewedOfferSources private constructor(
     fun runtime(http: OfferHttp, journal: OfferRefreshJournal, now: () -> Instant = Instant::now) = LiveOfferRuntime(
         LiveOfferSourceResolver { scope -> profile(scope, now())?.source(scope, http, now) },
         LivePermissionRegistry { scope -> profile(scope, now())?.grant(scope) }, journal, now)
+    fun nearbyRuntime(http: OfferHttp, nearbyHttp: OfferHttp, journal: OfferRefreshJournal,
+        dynamic: DynamicOfferRegistry, now: () -> Instant = Instant::now) = LiveOfferRuntime(
+        LiveOfferSourceResolver { scope ->
+            dynamic.priceProfile(scope, now())?.source(scope, nearbyHttp, now)
+                ?: dynamic.profile(scope, now())?.source(scope, nearbyHttp, now)
+                ?: profile(scope, now())?.source(scope, http, now)
+        },
+        LivePermissionRegistry { scope ->
+            dynamic.priceProfile(scope, now())?.grant(scope)
+                ?: (dynamic.profile(scope, now()) ?: profile(scope, now()))?.grant(scope)
+        }, journal, now)
 
     companion object {
         const val ASSET = "reviewed-live-offer-sources.v1.json"
@@ -163,7 +177,7 @@ internal class ReviewedOfferSources private constructor(
                 (if (approval.keys == publicSource) "PUBLIC_SOURCE" else "APP_DISPLAY") +
                     " $sourceEvidence · Scope $scopeEvidence", digest,
                 Collections.unmodifiableSet(hosts), approval["cachePermitted"] as Boolean, floor, search, nextWeek)
-            require(result.retailer != LiveRetailer.KNUSPR)
+            require(result.retailer !in setOf(LiveRetailer.KNUSPR, LiveRetailer.NETTO_SCHWARZ))
             if (result.endpoint.host == "offers.lidlplus.com") require(
                 result.format == PublishedOfferHttpSource.Format.LIDL_PLUS_MARKET &&
                     approval["cachePermitted"] == false && floor != null)

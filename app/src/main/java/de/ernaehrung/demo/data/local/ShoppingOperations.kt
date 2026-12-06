@@ -9,6 +9,7 @@ internal class ShoppingOperations(private val db: FoodDatabase, private val now:
     private val dao = db.foodDao()
     suspend fun price(key: String, input: PriceInput, previousId: String?): String = db.withTransaction {
         require(input.reason.isNotBlank()) { "Quelle/Änderungsgrund der Preisangabe fehlt." }
+        PriceAccessEvidence.validate(input)
         WriteRules.date(input.observedOn)
         input.amount?.let(Amounts::positive); input.totalCents?.let(Money::valid)
         input.validFrom?.let(WriteRules::date); input.validUntil?.let(WriteRules::date)
@@ -17,7 +18,8 @@ internal class ShoppingOperations(private val db: FoodDatabase, private val now:
             "Eine ganze Kaufpackung, ihre nutzbare Basismenge und deren Grundlage ausdrücklich angeben."
         }
         require(!input.priceConfirmed || input.totalCents != null) { "Ein unbekannter Preis kann nicht als geprüft bestätigt werden." }
-        val hash = fingerprint("PRICE_1", previousId, input.versionId, input.merchant, input.observedOn, input.amount,
+        val hash = if (input.access != PriceAccess.UNREVIEWED) PriceAccessEvidence.fingerprint(input, previousId)
+        else fingerprint("PRICE_1", previousId, input.versionId, input.merchant, input.observedOn, input.amount,
             input.totalCents, input.wholePack, input.basisConfirmed, input.basisDescription, input.validFrom, input.validUntil,
             input.priceConfirmed, input.reason, input.source)
         replay(dao, key, hash)?.let { return@withTransaction it }
@@ -35,7 +37,7 @@ internal class ShoppingOperations(private val db: FoodDatabase, private val now:
         dao.insertPriceObservation(PriceObservationEntity(result, input.versionId, input.merchant?.trim()?.takeIf(String::isNotBlank),
             input.observedOn, input.amount, input.totalCents, input.source, if (input.priceConfirmed) Quality.CONFIRMED else Quality.UNKNOWN,
             input.wholePack, input.basisConfirmed, input.basisDescription?.trim()?.takeIf(String::isNotBlank), input.validFrom,
-            input.validUntil, "EUR", previousId, key, recordedAt, input.reason.trim()))
+            input.validUntil, "EUR", previousId, key, recordedAt, PriceAccessEvidence.storedReason(input)))
         result
     }
     suspend fun budget(key: String, input: BudgetInput, previousId: String?): String = db.withTransaction {

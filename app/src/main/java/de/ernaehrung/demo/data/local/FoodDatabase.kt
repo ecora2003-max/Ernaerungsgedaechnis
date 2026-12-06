@@ -256,7 +256,7 @@ internal interface FoodDao {
 // Room 2.7.2 clearAllTables uses a partial FK comparator (DatabaseWriter).
 // A deterministic child-before-parent order avoids its TimSort contract failure
 // and keeps generated deletion order consistent. Self-edges do not order entities.
-@Database(entities = [RecipeFavoriteEntity::class, PersonalRestrictionEntity::class, NutritionGoalRunEntity::class, NutritionGoalVersionEntity::class, NutritionGoalValueEntity::class,
+@Database(entities = [C10ShoppingReconciliation::class, C10ShoppingIntent::class, RecipeFavoriteEntity::class, PersonalRestrictionEntity::class, NutritionGoalRunEntity::class, NutritionGoalVersionEntity::class, NutritionGoalValueEntity::class,
     StorageLocationReviewEntity::class, StorageCapacityReviewEntity::class, BatchReviewEntity::class,
     StockMovementEntity::class,
     RecipeIngredientEntity::class,
@@ -306,10 +306,11 @@ internal interface FoodDao {
     ProductEntity::class,
     RecipeEntity::class,
     PlanSeriesEntity::class],
-    views = [CurrentBatchView::class, CurrentStorageLocationView::class], version = 21, exportSchema = true)
+    views = [CurrentBatchView::class, CurrentStorageLocationView::class], version = 22, exportSchema = true)
 @TypeConverters(ValueConverters::class)
 abstract class FoodDatabase : RoomDatabase() {
     internal abstract fun foodDao(): FoodDao
+    internal abstract fun c10ShoppingIntentDao(): C10ShoppingIntentDao
     internal abstract fun healthDao(): HealthImportDao
     internal abstract fun healthExtraDao(): HealthExtraDao
     internal abstract fun bodyDao(): BodyMeasurementDao
@@ -326,7 +327,7 @@ abstract class FoodDatabase : RoomDatabase() {
         @Volatile private var instance: FoodDatabase? = null
         fun localSandbox(context: Context): FoodDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, FoodDatabase::class.java, TEST_DATABASE_NAME)
-                .addMigrations(FoodMigrations.MIGRATION_1_2, FoodMigrations.MIGRATION_2_3, FoodMigrations.MIGRATION_3_4, FoodMigrations.MIGRATION_4_5, FoodMigrations.MIGRATION_5_6, FoodMigrations.MIGRATION_6_7, FoodMigrations.MIGRATION_7_8, FoodMigrations.MIGRATION_8_9, FoodMigrations.MIGRATION_9_10, FoodMigrations.MIGRATION_10_11, FoodMigrations.MIGRATION_11_12, FoodMigrations.MIGRATION_12_13, FoodMigrations.MIGRATION_13_14, FoodMigrations.MIGRATION_14_15, FoodMigrations.MIGRATION_15_16, FoodMigrations.MIGRATION_16_17, FoodMigrations.MIGRATION_17_18, FoodMigrations.MIGRATION_18_19, FoodMigrations.MIGRATION_19_20, FoodMigrations.MIGRATION_20_21)
+                .addMigrations(FoodMigrations.MIGRATION_1_2, FoodMigrations.MIGRATION_2_3, FoodMigrations.MIGRATION_3_4, FoodMigrations.MIGRATION_4_5, FoodMigrations.MIGRATION_5_6, FoodMigrations.MIGRATION_6_7, FoodMigrations.MIGRATION_7_8, FoodMigrations.MIGRATION_8_9, FoodMigrations.MIGRATION_9_10, FoodMigrations.MIGRATION_10_11, FoodMigrations.MIGRATION_11_12, FoodMigrations.MIGRATION_12_13, FoodMigrations.MIGRATION_13_14, FoodMigrations.MIGRATION_14_15, FoodMigrations.MIGRATION_15_16, FoodMigrations.MIGRATION_16_17, FoodMigrations.MIGRATION_17_18, FoodMigrations.MIGRATION_18_19, FoodMigrations.MIGRATION_19_20, FoodMigrations.MIGRATION_20_21, C10_SHOPPING_MIGRATION)
                 // No fallbackToDestructiveMigration: future versions require explicit preserving migrations.
                 .build().also { instance = it }
         }

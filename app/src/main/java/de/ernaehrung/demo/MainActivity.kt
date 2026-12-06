@@ -28,11 +28,20 @@ import androidx.navigation.NavGraph.Companion.findStartDestination
 import de.ernaehrung.demo.navigation.*
 import de.ernaehrung.demo.ui.*
 import de.ernaehrung.demo.ui.screens.*
+import de.ernaehrung.demo.ui.c09.LocalC09Enabled
+import de.ernaehrung.demo.ui.c09.design.C09Scene
 
 class MainActivity:ComponentActivity(){override fun onCreate(savedInstanceState:Bundle?){
     super.onCreate(savedInstanceState)
     enableEdgeToEdge(statusBarStyle=SystemBarStyle.light(android.graphics.Color.TRANSPARENT,android.graphics.Color.TRANSPARENT),navigationBarStyle=SystemBarStyle.light(android.graphics.Color.TRANSPARENT,android.graphics.Color.TRANSPARENT))
-    setContent{DemoTheme{LocalWorkspaceApp()}}
+    val c09 = resources.getBoolean(R.bool.c09_functional_enabled)
+    setContent {
+        CompositionLocalProvider(LocalC09Enabled provides c09) {
+            DemoTheme {
+                if (c09) C09Scene { LocalWorkspaceApp() } else LocalWorkspaceApp()
+            }
+        }
+    }
 }}
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable fun DemoApp(start:Screen=Screen.S01){

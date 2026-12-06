@@ -17,3 +17,7 @@ data class ExpenseReport(val scope: ExpenseScope, val purchases: List<PurchaseVi
     val unconfirmedReceipts: List<ReceiptEntity>, val knownSubtotalCents: Long?, val unknownPurchases: Int,
     val totalCents: Long?, val complete: Boolean, val staleConfirmation: Boolean,
     val dataToken: String, val snapshot: String)
+
+/** An editable checkout line; storage is optional and never presumed. */
+internal data class C14CheckoutLine(val entries: List<C10IntentEntry>, val amount: Long,
+    val selectedVersionId: String?, val locationId: String?, val release: Boolean, val lineCents: Long? = null)

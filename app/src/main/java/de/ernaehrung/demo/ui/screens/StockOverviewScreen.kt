@@ -12,20 +12,21 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import de.ernaehrung.demo.data.local.*
 import de.ernaehrung.demo.ui.*
-import java.math.BigDecimal
-import java.math.BigInteger
+import de.ernaehrung.demo.ui.c09.LocalC09Enabled
+import de.ernaehrung.demo.ui.c09.stock.C09StockOverview
+import de.ernaehrung.demo.ui.c09.stock.stockAmount
 import java.time.Instant
 
 @Composable
 internal fun StockOverviewScreen(state: LocalDataState,onOpenBatchReview: ((String) -> Unit)?,
-    onOpenStockHistory: ((String) -> Unit)? = null) {
-    StockOverviewContent(state, onOpenBatchReview, onOpenStockHistory, Instant::now)
+    onOpenStockHistory: ((String) -> Unit)? = null, onFindRecipe: ((String) -> Unit)? = null) {
+    StockOverviewContent(state, onOpenBatchReview, onOpenStockHistory, Instant::now, onFindRecipe)
 }
 
 // The same screen with a controlled wall clock for boundary regression tests.
 @Composable
 internal fun StockOverviewContent(state: LocalDataState, onOpenBatchReview: ((String) -> Unit)?,
-    onOpenStockHistory: ((String) -> Unit)?, now: () -> Instant) {
+    onOpenStockHistory: ((String) -> Unit)?, now: () -> Instant, onFindRecipe: ((String) -> Unit)? = null) {
     var query by rememberSaveable { mutableStateOf("") }
     var location by rememberSaveable { mutableStateOf("") }
     var positiveOnly by rememberSaveable { mutableStateOf(false) }
@@ -48,6 +49,10 @@ internal fun StockOverviewContent(state: LocalDataState, onOpenBatchReview: ((St
     val entries = remember(state.versions,state.batches,state.locations,date) {
         StockOverviewPreviews.build(state.versions,state.batches,state.locations,date)
     }
+    if (LocalC09Enabled.current) {
+        C09StockOverview(entries, state.locations, date, onOpenBatchReview, onOpenStockHistory, onFindRecipe)
+        return
+    }
     val groups = remember(entries,query,location,positiveOnly,usableOnly) {
         StockOverviewPreviews.select(entries,query,location.takeIf(String::isNotEmpty),positiveOnly,usableOnly)
     }
@@ -64,9 +69,9 @@ internal fun StockOverviewContent(state: LocalDataState, onOpenBatchReview: ((St
     if (groups.isEmpty()) Text("Keine Charge entspricht dieser Suche und Auswahl. Filter prüfen; daraus folgt keine vollständige Erfassung aller Vorräte.")
     groups.forEach { group -> Panel(Modifier.testTag("stock_overview_group_${group.versionId}")) {
         Section(group.name,"Artikelversion ${group.revision ?: "unbekannt"} · ${group.unit.label}")
-        Text("Physische Summe der angezeigten Chargen: ${group.physicalAmount?.let(::overviewAmount) ?: "ungeklärt"} ${group.unit.label}",
+        Text("Physische Summe der angezeigten Chargen: ${group.physicalAmount?.let(::stockAmount) ?: "ungeklärt"} ${group.unit.label}",
             Modifier.testTag("stock_overview_physical_${group.versionId}"))
-        val known = group.usableKnownAmount?.let { "${overviewAmount(it)} ${group.unit.label}" } ?: "unbekannt"
+        val known = group.usableKnownAmount?.let { "${stockAmount(it)} ${group.unit.label}" } ?: "unbekannt"
         Text(if (group.unknownUsableCount == 0) "Heute nach Bestandsregeln angerechnet: $known" else
             "Heute angerechnete bekannte Teilsumme: $known; ${group.unknownUsableCount} Chargen ungeklärt",
             Modifier.testTag("stock_overview_usable_${group.versionId}"))
@@ -90,5 +95,3 @@ internal fun StockOverviewContent(state: LocalDataState, onOpenBatchReview: ((St
         }
     } }
 }
-
-private fun overviewAmount(value: BigInteger): String = BigDecimal(value,3).stripTrailingZeros().toPlainString().replace('.',',')

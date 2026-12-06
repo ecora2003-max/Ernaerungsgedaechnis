@@ -4,6 +4,14 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import de.ernaehrung.demo.ui.c09.design.C12PrimaryButton
+import de.ernaehrung.demo.ui.c09.design.EGFloatingSheet
+import de.ernaehrung.demo.ui.c09.design.EGSheetFooter
+import de.ernaehrung.demo.ui.c14.C14Tile
+import de.ernaehrung.demo.ui.c14.C14Heading
+import de.ernaehrung.demo.ui.c14.C14Small
+import de.ernaehrung.demo.ui.c14.C14Action
+import de.ernaehrung.demo.ui.c09.design.WorkspaceTextButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
@@ -19,6 +27,12 @@ import de.ernaehrung.demo.ui.*
 import kotlinx.coroutines.CancellationException
 import java.math.BigDecimal
 import java.math.RoundingMode
+import de.ernaehrung.demo.ui.c09.LocalC09Enabled
+import de.ernaehrung.demo.ui.c09.diary.*
+import de.ernaehrung.demo.ui.c09.data.C10TaskDialog
+import de.ernaehrung.demo.ui.c09.data.C10TaskDetails
+import de.ernaehrung.demo.ui.c09.fitness.C09DateButton
+import java.time.LocalDate
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -32,74 +46,155 @@ internal fun mealOccurrence(date: String, time: String, offset: String?, now: In
 }
 
 @Composable
-internal fun NutritionScreen(state: LocalDataState, blocked: Boolean, operationId: String, model: LocalDataViewModel) {
+internal fun NutritionScreen(state: LocalDataState, blocked: Boolean, operationId: String, model: LocalDataViewModel,
+    onOpenKitchen: (() -> Unit)? = null) {
     val requested by model.selectedDay.collectAsStateWithLifecycle()
     val daily by model.daily.collectAsStateWithLifecycle()
     var draftDate by rememberSaveable { mutableStateOf(requested) }
-    Heading("Deine lokale Ernährung", "Nur tatsächlich erfasster Verzehr zählt.")
-    Field("Tag JJJJ-MM-TT", draftDate, { draftDate = it },modifier = Modifier.testTag("nutrition_day_input"))
-    Action("Tag anzeigen", true) { model.showDay(draftDate) }
+    val c09 = LocalC09Enabled.current
+    Heading(if (c09) "Ernährungstagebuch" else "Deine lokale Ernährung", if (c09) "Deine gegessenen Mahlzeiten" else "Nur tatsächlich erfasster Verzehr zählt.")
+    if (c09) {
+        var period by rememberSaveable { mutableStateOf(C09DiaryPeriod.DAY) }
+        val applied = runCatching { LocalDate.parse(requested) }.getOrNull()
+        fun show(day: LocalDate) { draftDate = day.toString(); model.showDay(draftDate) }
+        C09DiaryNavigation(applied ?: AppCalendar.today(), period, ::show) { period = it }
+        if (applied != null && period != C09DiaryPeriod.DAY) {
+            C09DiaryRange(period.dates(applied), onOpenKitchen) { day -> period = C09DiaryPeriod.DAY; show(LocalDate.parse(day)) }
+            return
+        }
+    } else {
+        Field("Tag JJJJ-MM-TT", draftDate, { draftDate = it }, modifier = Modifier.testTag("nutrition_day_input"))
+        Action("Tag anzeigen", true) { model.showDay(draftDate) }
+    }
     daily.error?.let { Hint(it) }
     val report = daily.report?.takeIf { daily.date == requested }
     if (report == null) {
         if (daily.error == null) CircularProgressIndicator()
     }
-    if (report != null) {
-        Panel(Modifier.testTag("nutrition_applied_day_${report.date}"),color = Sage) {
-            Section(report.date, "Tageserfassung und Nährwertabdeckung sind getrennte Angaben.")
-            Text(dayStatusLabel(report.status), Modifier.testTag("day_status"))
-            val mealCount = if (report.meals.size == 1) "1 aktiver Verzehr" else "${report.meals.size} aktive Verzehre"
-            Text(mealCount, Modifier.testTag("active_meal_count"))
-            if (report.meals.isEmpty()) Text("Keine Verzehre gespeichert. Es werden keine fehlenden Angaben als Kalorien-Nullwerte ausgegeben.")
-            else {
-                val qualityCounts = report.meals.groupingBy { it.event.quality }.eachCount()
-                val qualities = Quality.entries.mapNotNull { quality -> qualityCounts[quality]?.let { "${quality.label} ($it)" } }
-                Text("Erfassungsqualität der Mahlzeiten · ${qualities.joinToString(", ")}", Modifier.testTag("day_meal_quality"))
-                val untimed = report.meals.count { it.event.occurredAt == null }
-                Text("Mahlzeiten ohne Uhrzeit: $untimed", Modifier.testTag("day_meal_time"))
-                NutrientLines(report.totals, "day")
-            }
-        }
-        if (report.meals.isNotEmpty()) {
-            Fold("Weitere Tagesnährwerte & Datenqualität") { NutrientLines(report.totals, "day_extra", extra = true); QualityNotes(report.totals) }
-        }
-        PersonalNutritionGoalSummary(report)
-        DayConfirmation(report, blocked, operationId, model)
-    }
+    if (!c09 && report != null) DiaryDaySummary(report, blocked, operationId, model, false)
+
     // Keep unconfirmed entry fields mounted while the new day's Room read is
     // pending. Approval belongs to the requested day and never to a saved form.
-    LocalMealEditor(state, requested, blocked || report == null, operationId, model)
+    if (c09) {
+        val save by model.saveState.collectAsStateWithLifecycle()
+        var mealOpen by rememberSaveable(operationId, requested) { mutableStateOf(false) }
+        LaunchedEffect(save.succeeded) { if (save.succeeded) mealOpen = false }
+        if (report != null) {
+            DiaryDaySummary(report, blocked, operationId, model, true)
+            C12PrimaryButton("+ Mahlzeit erfassen", { mealOpen = true }, Modifier.testTag("c10-diary-add-meal"), enabled = !blocked)
+            onOpenKitchen?.let { C14Action("Vorbereitete Portionen", "Verzehr aus der Küche bestätigen", onClick = it) }
+        }
+        if (mealOpen) EGFloatingSheet("Mahlzeit erfassen", close = { mealOpen = false },
+            modifier = Modifier.testTag("c10-diary-meal-dialog"), canClose = !save.busy) {
+            save.message?.let { Hint(it) }
+            LocalMealEditor(state, requested, blocked || report == null, operationId, model, useFold = false)
+        }
+    } else LocalMealEditor(state, requested, blocked || report == null, operationId, model)
     if (report != null) {
-        Section("Tatsächlich erfasst", "Fehlerhafte Einträge stornieren und anschließend korrekt neu erfassen.")
+        if (!c09 || report.meals.isNotEmpty()) Section(if (c09) "Erfasste Mahlzeiten" else "Tatsächlich erfasst",
+            if (c09) null else "Fehlerhafte Einträge stornieren und anschließend korrekt neu erfassen.")
         var reverseId by rememberSaveable { mutableStateOf<String?>(null) }
         report.meals.forEach { meal -> key(meal.event.id) {
             Panel(Modifier.testTag("meal_${meal.event.id}")) {
-                Section(meal.event.meal, if (meal.event.productVersionId == null) meal.productName
+                Section(meal.event.meal, if (c09 || meal.event.productVersionId == null) meal.productName
                     else "${meal.productName} · Version ${meal.revision ?: "unbekannt"}")
-                KV("Menge", meal.event.amount?.let { "${Amounts.format(it)} ${meal.unit?.label ?: "Einheit unbekannt"}" } ?: "Unbekannt")
+                val quantity = meal.event.amount?.let { "${Amounts.format(it)} ${meal.unit?.label ?: "Einheit unbekannt"}" } ?: "Unbekannt"
+                KV("Menge", quantity)
                 val localTime = meal.event.occurredAt?.let { Instant.ofEpochMilli(it).atZone(mealZone) }
-                KV("Verzehrzeit (Berlin)", localTime?.let { "${it.toLocalTime()} (UTC${it.offset.id})" } ?: "Unbekannt")
-                KV("Erfassungsquelle", meal.event.source.label)
-                KV("Erfassungsqualität", meal.event.quality.label)
-                meal.event.note?.takeIf { it.isNotBlank() }?.let { Text(it) }
-                NutrientLines(meal.nutrition, "meal_${meal.event.id}")
-                Action("Eintrag stornieren", true, "storno_meal_${meal.event.id}") { reverseId = meal.event.operationId }
+                if (c09) {
+                    Text(Nutrient.entries.take(4).joinToString(" · ") { nutrient ->
+                        "${nutrient.label}: ${nutrientText(nutrient, meal.nutrition[nutrient])}"
+                    }, style = MaterialTheme.typography.bodyMedium)
+                    Text(meal.event.source.label + " · " + (localTime?.toLocalTime()?.toString() ?: "Uhrzeit unbekannt"),
+                        style = MaterialTheme.typography.labelMedium)
+                }
+                C10TaskDetails("Mahlzeitendetails & Korrektur") {
+                    if (c09 && meal.event.productVersionId != null) KV("Artikelversion", meal.revision?.toString() ?: "Unbekannt")
+                    KV("Verzehrzeit (Berlin)", localTime?.let { "${it.toLocalTime()} (UTC${it.offset.id})" } ?: "Unbekannt")
+                    KV("Erfassungsquelle", meal.event.source.label)
+                    KV("Erfassungsqualität", meal.event.quality.label)
+                    meal.event.note?.takeIf { it.isNotBlank() }?.let { Text(it) }
+                    NutrientLines(meal.nutrition, "meal_${meal.event.id}")
+                    Action("Eintrag stornieren", true, "storno_meal_${meal.event.id}") { reverseId = meal.event.operationId }
+                }
             }
         } }
         reverseId?.let { original ->
             var reason by rememberSaveable(original) { mutableStateOf("") }
             var date by rememberSaveable(original) { mutableStateOf(AppCalendar.today().toString()) }
-            AlertDialog(onDismissRequest = { reverseId = null }, modifier = Modifier.testTag("nutrition_storno_dialog"),
+            val close = { reverseId = null }
+            val confirm = {
+                val note = reason; val day = date; reverseId = null
+                model.save(operationId) { reverse(operationId, ReversalInput(original, day, note), true) }
+            }
+            if (c09) EGFloatingSheet("Verzehr stornieren", close, Modifier.testTag("nutrition_storno_dialog"), footer = {
+                C12PrimaryButton("Storno bestätigen", confirm, Modifier.testTag("confirm_meal_storno"), enabled = !blocked && reason.isNotBlank())
+            }) {
+                Text("Verzehr und zugehörige Entnahmen gemeinsam zurückbuchen. Die Historie bleibt erhalten.")
+                C09DateButton(date, "Stornodatum · $date", "c10-diary-storno-date") { date = it }
+                Field("Stornogrund", reason, { reason = it })
+            } else AlertDialog(onDismissRequest = close, modifier = Modifier.testTag("nutrition_storno_dialog"),
                 title = { Text("Verzehr stornieren") }, text = { Column(Modifier.heightIn(max = (LocalConfiguration.current.screenHeightDp * .5f).dp).verticalScroll(rememberScrollState())) {
                     Text("Verzehr aus der aktiven Bilanz entfernen und zugehörige Entnahmen gemeinsam zurückbuchen. Die Historie bleibt erhalten.")
                     Field("Stornodatum JJJJ-MM-TT", date, { date = it }); Field("Stornogrund", reason, { reason = it })
-                } }, confirmButton = { TextButton(enabled = !blocked && reason.isNotBlank(), onClick = {
-                    val note = reason; val day = date; reverseId = null
-                    model.save(operationId) { reverse(operationId, ReversalInput(original, day, note), true) }
-                }, modifier = Modifier.testTag("confirm_meal_storno")) { Text("Storno bestätigen") } },
-                dismissButton = { TextButton({ reverseId = null }) { Text("Abbrechen") } })
+                } }, confirmButton = { WorkspaceTextButton(enabled = !blocked && reason.isNotBlank(), onClick = confirm,
+                    modifier = Modifier.testTag("confirm_meal_storno")) { Text("Storno bestätigen") } },
+                dismissButton = { WorkspaceTextButton(close) { Text("Abbrechen") } })
         }
     }
+    if (c09 && report != null) {
+        C10TaskDetails("Tagesstatus & persönliche Ziele") {
+            Text("Nur bestätigter tatsächlicher Verzehr zählt. Pläne und vorbereitete Portionen sind keine erfassten Mahlzeiten.")
+            PersonalNutritionGoalSummary(report)
+            DayConfirmation(report, blocked, operationId, model)
+        }
+    }
+
+}
+
+@Composable
+private fun DiaryDaySummary(report: DayNutrition, blocked: Boolean, operationId: String, model: LocalDataViewModel, c09: Boolean) {
+    if (c09) {
+        C14Tile(Modifier.testTag("nutrition_applied_day_${report.date}")) {
+            C14Heading("Tagesübersicht")
+            Text(dayStatusLabel(report.status), Modifier.testTag("day_status"), style = MaterialTheme.typography.labelMedium)
+            Text(if (report.meals.size == 1) "1 Mahlzeit erfasst" else "${report.meals.size} Mahlzeiten erfasst", Modifier.testTag("active_meal_count"))
+            if (report.meals.isEmpty()) C14Small("Nährwerte noch unbekannt.") else C10DiaryTotals(report.totals, "day")
+            if (report.meals.isNotEmpty()) C10TaskDetails("Weitere Nährwerte & Datenqualität") {
+                NutrientLines(report.totals, "day_extra", extra = true)
+                QualityNotes(report.totals)
+                val qualityCounts = report.meals.groupingBy { it.event.quality }.eachCount()
+                val qualities = Quality.entries.mapNotNull { quality -> qualityCounts[quality]?.let { "${quality.label} ($it)" } }
+                Text("Erfassungsqualität · ${qualities.joinToString(", ")}", Modifier.testTag("day_meal_quality"))
+                Text("Mahlzeiten ohne Uhrzeit: ${report.meals.count { it.event.occurredAt == null }}", Modifier.testTag("day_meal_time"))
+            }
+        }
+        return
+    }
+    Panel(Modifier.testTag("nutrition_applied_day_${report.date}"), color = Sage) {
+        Section(if (c09) "Tagessumme" else report.date, if (c09) report.date else "Tageserfassung und Nährwertabdeckung sind getrennte Angaben.")
+        Text(dayStatusLabel(report.status), Modifier.testTag("day_status"))
+        val mealCount = if (report.meals.size == 1) "1 aktiver Verzehr" else "${report.meals.size} aktive Verzehre"
+        Text(mealCount, Modifier.testTag("active_meal_count"))
+        if (report.meals.isEmpty()) Text("Keine erfassten Werte; fehlende Angaben bleiben unbekannt.")
+        else {
+            if (c09) C10DiaryTotals(report.totals, "day")
+            C10TaskDetails("Abdeckung & Erfassungsqualität") {
+                val qualityCounts = report.meals.groupingBy { it.event.quality }.eachCount()
+                val qualities = Quality.entries.mapNotNull { quality -> qualityCounts[quality]?.let { "${quality.label} ($it)" } }
+                Text("Erfassungsqualität der Mahlzeiten · ${qualities.joinToString(", ")}", Modifier.testTag("day_meal_quality"))
+                val untimed = report.meals.count { it.event.occurredAt == null }
+                Text("Mahlzeiten ohne Uhrzeit: $untimed", Modifier.testTag("day_meal_time"))
+            }
+            if (!c09) NutrientLines(report.totals, "day")
+        }
+    }
+    if (report.meals.isNotEmpty()) {
+        Fold("Weitere Tagesnährwerte & Datenqualität") { NutrientLines(report.totals, "day_extra", extra = true); QualityNotes(report.totals) }
+    }
+    // Existing goal display is retained as a separate user-selected detail, not generated from the diary.
+    C10TaskDetails("Gespeicherte persönliche Ziele") { PersonalNutritionGoalSummary(report) }
+    DayConfirmation(report, blocked, operationId, model)
 }
 
 @Composable
@@ -108,25 +203,37 @@ private fun DayConfirmation(report: DayNutrition, blocked: Boolean, key: String,
     var target by remember(key,report.date) { mutableStateOf(DayStatus.COMPLETE.name) }
     var date by remember(key,report.date) { mutableStateOf(report.date) }
     val complete = report.status == DayStatus.COMPLETE
-    SaveButton(if (complete) "Tag wieder öffnen" else "Erfassung als vollständig bestätigen", blocked) {
-        token = report.snapshot; date = report.date; target = if (complete) DayStatus.OPEN.name else DayStatus.COMPLETE.name
-    }
+    val begin = { token = report.snapshot; date = report.date; target = if (complete) DayStatus.OPEN.name else DayStatus.COMPLETE.name }
+    val action = if (complete) "Tag wieder öffnen" else "Erfassung als vollständig bestätigen"
+    if (LocalC09Enabled.current) C14Action(action, enabled = !blocked, onClick = begin)
+    else SaveButton(action, blocked, begin)
     token?.let { snapshot ->
         var accepted by remember(snapshot) { mutableStateOf(false) }
-        AlertDialog(onDismissRequest = { token = null }, modifier = Modifier.testTag("day_status_dialog"),
-            title = { Text(if (target == DayStatus.COMPLETE.name) "Tageserfassung bestätigen" else "Tag wieder öffnen") },
-            text = { Column(Modifier.heightIn(max = (LocalConfiguration.current.screenHeightDp * .5f).dp).verticalScroll(rememberScrollState())) {
-                Text("$date: Vollständig heißt, dass alle tatsächlichen Mahlzeiten erfasst sind. Unbekannte Mengen oder Nährwerte bleiben dennoch Datenlücken. Spätere Einträge heben die Bestätigung auf.")
-                Check(if (target == DayStatus.COMPLETE.name) "Alle Mahlzeiten dieses Tages sind erfasst" else "Vollständigkeitsbestätigung zurücknehmen", accepted) { accepted = it }
-            } }, confirmButton = { TextButton(enabled = accepted && !blocked, modifier = Modifier.testTag("confirm_day_status"), onClick = {
-                val status = DayStatus.valueOf(target); val day = date; token = null
-                model.save(key) { setDayStatus(key, day, status, snapshot, true) }
-            }) { Text("Bestätigen") } }, dismissButton = { TextButton({ token = null }) { Text("Abbrechen") } })
+        val title = if (target == DayStatus.COMPLETE.name) "Tageserfassung bestätigen" else "Tag wieder öffnen"
+        val close = { token = null }
+        val confirm = {
+            val status = DayStatus.valueOf(target); val day = date; token = null
+            model.save(key) { setDayStatus(key, day, status, snapshot, true) }
+        }
+        val body: @Composable () -> Unit = {
+            Text("$date: Vollständig heißt, dass alle tatsächlichen Mahlzeiten erfasst sind. Unbekannte Mengen oder Nährwerte bleiben dennoch Datenlücken. Spätere Einträge heben die Bestätigung auf.")
+            Check(if (target == DayStatus.COMPLETE.name) "Alle Mahlzeiten dieses Tages sind erfasst" else "Vollständigkeitsbestätigung zurücknehmen", accepted) { accepted = it }
+        }
+        if (LocalC09Enabled.current) EGFloatingSheet(title, close, modifier = Modifier.testTag("day_status_dialog"), footer = {
+            C12PrimaryButton("Bestätigen", confirm, Modifier.testTag("confirm_day_status"), enabled = accepted && !blocked)
+        }) { body() } else AlertDialog(onDismissRequest = close, modifier = Modifier.testTag("day_status_dialog"),
+            title = { Text(title) },
+            text = { Column(Modifier.heightIn(max = (LocalConfiguration.current.screenHeightDp * .5f).dp)
+                .verticalScroll(rememberScrollState())) { body() } },
+            confirmButton = { WorkspaceTextButton(confirm, modifier = Modifier.testTag("confirm_day_status"),
+                enabled = accepted && !blocked) { Text("Bestätigen") } },
+            dismissButton = { WorkspaceTextButton(close) { Text("Abbrechen") } })
     }
 }
 
 @Composable
-private fun LocalMealEditor(state: LocalDataState, date: String, blocked: Boolean, key: String, model: LocalDataViewModel) {
+private fun LocalMealEditor(state: LocalDataState, date: String, blocked: Boolean, key: String, model: LocalDataViewModel,
+    useFold: Boolean = true) {
     var mode by rememberSaveable { mutableStateOf("Ohne Lagerbezug") }
     var versionId by rememberSaveable { mutableStateOf("") }
     var unidentified by rememberSaveable { mutableStateOf(false) }
@@ -142,7 +249,7 @@ private fun LocalMealEditor(state: LocalDataState, date: String, blocked: Boolea
     var offsetChoice by rememberSaveable(key, date, time) { mutableStateOf<ArrayList<String>?>(null) }
     val offset = offsetChoice?.takeIf { it.size == 4 && it[0] == key && it[1] == date && it[2] == time }?.last()
     var confirmed by remember(key,date) { mutableStateOf(false) }
-    Fold("Tatsächlichen Verzehr erfassen") {
+    val content: @Composable () -> Unit = {
         WrappingChoices(listOf("Ohne Lagerbezug", "Aus Charge", "Bestand nach FEFO"), mode, "meal_source_") {
             if (unidentified && it != mode) {
                 unidentified = false
@@ -261,7 +368,7 @@ private fun LocalMealEditor(state: LocalDataState, date: String, blocked: Boolea
             if (preview == null) confirmed = it else stockApproved = it
         }
         val missingSelection = if (unidentified) amount.isNotBlank() && reportedUnit == null else version == null
-        SaveButton("Verzehr lokal buchen", blocked || missingSelection || preview != null && !preview.complete) {
+        val book: () -> Unit = {
             val selected = version; val selectedBatch = batch; val modeValue = mode; val quantity = amount
             val title = name; val notes = note.takeIf { it.isNotBlank() }; val accept = gestureMatches
             val selectedPreview = preview
@@ -294,7 +401,15 @@ private fun LocalMealEditor(state: LocalDataState, date: String, blocked: Boolea
                 else consume(key, input, accept)
             }
         }
+        val canBook = !blocked && !missingSelection && (preview == null || preview.complete)
+        if (LocalC09Enabled.current && !useFold) EGSheetFooter {
+            C12PrimaryButton("Verzehr speichern", book, Modifier.testTag("Verzehr lokal buchen"),
+                enabled = canBook && gestureMatches)
+        } else SaveButton("Verzehr lokal buchen", !canBook, book)
     }
+    if (useFold) Fold("Tatsächlichen Verzehr erfassen") { content() }
+    else content()
+
 }
 
 @Composable

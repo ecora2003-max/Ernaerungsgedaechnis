@@ -9,12 +9,16 @@ val pixelNanoRecipeAcceptance = providers.gradleProperty("egPixelNanoRecipeAccep
 check(pixelNanoRecipeAcceptance == null || (pixelNanoRecipeAcceptance == "true" && pixelNativeAcceptanceToken != null)) {
     "The Nano recipe acceptance overlay requires an isolated Pixel run and attempt token"
 }
+val c09Functional = providers.gradleProperty("egC09Functional").orNull == "true"
 val watchSpike = providers.gradleProperty("egWatchSpike").orNull == "true"
 if (pixelNativeAcceptanceToken != null) {
     check(pixelNativeAcceptanceToken.matches(Regex("r[1-9][0-9]{0,15}a[1-9][0-9]{0,4}"))) {
         "Pixel acceptance requires a run and attempt token"
     }
     check(!watchSpike) { "Select one isolated hardware profile" }
+}
+check(!c09Functional || (pixelNativeAcceptanceToken == null && !watchSpike)) {
+    "The functional UX candidate requires its own isolated debug profile"
 }
 android {
     namespace="de.ernaehrung.demo"
@@ -23,21 +27,29 @@ android {
         applicationId="de.ernaehrung.demo"
         minSdk=26
         targetSdk=35
-        versionCode=14
-        versionName="0.14.0"
+        versionCode = 24
+        versionName="A1"
         manifestPlaceholders["appLabel"] = "Ernährung · Demo"
+        resValue("bool", "c09_functional_enabled", "false")
         testInstrumentationRunner = if (pixelNativeAcceptanceToken != null) {
             "de.ernaehrung.demo.PixelAcceptanceInstrumentation"
         } else "de.ernaehrung.demo.SyntheticPersistenceInstrumentation"
     }
     compileOptions { sourceCompatibility=JavaVersion.VERSION_17;targetCompatibility=JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget="17" }
-    buildFeatures { compose=true }
+    buildFeatures {
+        compose = true
+        aidl = true
+    }
     buildTypes {
         getByName("debug") {
             // Explicit isolated hardware-test build; never replaces the user's
             // installed sandbox or its signing identity/data. Default unchanged.
-            if (pixelNativeAcceptanceToken != null) {
+            if (c09Functional) {
+                applicationIdSuffix = ".c13functional"
+                manifestPlaceholders["appLabel"] = "EG"
+                resValue("bool", "c09_functional_enabled", "true")
+            } else if (pixelNativeAcceptanceToken != null) {
                 applicationIdSuffix = ".localrunner.acceptance.$pixelNativeAcceptanceToken"
                 manifestPlaceholders["appLabel"] = if (pixelNanoRecipeAcceptance == "true") "EG · Pixel-Nano-Test" else "EG · Pixel-UI-Test"
             } else if (watchSpike) {
@@ -56,6 +68,7 @@ android {
     sourceSets["test"].java.srcDir("src/sharedTest/java")
     sourceSets["androidTest"].java.srcDir("src/sharedTest/java")
     sourceSets["androidTest"].assets.srcDir("schemas")
+    if (c09Functional) sourceSets["androidTest"].java.srcDir("src/c09AndroidTest/java")
     if (pixelNativeAcceptanceToken != null) {
         val subject = if (pixelNanoRecipeAcceptance == "true") "pixelNanoRecipeAcceptance" else "pixelNativeAcceptance"
         sourceSets["debug"].manifest.srcFile("src/$subject/subject/AndroidManifest.xml")

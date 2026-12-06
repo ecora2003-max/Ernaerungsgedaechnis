@@ -1,5 +1,7 @@
 package de.ernaehrung.demo.ui.screens
 
+import de.ernaehrung.demo.ui.c09.design.WorkspaceOutlinedButton as OutlinedButton
+import de.ernaehrung.demo.ui.c09.design.WorkspaceFilterChip as FilterChip
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -15,6 +17,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import de.ernaehrung.demo.data.local.*
 import de.ernaehrung.demo.ui.*
+import de.ernaehrung.demo.ui.c09.LocalC09Enabled
+import de.ernaehrung.demo.ui.c09.data.C10TaskDetails
 
 @Composable
 private fun rememberDataQualityModel(): DataQualityViewModel {
@@ -34,14 +38,19 @@ private fun countLabel(count: Int, singular: String, plural: String): String =
 internal fun DataQualityScreen(onOpen: (DataQualityIssue) -> Unit) {
     val model = rememberDataQualityModel()
     val state by model.state.collectAsStateWithLifecycle()
-    var categoryName by rememberSaveable { mutableStateOf(DataQualityCategory.PRODUCT.name) }
-    val category = DataQualityCategory.valueOf(categoryName)
+    val c09 = LocalC09Enabled.current
+    var categoryName by rememberSaveable { mutableStateOf<String?>(null) }
+    val category = categoryName?.let(DataQualityCategory::valueOf)
+        ?: (if (c09) state.snapshot?.issues?.firstOrNull()?.category else null)
+        ?: DataQualityCategory.PRODUCT
     LifecycleResumeEffect(model) {
         model.refresh()
         onPauseOrDispose { }
     }
     Heading("Datenqualität", "Offene Angaben in deinen tatsächlich gespeicherten Daten")
-    Text("Unbekannt bleibt unbekannt. Bekannte Nullwerte sind keine Datenlücke. Anzeigen und Prüfen erzeugen keine Buchung.")
+    C10TaskDetails("Was ist ein Datenprüfpunkt?") {
+        Text("Unbekannt bleibt unbekannt. Bekannte Nullwerte sind keine Datenlücke. Anzeigen und Prüfen erzeugen keine Buchung.")
+    }
     val snapshot = state.snapshot
     when {
         state.readError -> {
@@ -50,6 +59,16 @@ internal fun DataQualityScreen(onOpen: (DataQualityIssue) -> Unit) {
         }
         snapshot == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
         else -> {
+            if (c09) {
+                val affected = snapshot.issues.map { it.category }.distinct().size
+                Panel(color = if (snapshot.issues.isEmpty()) Sage else Amber) {
+                    Text(countLabel(snapshot.issues.size, "offener Prüfpunkt", "offene Prüfpunkte") +
+                        " in " + countLabel(affected, "Bereich", "Bereichen"), Modifier.testTag("c09_quality_total"),
+                        style = MaterialTheme.typography.titleLarge)
+                    Text("Wähle einen Bereich und ergänze die tatsächlichen Angaben.")
+                    OutlinedButton({ model.refresh() }, Modifier.fillMaxWidth().testTag("c10_quality_refresh")) { Text("Daten erneut prüfen") }
+                }
+            }
             Text("Prüftag ${snapshot.checkedOn} · Europe/Berlin", Modifier.testTag("quality_checked_on"))
             val products = countLabel(snapshot.products, "aktuelles Produkt", "aktuelle Produkte")
             val batches = countLabel(snapshot.activeBatches, "Charge", "Chargen")
@@ -58,8 +77,9 @@ internal fun DataQualityScreen(onOpen: (DataQualityIssue) -> Unit) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 DataQualityCategory.entries.forEach { item ->
                     val count = snapshot.issues.count { it.category == item }
-                    FilterChip(category == item, { categoryName = item.name }, label = { Text("${item.label} · $count") },
-                        modifier = Modifier.heightIn(min = 48.dp).testTag("quality_category_${item.name}"))
+                    val chip = Modifier.heightIn(min = 48.dp).testTag("quality_category_${item.name}")
+                    FilterChip(category == item, { categoryName = item.name },
+                        label = { Text("${item.label} · $count") }, modifier = chip)
                 }
             }
             val selected = snapshot.issues.filter { it.category == category }
@@ -70,12 +90,14 @@ internal fun DataQualityScreen(onOpen: (DataQualityIssue) -> Unit) {
                 Panel {
                     Text(issue.title, Modifier.testTag("quality_issue_${issue.id}"), style = MaterialTheme.typography.titleMedium)
                     issue.details.forEach { Text(it) }
-                    Text("Bezug: ${issue.reference}", style = MaterialTheme.typography.labelSmall)
+                    C10TaskDetails("Technischer Bezug") {
+                        Text("Bezug: ${issue.reference}", style = MaterialTheme.typography.labelSmall)
+                    }
                     OutlinedButton({ onOpen(issue) }, Modifier.testTag("quality_open_${issue.id}")) { Text(issue.target.label) }
                 }
             } }
             OutlinedButton({ model.refresh() }, Modifier.testTag("quality_refresh")) { Text("Erneut prüfen") }
         }
     }
-    Text("Umfang: aktuelle Produktfassungen, aktive Aliasentscheidungen, offene Bons, positiver aktiver Lagerbestand, belegte Ernährungstage und aktuelle Rezeptmengen. Historische Verzehre behalten ihre ursprüngliche Artikelversion. Nicht erfasste Tage werden nicht erfunden; eine Tagesbestätigung schließt Nährwertlücken nicht automatisch. Medizinische Bewertung, Quellenrechte und reale Watch-Abnahme sind separate Prüfungen.")
+    C10TaskDetails("Prüfumfang & Grenzen") { Text("Umfang: aktuelle Produktfassungen, aktive Aliasentscheidungen, offene Bons, positiver aktiver Lagerbestand, belegte Ernährungstage und aktuelle Rezeptmengen. Historische Verzehre behalten ihre ursprüngliche Artikelversion. Nicht erfasste Tage werden nicht erfunden; eine Tagesbestätigung schließt Nährwertlücken nicht automatisch. Medizinische Bewertung, Quellenrechte und reale Watch-Abnahme sind separate Prüfungen.") }
 }

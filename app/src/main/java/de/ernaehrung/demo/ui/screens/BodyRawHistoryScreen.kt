@@ -1,8 +1,14 @@
 package de.ernaehrung.demo.ui.screens
 
+import de.ernaehrung.demo.ui.c09.data.DataRecordCard as OutlinedCard
+import de.ernaehrung.demo.ui.c09.design.WorkspaceOutlinedButton as OutlinedButton
+import de.ernaehrung.demo.ui.c09.design.WorkspaceTextButton as TextButton
+import de.ernaehrung.demo.ui.c09.design.WorkspaceFilterChip as FilterChip
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import de.ernaehrung.demo.ui.c09.LocalC09Enabled
+import de.ernaehrung.demo.ui.c09.fitness.C09DateButton
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -12,6 +18,11 @@ import de.ernaehrung.demo.data.fitness.*
 import de.ernaehrung.demo.ui.BodyMeasurementViewModel
 import de.ernaehrung.demo.ui.Field
 import de.ernaehrung.demo.ui.Fold
+import de.ernaehrung.demo.ui.c14.C14Tile
+import de.ernaehrung.demo.ui.c14.C14Heading
+import de.ernaehrung.demo.ui.c14.C14Small
+import de.ernaehrung.demo.ui.c14.C14Action
+import de.ernaehrung.demo.ui.c14.c14Date
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -41,15 +52,34 @@ internal fun BodyRawHistoryScreen(onOpenEditor: () -> Unit, onOpenHealthExtra: (
         history?.let { BodyRawHistory.select(it.latest.map { row -> BodyRawObservation(row.id, row.input()) }, period, referenceDate) }
     }
     Column(Modifier.fillMaxWidth().testTag("body_raw_screen"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Körperverlauf · Rohwerte", style = MaterialTheme.typography.headlineSmall)
-        Text("Jeweils die aktuelle Korrekturversion mit Originalwert und Messbedingungen. Die vollständigen Original- und Korrekturversionen findest du in der Messhistorie.")
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val c09 = LocalC09Enabled.current
+        Text(if (c09) "Messverlauf" else "Körperverlauf · Rohwerte", style = MaterialTheme.typography.headlineSmall)
+        if (c09) {
+            C14Small("Deine gespeicherten Messwerte im Zeitverlauf")
+            var periodOpen by remember { mutableStateOf(false) }
+            Box {
+                C14Action(period.label, "Zeitraum wählen") { periodOpen = true }
+                DropdownMenu(periodOpen, { periodOpen = false }) {
+                    BodyHistoryPeriod.entries.forEach { option ->
+                        DropdownMenuItem(text = { Text(option.label) }, onClick = { periodName = option.name; periodOpen = false },
+                            modifier = Modifier.testTag("body_raw_period_${option.name}"))
+                    }
+                }
+            }
+        } else Text("Jeweils die aktuelle Korrekturversion mit Originalwert und Messbedingungen. Die vollständigen Original- und Korrekturversionen findest du in der Messhistorie.")
+        if (!c09) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             BodyHistoryPeriod.entries.forEach { option ->
                 FilterChip(period == option, { periodName = option.name }, label = { Text(option.label) },
                     modifier = Modifier.testTag("body_raw_period_${option.name}"))
             }
         }
-        if (firstDay != null) {
+        if (firstDay != null && c09) {
+            C09DateButton(appliedDate, if (referenceDate == today) "Stichtag · Heute" else "Stichtag · ${c14Date(appliedDate)}", "c09_body_raw_date") {
+                appliedDate = it; draftDate = it
+            }
+            if (referenceDate != today) TextButton({ appliedDate = today.toString(); draftDate = appliedDate }) { Text("Heute") }
+        }
+        if (firstDay != null && !c09) {
             Text("Anzeige-Stichtag: $referenceDate (${ZoneId.systemDefault().id})")
             Field("Stichtag JJJJ-MM-TT", draftDate, { if (it.length <= 10) draftDate = it },
                 modifier = Modifier.testTag("body_raw_reference_field"))
@@ -64,14 +94,17 @@ internal fun BodyRawHistoryScreen(onOpenEditor: () -> Unit, onOpenHealthExtra: (
                 }, modifier = Modifier.testTag("body_raw_today")) { Text("Heute") }
             }
         }
-        Text(if (firstDay == null) "Alle gespeicherten Messdaten, ohne Datumsgrenze."
-            else "Originales lokales Messdatum vom $firstDay bis $referenceDate, beide Tage eingeschlossen.",
-            Modifier.testTag("body_raw_range"))
-        Text("Messdaten werden beim Zeitzonenwechsel nicht auf andere Kalendertage verschoben. Fehlende Werte bleiben unbekannt; Lücken werden nicht aufgefüllt.")
+        Text(if (firstDay == null) "Alle gespeicherten Messdaten"
+            else if (c09) "${c14Date(firstDay.toString())} – ${c14Date(referenceDate.toString())}" else "Originales lokales Messdatum vom $firstDay bis $referenceDate, beide Tage eingeschlossen.",
+            Modifier.testTag("body_raw_range"), style = MaterialTheme.typography.bodyMedium)
+        if (!c09) Text("Messdaten werden beim Zeitzonenwechsel nicht auf andere Kalendertage verschoben. Fehlende Werte bleiben unbekannt; Lücken werden nicht aufgefüllt.")
         when {
             state.readError -> Text("Die lokale Körpermesshistorie ist gerade nicht lesbar.")
             history == null || window == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
-            history.latest.isEmpty() -> Text("Noch keine eigenen Körpermessungen mit überliefertem lokalem Messdatum.", Modifier.testTag("body_raw_empty"))
+            history.latest.isEmpty() -> if (c09) C14Tile(Modifier.testTag("body_raw_empty")) {
+                C14Heading("Noch keine Messungen")
+                C14Small("Sobald Messwerte mit bekanntem Datum gespeichert sind, erscheinen sie hier.")
+            } else Text("Noch keine eigenen Körpermessungen mit überliefertem lokalem Messdatum.", Modifier.testTag("body_raw_empty"))
             else -> {
                 val visiblePoints = remember(window, selectedSources) {
                     window.series.associate { it.measure to it.pointsForSource(selectedSources[it.measure]) }
@@ -104,7 +137,7 @@ internal fun BodyRawHistoryScreen(onOpenEditor: () -> Unit, onOpenHealthExtra: (
                         Text("${missing.size} Kalendertage ohne erfassten bekannten Wert$scope. Dies ist keine Bewertung der Messqualität.",
                             Modifier.testTag("body_raw_gaps_${series.measure.metric.name}_${series.measure.name.orEmpty()}"))
                         if (missing.isNotEmpty()) {
-                            if (period == BodyHistoryPeriod.YEAR) Fold("Fehlende Messtage im Jahresverlauf") {
+                            if (c09 || period == BodyHistoryPeriod.YEAR) Fold("Tage ohne Messwert") {
                                 Text(missing.joinToString(", "))
                             } else Text(missing.joinToString(", "))
                         }
@@ -124,8 +157,19 @@ internal fun BodyRawHistoryScreen(onOpenEditor: () -> Unit, onOpenHealthExtra: (
             }
         }
         if (history?.legacy?.isNotEmpty() == true) Text("${history.legacy.size} früher erfasste Zeilen bleiben in der Messhistorie erhalten. Ihr ursprünglicher lokaler Tagesbezug ist unbekannt; sie werden hier keinem Datumsfenster zugeordnet.")
-        Text("Rohwertsicht ${BodyRawHistory.METHOD_VERSION}. Geräte, Methoden und Bedingungen stehen bei den Originalmessungen.")
-        OutlinedButton(onOpenEditor, Modifier.testTag("body_raw_open_editor")) { Text("Messung erfassen, korrigieren oder ganze Historie verwalten") }
+        if (c09) {
+            if (history?.latest?.isNotEmpty() == true || imported.getOrNull()?.isNotEmpty() == true) Fold("Messwerte vergleichen") {
+                de.ernaehrung.demo.ui.c09.fitness.C09BodyDashboard(null, null)
+            }
+            C14Action("Messhistorie verwalten", "Messungen erfassen oder korrigieren", onClick = onOpenEditor)
+            Fold("Hinweise zu Messdaten") {
+                Text("Jeweils die aktuelle Korrekturversion. Messdaten werden beim Zeitzonenwechsel nicht verschoben; fehlende Werte bleiben unbekannt.")
+                Text("Rohwertsicht ${BodyRawHistory.METHOD_VERSION}. Geräte, Methoden und Bedingungen stehen bei den Originalmessungen. Referenz: $referenceDate (${ZoneId.systemDefault().id})")
+            }
+        } else {
+            Text("Rohwertsicht ${BodyRawHistory.METHOD_VERSION}. Geräte, Methoden und Bedingungen stehen bei den Originalmessungen.")
+            OutlinedButton(onOpenEditor, Modifier.testTag("body_raw_open_editor")) { Text("Messung erfassen, korrigieren oder ganze Historie verwalten") }
+        }
         if (imported.isFailure) Text("Importierte Körperfettwerte sind gerade nicht lesbar.")
         imported.getOrNull()?.takeIf { it.isNotEmpty() }?.let { records ->
             ImportedBodyFatSection(records, period, referenceDate, onOpenHealthExtra)

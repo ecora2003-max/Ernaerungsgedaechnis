@@ -11,6 +11,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.math.BigInteger
 import de.ernaehrung.demo.data.local.*
 import de.ernaehrung.demo.ui.*
+import de.ernaehrung.demo.ui.c09.LocalC09Enabled
+import de.ernaehrung.demo.ui.c09.shopping.C09ShoppingOverview
+import de.ernaehrung.demo.ui.c09.shopping.comparableC09Quotes
+import de.ernaehrung.demo.ui.c09.shopping.c09ShoppingHorizon
+import de.ernaehrung.demo.ui.c09.shopping.rememberC10IntentUi
+import de.ernaehrung.demo.ui.c09.shopping.c10UnrestrictedPlanReport
+import de.ernaehrung.demo.ui.c09.shopping.c10UnrestrictedPrice
 
 /** Preview only: no budget claim without a reconciled expense balance and known other basket lines. */
 internal fun shoppingCandidateBudgetAfter(report: ShoppingReport, item: ShoppingLine, candidate: ShoppingQuote): Long? {
@@ -33,29 +40,58 @@ internal fun shoppingCandidateBudgetAfter(report: ShoppingReport, item: Shopping
 
 @Composable
 internal fun LocalShoppingScreen(data: LocalDataState, blocked: Boolean, operationId: String, model: LocalDataViewModel,
+    onOpenOffers: ((String?) -> Unit)? = null, onOpenScanner: (() -> Unit)? = null,
+    onOpenManualPurchase: ((String?) -> Unit)? = null,
+    onOpenPlan: (() -> Unit)? = null, onOpenPurchases: (() -> Unit)? = null,
     onOpenPurchase: ((ShoppingLine,ShoppingScope) -> Unit)? = null) {
     val ui by model.shopping.collectAsStateWithLifecycle()
     val guard = rememberUpdatedState(blocked); val operation = rememberUpdatedState(operationId)
+    val c09 = LocalC09Enabled.current
+    val horizons = if (c09) PlanningHorizons.daysByLabel + ("14 Tage" to 14L) else PlanningHorizons.daysByLabel
     val applied = remember(model) { model.appliedShoppingScope() }
     var start by rememberSaveable { mutableStateOf(applied.startsOn) }
     var purchase by rememberSaveable { mutableStateOf(applied.purchaseOn) }
-    var horizon by rememberSaveable { mutableStateOf(PlanningHorizons.labelForRange(applied.startsOn, applied.endsOn).orEmpty()) }
+    var horizon by rememberSaveable { mutableStateOf((if (c09) c09ShoppingHorizon(applied) else PlanningHorizons.labelForRange(applied.startsOn, applied.endsOn)).orEmpty()) }
     var budget by rememberSaveable { mutableStateOf(applied.budgetId.orEmpty()) }
-    Heading("Einkaufsvorschläge", "Offener Restbedarf · Packungen · Preisangaben")
-    Hint("Diese Liste plant einen Einkauf. Auswahl und Abhaken buchen weder Kauf, Ausgabe noch Zugang. Abgehakte Positionen bleiben in Bedarf und Kostenschätzung enthalten.", Sage)
-    Field("Bedarf ab JJJJ-MM-TT", start, { start = it },modifier = Modifier.testTag("shopping_start_input"))
-    WrappingChoices(PlanningHorizons.labels, horizon, "shopping_horizon_") { horizon = it }
-    Field("Geplanter Einkaufstag JJJJ-MM-TT", purchase, { purchase = it },modifier = Modifier.testTag("shopping_purchase_input"))
     val report = ui.report
-    val budgets = report?.budgets.orEmpty()
-    val superseded = budgets.mapNotNull { it.supersedesId }.toSet()
-    IdPicker("Budget für Einkaufsvergleich", listOf("" to "Kein Budget gewählt") + budgets.filter { it.id !in superseded }.map {
-        it.id to "${it.label ?: "Altes Budget"} · ${it.startsOn}–${it.endsOn} · ${it.amountCents?.let { value -> if (it.currency == "EUR") Money.format(value) else "Währung ungeklärt" } ?: "Betrag ungeklärt"}"
-    }, budget) { budget = it }
-    val days = PlanningHorizons.daysByLabel[horizon]
-    if (days != null) Action("Einkaufsliste anzeigen", true) {
-        model.showShopping(start, days, purchase, budget.takeIf(String::isNotEmpty))
-    } else Text("Zeitraum auswählen.")
+    val days = horizons[horizon]
+    val settings: @Composable () -> Unit = {
+        Field("Bedarf ab JJJJ-MM-TT", start, { start = it },modifier = Modifier.testTag("shopping_start_input"))
+        WrappingChoices(horizons.keys.toList(), horizon, "shopping_horizon_") { horizon = it }
+        Field("Geplanter Einkaufstag JJJJ-MM-TT", purchase, { purchase = it },modifier = Modifier.testTag("shopping_purchase_input"))
+        val budgets = report?.budgets.orEmpty()
+        val superseded = budgets.mapNotNull { it.supersedesId }.toSet()
+        IdPicker("Budget für Einkaufsvergleich", listOf("" to "Kein Budget gewählt") + budgets.filter { it.id !in superseded }.map {
+            it.id to "${it.label ?: "Altes Budget"} · ${it.startsOn}–${it.endsOn} · ${it.amountCents?.let { value -> if (it.currency == "EUR") Money.format(value) else "Währung ungeklärt" } ?: "Betrag ungeklärt"}"
+        }, budget) { budget = it }
+        if (days != null) Action("Einkaufsliste anzeigen", true) {
+            model.showShopping(start, days, purchase, budget.takeIf(String::isNotEmpty))
+        } else Text("Zeitraum auswählen.")
+    }
+    if (c09) {
+        Heading("Einkauf", "Bedarf, Angebote und Belege")
+        val intents = rememberC10IntentUi(model.c10ShoppingIntents)
+        if (report != null) {
+            C09ShoppingOverview(report, data, onOpenOffers, onOpenScanner, onOpenManualPurchase, !blocked, onChangeHorizon = { label ->
+                val scope = report.scope
+                if (label != c09ShoppingHorizon(scope)) {
+                    start = scope.startsOn
+                    purchase = scope.purchaseOn
+                    budget = scope.budgetId.orEmpty()
+                    horizon = label
+                    model.showShopping(scope.startsOn, horizons.getValue(label), scope.purchaseOn, scope.budgetId)
+                }
+            }, configureScope = settings, intents = intents, onOpenPlan = onOpenPlan, onOpenPurchases = onOpenPurchases) { line ->
+                key(operationId, line.need.versionId, report.scope) {
+                    ShoppingItem(line, report, guard, operation, model, onOpenPurchase)
+                }
+            }
+        } else if (ui.error != null) settings()
+    } else {
+        Heading("Einkaufsvorschläge", "Offener Restbedarf · Packungen · Preisangaben")
+        Hint("Diese Liste plant einen Einkauf. Auswahl und Abhaken buchen weder Kauf, Ausgabe noch Zugang. Abgehakte Positionen bleiben in Bedarf und Kostenschätzung enthalten.", Sage)
+        settings()
+    }
     ui.error?.let { Hint(it) }
     val purchaseHandoff by model.shoppingPurchaseHandoffState.collectAsStateWithLifecycle()
     purchaseHandoff.error?.let { Hint(it) }
@@ -67,16 +103,39 @@ internal fun LocalShoppingScreen(data: LocalDataState, blocked: Boolean, operati
             Modifier.testTag("shopping_early_need"))
         val scope = report.scope
         val appliedForm = start.trim() == scope.startsOn && purchase.trim() == scope.purchaseOn &&
-            horizon == PlanningHorizons.labelForRange(scope.startsOn, scope.endsOn) && budget == scope.budgetId.orEmpty()
+            horizon == (if (c09) c09ShoppingHorizon(scope) else PlanningHorizons.labelForRange(scope.startsOn, scope.endsOn)) && budget == scope.budgetId.orEmpty()
         if (days != null) Action("Einkaufstag auf $firstNeed vorziehen", appliedForm, "shopping_use_first_need") {
             purchase = firstNeed
             model.showShopping(scope.startsOn, days, firstNeed, scope.budgetId)
         }
     }
     androidx.compose.runtime.key(operationId) {
-        ShoppingPriceEditor(data, rememberUpdatedState(report), guard, operation, model)
-        ShoppingBudgetEditor(rememberUpdatedState(report), guard, operation, model)
+        val current = rememberUpdatedState(report)
+        if (c09) Fold("Weitere Preis- und Budgetfunktionen") {
+            ShoppingPriceEditor(data, current, guard, operation, model)
+            ShoppingBudgetEditor(current, guard, operation, model)
+        } else {
+            ShoppingPriceEditor(data, current, guard, operation, model)
+            ShoppingBudgetEditor(current, guard, operation, model)
+        }
     }
+    if (c09) Fold("Gespeicherte Kosten und Budget prüfen") {
+        Hint("Standardberechnung: nur nachweislich allgemein verfügbare Preise. Andere Preisfassungen bleiben zur manuellen Prüfung gespeichert.")
+        ShoppingBudgetSummary(c10UnrestrictedPlanReport(report))
+    }
+    else ShoppingBudgetSummary(report)
+    if (c09) return
+    if (report.items.isEmpty()) Text("Keine aktuelle Produktfehlmenge in diesem Ausschnitt. Das bestätigt keine vollständig geplante Ernährung.")
+    report.items.forEach { line ->
+        androidx.compose.runtime.key(operationId, line.need.versionId, report.scope) {
+            ShoppingItem(line, report, guard, operation, model,onOpenPurchase)
+        }
+    }
+    Hint("Vor einem Kauf Haltbarkeit bis zum Bedarfstermin, tatsächlichen Lagerplatz und Überschüsse prüfen. Große Packungen sind nicht automatisch wirtschaftlicher. Keine automatische Bestellung, keine erfundene Umrechnung.", Sage)
+}
+
+@Composable
+private fun ShoppingBudgetSummary(report: ShoppingReport) {
     Panel {
         Section("Kosten der gespeicherten Auswahl", "Geschätzte Einkaufskosten, keine bezahlten Ausgaben")
         Text("Berechnete Teilsumme: ${report.knownSubtotalCents?.let(Money::format) ?: "Zahlenbereich ungeklärt"}", Modifier.testTag("shopping_subtotal"))
@@ -107,19 +166,14 @@ internal fun LocalShoppingScreen(data: LocalDataState, blocked: Boolean, operati
         Text("Verbleibendes Budget: $remaining", Modifier.testTag("shopping_budget_remaining"))
         KV("Nach offenem geplantem Einkauf", report.budget.afterPlannedCents?.let(Money::format) ?: "Ungeklärt")
     }
-    if (report.items.isEmpty()) Text("Keine aktuelle Produktfehlmenge in diesem Ausschnitt. Das bestätigt keine vollständig geplante Ernährung.")
-    report.items.forEach { line ->
-        androidx.compose.runtime.key(operationId, line.need.versionId, report.scope) {
-            ShoppingItem(line, report, guard, operation, model,onOpenPurchase)
-        }
-    }
-    Hint("Vor einem Kauf Haltbarkeit bis zum Bedarfstermin, tatsächlichen Lagerplatz und Überschüsse prüfen. Große Packungen sind nicht automatisch wirtschaftlicher. Keine automatische Bestellung, keine erfundene Umrechnung.", Sage)
 }
 
 @Composable
 private fun ShoppingItem(line: ShoppingLine, report: ShoppingReport, blocked: State<Boolean>, operation: State<String>, model: LocalDataViewModel,
     onOpenPurchase: ((ShoppingLine,ShoppingScope) -> Unit)?) {
     val scope = report.scope
+    val c10 = LocalC09Enabled.current
+    val budgetReport = if (c10) remember(report) { c10UnrestrictedPlanReport(report) } else report
     var selected by rememberSaveable(line.snapshot) { mutableStateOf(line.offer?.id.orEmpty()) }
     var checked by rememberSaveable(line.snapshot) { mutableStateOf(line.checked) }
     val current = rememberUpdatedState(line)
@@ -153,7 +207,7 @@ private fun ShoppingItem(line: ShoppingLine, report: ShoppingReport, blocked: St
         }
         // Only locally entered, already validated pack quotes are candidates. Private paid
         // history has no confirmed matching physical pack basis and is never a live offer.
-        val comparable = if (item.need.unknownRequirements == 0) item.quotes.filter { quote ->
+        val comparable = if (c10) comparableC09Quotes(item, report) else if (item.need.unknownRequirements == 0) item.quotes.filter { quote ->
             quote.offer != null && quote.costCents != null && quote.costCents >= 0L &&
                 quote.exactPackCount != null && quote.issues.isEmpty()
         }.sortedWith(compareBy({ it.costCents!! }, { it.offer!!.id })) else emptyList()
@@ -170,7 +224,7 @@ private fun ShoppingItem(line: ShoppingLine, report: ShoppingReport, blocked: St
                 Modifier.testTag("shopping_cheapest_${item.need.versionId}")
             )
         }
-        if (comparable.isNotEmpty() && comparable.none { shoppingCandidateBudgetAfter(report, item, it) != null }) {
+        if (comparable.isNotEmpty() && comparable.none { shoppingCandidateBudgetAfter(budgetReport, item, it) != null }) {
             Hint("Budgetwirkung nicht berechenbar: Budgetausgaben müssen vollständig abgeglichen, Planbedarf geklärt, alle Listenpositionen bepreist und der Gesamtbetrag darstellbar sein.")
         }
         comparable.forEach { candidate ->
@@ -183,7 +237,7 @@ private fun ShoppingItem(line: ShoppingLine, report: ShoppingReport, blocked: St
                     if (offer.id == selected) " · zur Prüfung ausgewählt" else "",
                 Modifier.testTag("shopping_comparison_${offer.id}")
             )
-            shoppingCandidateBudgetAfter(report, item, candidate)?.let { balance ->
+            shoppingCandidateBudgetAfter(budgetReport, item, candidate)?.let { balance ->
                 Text(
                     "Rechnerischer Budgetrest nach dieser Wahl: ${Money.format(balance)} · nur vollständig bekannte Positionen, keine Kauf- oder Budgetfreigabe.",
                     Modifier.testTag("shopping_budget_candidate_${offer.id}")
@@ -198,11 +252,14 @@ private fun ShoppingItem(line: ShoppingLine, report: ShoppingReport, blocked: St
             "ohne geprüfte gleiche Mengenbasis kein numerischer Vergleich mit Packungspreisen. " +
             "Die Auswahl wird erst nach gesondertem Speichern zum Einkaufsvorschlag, niemals zum Kauf.", Sage)
         IdPicker("Packungs-/Preisfassung ${item.need.versionId.take(8)}", listOf("" to "Keine Preisfassung") + item.alternatives.map {
-            it.id to "${it.merchant ?: "Händler unbekannt"} · ${it.amount?.let(Amounts::format) ?: "Menge ungeklärt"} ${item.need.unit.label} · ${it.totalCents?.let { cents -> if (it.currency == "EUR") Money.format(cents) else "Währung ungeklärt" } ?: "Preis unbekannt"} · ${it.id.take(8)}"
+            it.id to "${it.merchant ?: "Händler unbekannt"} · ${it.amount?.let(Amounts::format) ?: "Menge ungeklärt"} ${item.need.unit.label} · ${it.totalCents?.let { cents -> if (it.currency == "EUR") Money.format(cents) else "Währung ungeklärt" } ?: "Preis unbekannt"} · ${it.id.take(8)}" +
+                if (c10) " · ${report.accessOf(it.id).label}" else ""
         }, selected) { selected = it; checked = false }
         val quote = item.quotes.find { it.offer?.id == selected }
         if (quote != null) {
-            Text("Vorschau der Auswahl · erst Speichern übernimmt sie in die Gesamtsumme.")
+            if (c10 && quote.offer?.let { !c10UnrestrictedPrice(report, it) } == true) {
+                Hint("Nur hypothetische Kosten dieser manuell gewählten Preisfassung. Sie bleibt auch nach dem Speichern außerhalb der Standardsumme und des automatischen Vergleichs.")
+            } else Text("Vorschau der Auswahl · erst Speichern übernimmt sie in die Gesamtsumme.")
             Text("${if (quote.exactPackCount == null) "Mindestens bekannte Packungen" else "Ganze Packungen"}: ${quote.packsForKnownNeed?.toString() ?: "Ungeklärt"}", Modifier.testTag("shopping_packs_${item.need.versionId}"))
             KV("Kaufmenge für bekannte Fehlmenge", quote.purchasedAmount?.let { "${Amounts.format(it)} ${item.need.unit.label}" } ?: "Ungeklärt")
             KV("Überschuss gegenüber bekannter Fehlmenge", quote.surplus?.let { "${Amounts.format(it)} ${item.need.unit.label}" } ?: "Ungeklärt")

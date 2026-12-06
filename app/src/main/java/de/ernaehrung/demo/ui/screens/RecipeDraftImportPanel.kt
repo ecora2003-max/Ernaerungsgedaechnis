@@ -1,11 +1,15 @@
 package de.ernaehrung.demo.ui.screens
 
+import de.ernaehrung.demo.ui.c09.design.WorkspaceButton as Button
+import de.ernaehrung.demo.ui.c09.design.WorkspaceOutlinedButton as OutlinedButton
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -18,6 +22,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -44,6 +49,10 @@ import de.ernaehrung.demo.data.local.RecipeDraftEncryptedImportCheckpoint
 import de.ernaehrung.demo.data.local.PrivateRecipeDraftEncryptedImportCheckpoint
 import de.ernaehrung.demo.data.local.Quality
 import de.ernaehrung.demo.data.local.Source
+import de.ernaehrung.demo.ui.c09.C09MealContext
+import de.ernaehrung.demo.ui.c09.recipes.c09RecipeYield
+import de.ernaehrung.demo.ui.c09.recipes.RecipeOptionalTools
+import de.ernaehrung.demo.ui.c09.design.C12FinderDialog
 import de.ernaehrung.demo.ui.RecipeDraftContextUiState
 import de.ernaehrung.demo.ui.Fold
 import de.ernaehrung.demo.ui.Picker
@@ -85,6 +94,7 @@ private fun DraftWarnings(warnings: List<String>) {
  * JSON remains untrusted and in memory. No model flag can create consent or a booking.
  * The final consent is a separate gesture in RecipeDraftConsentReview.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun RecipeDraftImportPanel(
     catalog: List<ProductVersionEntity>,
@@ -98,6 +108,10 @@ internal fun RecipeDraftImportPanel(
     onClearContext: () -> Unit = {},
     checkpointStore: RecipeDraftEncryptedImportCheckpoint? = null,
     evidenceCheckpointStore: RecipeDraftEncryptedEvidenceCheckpoint? = null,
+    mealContext: C09MealContext? = null,
+    chatSession: C11RecipeChatSession? = null,
+    canPlanChat: Boolean = false,
+    onChatAction: (C11RecipeChatAction) -> Unit = {},
     onInvalidate: () -> Unit,
     onDiscardPending: () -> Unit,
     onReview: (String, Gate.Request,
@@ -119,12 +133,12 @@ internal fun RecipeDraftImportPanel(
         }
     }
     var json by remember { mutableStateOf("") }
-    var offlinePortions by remember { mutableStateOf("2") }
+    var offlinePortions by remember { mutableStateOf(if (mealContext == null) "2" else c09RecipeYield(mealContext.portions)) }
     var offlineRestrictionsText by remember { mutableStateOf("") }
     var offlineAllergenVersions by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var offlineAllergenAbsent by remember { mutableStateOf<Set<Pair<String, String>>>(emptySet()) }
     var offlineVariant by remember { mutableStateOf(0) }
-    var useStock by remember { mutableStateOf(false) }
+    var useStock by remember { mutableStateOf(chatSession?.useStock ?: false) }
     var useShopping by remember { mutableStateOf(false) }
     var useOffers by remember { mutableStateOf(false) }
     var rankingVersionIds by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
@@ -141,7 +155,17 @@ internal fun RecipeDraftImportPanel(
             it.projectedFlags == selectedFlags && it.gaps.isEmpty() &&
             it.contentBindingRequired && it.contentBinding != null
     }
+    // Read local stock context automatically; cloud transmission still needs explicit consent.
+    LaunchedEffect(chatSession, selectedFlags, personalRestrictionsReady) {
+        if (chatSession != null && selectedNeedsContext && personalRestrictionsReady && boundContext == null) {
+            onRequestContext(selectedFlags)
+        }
+    }
     var imported by remember { mutableStateOf<RecipeDraftV1Import.Imported?>(null) }
+    var manualReviewVisible by remember { mutableStateOf(true) }
+    var chatReviewAction by remember { mutableStateOf<C11RecipeChatAction?>(null) }
+    var chatReviewSequence by remember { mutableStateOf(0) }
+    val reviewPosition = remember { BringIntoViewRequester() }
     var error by remember { mutableStateOf<String?>(null) }
     var versionIds by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var bases by remember { mutableStateOf<Map<String, Gate.Basis>>(emptyMap()) }
@@ -185,6 +209,7 @@ internal fun RecipeDraftImportPanel(
         if (personalRestrictionsReady) {
             if (personalSourceSeen && lastPersonalBinding != personalRestrictionsBinding) {
                 invalidateGeneratedDraft()
+                chatSession?.clear()
                 aiDiscardVersion++
             }
             personalSourceSeen = true; lastPersonalBinding = personalRestrictionsBinding
@@ -195,21 +220,28 @@ internal fun RecipeDraftImportPanel(
     }
     val labels = eligible.associate { it.id to "${it.name} · v${it.revision} · ${it.id}" }
 
-    Fold("Rezeptvorschläge und JSON-Import") {
+    RecipeOptionalTools(mealContext == null, "Rezeptvorschläge und JSON-Import") {
         if (!editingEnabled) {
             Text("Eine Rezeptbestätigung wird gerade verarbeitet. Änderungen erst nach Abschluss möglich.")
-            return@Fold
+            return@RecipeOptionalTools
         }
         val requestPreferences = runCatching {
             preferenceForm.preferences().also { it.validate(imported?.draft?.portions ?: offlinePortions.toIntOrNull() ?: 2) }
         }
-        RecipeRequestPreferencesEditor(preferenceForm) {
-            invalidateGeneratedDraft()
-            preferenceForm = it
+        val preferencesEditor: @Composable () -> Unit = {
+            RecipeRequestPreferencesEditor(preferenceForm) {
+                invalidateGeneratedDraft()
+                preferenceForm = it
+            }
         }
+        if (mealContext == null) preferencesEditor()
         if (requestPreferences.isFailure) Text("Rezeptvorgaben prüfen: ${requestPreferences.exceptionOrNull()?.message}",
             Modifier.testTag("recipe_preferences_error"))
-        Text("Nur lokale Vorschau. Modellangaben sind keine Produkt-, Mengen-, Zustands- oder Allergennachweise. Es wird nichts gebucht.")
+        if (chatSession == null) {
+            Text("Nur lokale Vorschau. Modellangaben sind keine Produkt-, Mengen-, Zustands- oder Allergennachweise. Es wird nichts gebucht.")
+        }
+        C12ChatAux(chatSession, C12RecipeTool.YIELD, "Rezept-Ausbeute ändern",
+            mealContext != null && c09RecipeYield(mealContext.portions).isNotBlank()) {
         OutlinedTextField(
             value = offlinePortions,
             onValueChange = { next ->
@@ -223,6 +255,12 @@ internal fun RecipeDraftImportPanel(
             label = { Text("Portionen für Rezeptvorschlag (1–1000)") },
             singleLine = true
         )
+        }
+        C12ChatAux(chatSession, C12RecipeTool.CONTEXT, "Vorrat und Kontext", mealContext != null) {
+            if (mealContext != null) {
+                Text("Modellangaben sind keine Produkt-, Mengen-, Zustands- oder Allergennachweise.")
+                preferencesEditor()
+            }
         OutlinedTextField(
             value = offlineRestrictionsText,
             onValueChange = { next ->
@@ -251,7 +289,7 @@ internal fun RecipeDraftImportPanel(
             evidenceCheckpoint.discard()
         }
         Row {
-            Checkbox(useStock, { if (it != useStock) { contextChanged(); useStock = it } },
+            Checkbox(useStock, { if (it != useStock) { contextChanged(); useStock = it; chatSession?.useStock = it } },
                 modifier = Modifier.testTag("recipe_context_stock"))
             Text("Bestand für Prüfung einbeziehen", Modifier.padding(top = 12.dp))
         }
@@ -286,28 +324,54 @@ internal fun RecipeDraftImportPanel(
                 contextState.context?.gaps?.forEach { Text(it) }
             }
         }
+        }
         val replyRevision = draftRevision
+        fun applyAiDraft(raw: String, inspected: RecipeDraftV1Import.Imported) {
+            checkpoint.discard()
+            evidenceCheckpoint.discard()
+            invalidate()
+            clearProductChoices()
+            allergenAnswers = emptyMap(); dietAnswers = emptyMap()
+            restrictionsText = offlineRestrictionsText
+            json = raw; imported = inspected; error = null
+        }
         key(aiDiscardVersion, recordedDigest) { RecipeAiExchangePanel(
             catalog = eligible, portions = offlinePortions.toIntOrNull(),
             restrictions = effectiveOfflineRestrictions,
             preferences = requestPreferences.getOrNull(), flags = selectedFlags,
             typedContext = if (selectedNeedsContext) boundContext else null,
+            mealContext = mealContext,
             recheckForReply = contextState.recheckForReply,
             editingEnabled = editingEnabled,
             onResponse = { raw, inspected ->
                 // A discard or edit can precede the frame that disposes or updates the AI panel.
                 if (replyRevision != draftRevision) throw CancellationException("Draft review superseded")
-                checkpoint.discard()
-                evidenceCheckpoint.discard()
-                invalidate()
-                clearProductChoices()
-                allergenAnswers = emptyMap(); dietAnswers = emptyMap()
-                restrictionsText = offlineRestrictionsText
-                json = raw; imported = inspected; error = null
+                applyAiDraft(raw, inspected)
+                manualReviewVisible = chatSession == null
+                chatReviewAction = null
+            },
+            chatSession = chatSession,
+            canPlan = canPlanChat,
+            canReviewChat = recordedDigest == null,
+            onChatAction = { action, raw, inspected ->
+                if (replyRevision != draftRevision || recordedDigest != null) throw CancellationException("Draft review superseded")
+                // Reopen only this inspected recipe through the exact existing host review.
+                // Already reviewed drafts keep the independent evidence; a different draft cannot inherit it.
+                if (json != raw || imported?.draftId != inspected.draftId) applyAiDraft(raw, inspected)
+                manualReviewVisible = true
+                chatReviewAction = action
+                chatReviewSequence++
+                chatSession?.tool = C12RecipeTool.REVIEW
+                onChatAction(action)
+            },
+            onChatClear = {
+                invalidateGeneratedDraft()
+                onDiscardPending()
+                manualReviewVisible = true
+                chatReviewAction = null
             }
         ) }
 
-        Text("Ohne ausdrückliche Aktion wird kein JSON gespeichert. Optional nur JSON für 24 Stunden verschlüsselt im privaten No-Backup-Speicher ablegen; Katalog-, Zustands- und Allergennachweise werden nie übernommen und müssen erneut geprüft werden.")
         val lifecycle = LocalLifecycleOwner.current.lifecycle
         var pendingRestore by remember(checkpoint, evidenceCheckpoint, lifecycle, recordedDigest, personalRestrictionsBinding, personalRestrictionsReady) {
             mutableStateOf<CheckpointRestore?>(null)
@@ -349,6 +413,9 @@ internal fun RecipeDraftImportPanel(
                 if (pendingRestore === restore) pendingRestore = null
             }
         }
+        C12ChatAux(chatSession, C12RecipeTool.IMPORT, "JSON-Import, Wiederherstellung und Offline-Vorschläge", mealContext != null) {
+        error?.let { Text(it, Modifier.testTag("recipe_draft_import_error")) }
+        Text("Ohne ausdrückliche Aktion wird kein JSON gespeichert. Optional nur JSON für 24 Stunden verschlüsselt im privaten No-Backup-Speicher ablegen; Katalog-, Zustands- und Allergennachweise werden nie übernommen und müssen erneut geprüft werden.")
         Column {
             Button(
                 enabled = json.isNotBlank(),
@@ -386,6 +453,8 @@ internal fun RecipeDraftImportPanel(
                 evidenceCheckpoint.discard()
                 onDiscardPending()
                 aiDiscardVersion++
+                chatSession?.clear()
+                manualReviewVisible = true
             },
             modifier = Modifier.testTag("recipe_draft_discard_pending")
         ) { Text("Unbestätigten Rezeptvorgang verwerfen") }
@@ -431,6 +500,9 @@ internal fun RecipeDraftImportPanel(
                         RecipeDraftV1Import.requireDraftTimes(checked.createdAt.toInstant(),
                             checked.snapshotAt?.toInstant(), OffsetDateTime.now().toInstant())
                         imported = checked
+                        manualReviewVisible = true
+                        chatReviewAction = null
+                        chatSession?.tool = C12RecipeTool.REVIEW
                     }
                 }
             } catch (_: IllegalArgumentException) {
@@ -586,6 +658,9 @@ internal fun RecipeDraftImportPanel(
                     allergenAnswers = emptyMap(); dietAnswers = emptyMap(); restrictionsText = offlineRestrictionsText; reviewed = false
                     json = generated
                     imported = checked
+                    manualReviewVisible = true
+                    chatReviewAction = null
+                    chatSession?.tool = C12RecipeTool.REVIEW
                     error = null
                     if (!selectedNeedsContext) offlineVariant =
                         (chosenVariant + 1) % RecipeOfflineDraftGenerator.VARIANT_COUNT
@@ -595,12 +670,25 @@ internal fun RecipeDraftImportPanel(
                 }
             }
         ) { Text("Offline-Rezeptvorschlag erzeugen") }
-        error?.let { Text(it, Modifier.testTag("recipe_draft_import_error")) }
-        imported?.let { parsed ->
+        }
+        if (chatSession == null || chatSession.tool == C12RecipeTool.REVIEW) {
+        imported?.takeIf { manualReviewVisible }?.let { parsed ->
+            val reviewContent: @Composable () -> Unit = {
+            error?.let { Text(it, Modifier.testTag("recipe_draft_import_error")) }
+            if (chatReviewAction != null) {
+                Text(if (chatReviewAction == C11RecipeChatAction.PLAN)
+                    "Rezept heute bzw. am gewählten Tag einplanen: jede Zutat prüfen, Vorschau bestätigen und anschließend speichern und einplanen."
+                    else "Rezept speichern: jede Zutat unabhängig prüfen und die Vorschau separat bestätigen.",
+                    Modifier.testTag("c11_chat_review_open").bringIntoViewRequester(reviewPosition))
+                LaunchedEffect(chatReviewSequence) {
+                    withFrameNanos { }
+                    reviewPosition.bringIntoView()
+                }
+            }
             val draft = parsed.draft
             Text("Entwurf: ${draft.title} · ${draft.portions} Soll-Portionen")
             val ingredientCount = if (draft.lines.size == 1) "1 Zutat" else "${draft.lines.size} Zutaten"
-            Text("Entwurfs-ID: ${parsed.draftId} · $ingredientCount")
+            Text(if (mealContext == null) "Entwurfs-ID: ${parsed.draftId} · $ingredientCount" else ingredientCount)
             DraftWarnings(parsed.unverifiedWarnings)
             val contextRequested = draft.flags.considerStock || draft.flags.considerShopping ||
                 draft.flags.considerOffers
@@ -874,6 +962,7 @@ internal fun RecipeDraftImportPanel(
                         reviewed = false
                         onReview(json, prepared.request, prepared.confirmations,
                             prepared.reviewedStates)
+                        chatSession?.tool = C12RecipeTool.CONFIRM
                     } catch (failure: IllegalArgumentException) {
                         error = when (failure.message) {
                             "missing or duplicate catalog version", "catalog version not independently current and sourced" ->
@@ -896,6 +985,11 @@ internal fun RecipeDraftImportPanel(
                 }
             ) { Text("Geprüfte Vorschau zur separaten Bestätigung") }
             Text("Die nächste Gerätebestätigung gilt nur für diese Vorschau. Erst eine weitere ausdrückliche Aktion speichert das Rezept; Herstellung und Verzehr bleiben getrennte Schritte.")
+            }
+            if (chatSession == null) reviewContent()
+            else C12FinderDialog("Rezept prüfen", { chatSession.tool = null }) { reviewContent() }
+        }
+        if (chatSession == null && imported == null) error?.let { Text(it, Modifier.testTag("recipe_draft_import_error")) }
         }
     }
 }

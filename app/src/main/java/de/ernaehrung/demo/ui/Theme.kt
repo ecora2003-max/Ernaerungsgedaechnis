@@ -6,6 +6,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import de.ernaehrung.demo.ui.c09.LocalC09Enabled
+import de.ernaehrung.demo.ui.c09.design.C09Theme
 
 val Forest=Color(0xFF174E38)
 val Sage=Color(0xFFE9EFDE)
@@ -18,6 +20,10 @@ val Purple=Color(0xFFEFEAF8)
 val Amber=Color(0xFFFFF2D9)
 
 @Composable fun DemoTheme(content: @Composable () -> Unit) {
+    if (LocalC09Enabled.current) {
+        C09Theme(content)
+        return
+    }
     MaterialTheme(colorScheme=lightColorScheme(primary=Forest,onPrimary=Color.White,primaryContainer=Sage,onPrimaryContainer=Ink,
         secondary=Color(0xFF315B80),secondaryContainer=Blue,tertiary=Color(0xFF674F85),tertiaryContainer=Purple,
         background=Warm,onBackground=Ink,surface=Color.White,onSurface=Ink,onSurfaceVariant=Muted,surfaceVariant=Sage,outline=Muted,outlineVariant=Line),

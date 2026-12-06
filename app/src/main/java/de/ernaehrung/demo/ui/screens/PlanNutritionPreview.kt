@@ -2,6 +2,7 @@ package de.ernaehrung.demo.ui.screens
 
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.*
+import de.ernaehrung.demo.ui.c09.design.WorkspaceOutlinedButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -27,7 +28,7 @@ internal fun PlanNutritionPreview(startsOn: String, endsOn: String) {
         Text("Die vollen geplanten Verzehrmengen bleiben auch nach einer Ist-Zuordnung als ursprüngliche Planung sichtbar. Sie werden weder zum tatsächlichen Ernährungstag addiert noch als verbleibender Einkaufsbedarf ausgegeben. Rezeptwerte beziehen sich auf Zutaten und Sollausbeute der gespeicherten Fassung; tatsächliche Herstellungsabweichungen separat prüfen.")
         if (state.readError) {
             Hint("Plan-Nährwerte gerade nicht lesbar. Fehlende Daten bleiben unbekannt.")
-            OutlinedButton(model::retry) { Text("Plan-Nährwerte neu lesen") }
+            WorkspaceOutlinedButton(model::retry) { Text("Plan-Nährwerte neu lesen") }
         } else if (state.report == null) LinearProgressIndicator(Modifier.fillMaxWidth())
         state.report?.let { report ->
             Text("${report.startsOn} bis ${report.endsOn}", Modifier.testTag("plan_nutrition_scope"))
@@ -42,7 +43,7 @@ internal fun PlanNutritionPreview(startsOn: String, endsOn: String) {
                 NutrientLines(week.nutrition, "plan_nutrition_week_${week.startsOn}")
                 QualityNotes(week.nutrition)
                 var showDays by remember { mutableStateOf(weeks.size == 1) }
-                OutlinedButton({ showDays = !showDays }, Modifier.testTag("plan_nutrition_week_open_${week.startsOn}")) {
+                WorkspaceOutlinedButton({ showDays = !showDays }, Modifier.testTag("plan_nutrition_week_open_${week.startsOn}")) {
                     Text(if (showDays) "Plantage zuklappen" else "Plantage anzeigen")
                 }
                 if (showDays) week.days.forEach { day -> Panel {

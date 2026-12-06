@@ -19,6 +19,7 @@ internal object ReviewedOfferSourceFixtures {
             LiveRetailer.ALDI_SUED -> PublishedOfferHttpSource.Format.ALDI_SUED_WALK_IN
             LiveRetailer.NETTO_MD -> PublishedOfferHttpSource.Format.NETTO_BRANCH_HTML
             LiveRetailer.KNUSPR -> error("Knuspr has a separate connection contract")
+            LiveRetailer.NETTO_SCHWARZ -> error("Netto Schwarz uses an independent dynamic publication profile")
         }
         val endpoint = when (retailer) {
             LiveRetailer.REWE -> "https://www.rewe.de/api/stationary-product-search/products?query=synthetic&wwIdent=$store"

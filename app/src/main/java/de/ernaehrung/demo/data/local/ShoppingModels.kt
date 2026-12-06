@@ -32,10 +32,18 @@ object ShoppingMath {
             cost?.takeIf { it <= BigInteger.valueOf(Money.MAX_CENTS) }?.toLong())
     }
 }
+/** An ordinary confirmation of amount/price is not confirmation of eligibility.
+ * Only explicitly verified generally available prices enter the unrestricted comparison. */
+enum class PriceAccess(val label: String) {
+    UNREVIEWED("Preisbedingungen ungeklärt"),
+    UNCONDITIONAL("Für alle ohne Zusatzbedingungen"),
+    CONDITIONAL("Kundenkarte / App / sonstige Bedingung")
+}
 data class PriceInput(val versionId: String, val merchant: String?, val observedOn: String,
     val amount: Long?, val totalCents: Long?, val wholePack: Boolean, val basisConfirmed: Boolean,
     val basisDescription: String?, val validFrom: String?, val validUntil: String?, val priceConfirmed: Boolean,
-    val reason: String, val source: Source = Source.USER)
+    val reason: String, val source: Source = Source.USER,
+    val access: PriceAccess = PriceAccess.UNREVIEWED)
 data class BudgetInput(val label: String, val startsOn: String, val endsOn: String,
     val amountCents: Long?, val confirmed: Boolean, val reason: String)
 data class ShoppingScope(val startsOn: String, val endsOn: String, val purchaseOn: String, val budgetId: String? = null)
@@ -64,6 +72,9 @@ data class ShoppingReport(val scope: ShoppingScope, val asOf: String, val items:
     val prices: List<PriceObservationEntity>, val budgets: List<BudgetEntity>, val knownSubtotalCents: Long?,
     val estimatedTotalCents: Long?, val incomplete: Boolean, val budget: ShoppingBudget,
     /** Unresolved demands can exist without a purchasable product line (e.g. an unmade preparation). */
-    val hasUnresolvedPlanRequirements: Boolean) {
+    val hasUnresolvedPlanRequirements: Boolean,
+    /** Explicit access review, independently bound to the exact persisted price operation. */
+    val priceAccessReviews: Map<String, PriceAccess> = emptyMap()) {
+    fun accessOf(offerId: String?): PriceAccess = offerId?.let { priceAccessReviews[it] } ?: PriceAccess.UNREVIEWED
     companion object { const val CALCULATION_VERSION = "shopping-1" }
 }

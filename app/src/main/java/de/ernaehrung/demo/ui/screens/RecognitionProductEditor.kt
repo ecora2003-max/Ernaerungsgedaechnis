@@ -1,6 +1,8 @@
 package de.ernaehrung.demo.ui.screens
 
 import androidx.compose.material3.*
+import androidx.activity.compose.BackHandler
+import de.ernaehrung.demo.ui.c09.design.GlassTextButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
@@ -9,22 +11,58 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.ernaehrung.demo.data.local.*
 import de.ernaehrung.demo.data.recognition.*
 import de.ernaehrung.demo.ui.*
+import de.ernaehrung.demo.ui.c09.LocalC09Enabled
 
 @Composable
-internal fun BarcodeProductEditor(data: LocalDataState, blocked: State<Boolean>, operation: State<String>, model: LocalDataViewModel) {
+internal fun BarcodeProductEditor(data: LocalDataState, blocked: State<Boolean>, operation: State<String>, model: LocalDataViewModel,
+    onStartOperation: () -> Unit = {}) {
     var code by rememberSaveable { mutableStateOf("") }
     var review by rememberSaveable { mutableStateOf("") }
     var matchedBarcode by rememberSaveable { mutableStateOf("") }
     val photo by model.photo.collectAsStateWithLifecycle()
     val alias by model.aliasLookup.collectAsStateWithLifecycle()
     val external by model.externalLookup.collectAsStateWithLifecycle()
+    val save by model.saveState.collectAsStateWithLifecycle()
+    val c09 = LocalC09Enabled.current
+    val focused = c09 && review.isNotEmpty()
     fun changeCode(value: String) { code = value; review = ""; model.clearAliasResult(); model.clearProductLookup() }
+    fun openReview(next: String) {
+        if (model.saveState.value.busy) return
+        if (c09) onStartOperation()
+        review = next
+    }
+    fun closeReview() {
+        if (!model.saveState.value.busy) {
+            if (c09) onStartOperation()
+            review = ""
+        }
+    }
+    BackHandler(enabled = focused, onBack = ::closeReview)
+    val displayedLookup = external.result?.takeIf { result ->
+        val lookedUp = when (result) { is ProductLookup.Found -> result.draft.barcode; is ProductLookup.NotFound -> result.barcode }
+        runCatching { Gtin.parse(lookedUp).canonical == Gtin.parse(code).canonical }.getOrDefault(false)
+    }
+    if (focused) {
+        GlassTextButton(::closeReview, Modifier.testTag("c10_recognition_back"), enabled = !save.busy) { Text("‹ Zurück zum Scanner") }
+        if (save.succeeded && save.operationId == operation.value) {
+            Hint("Produktangaben gespeichert. Ein Lagerzugang wurde nicht gebucht.", Sage)
+            Action("Weiter scannen", false, "c10_recognition_done", ::closeReview)
+            return
+        }
+    } else {
     PhotoControls(false, blocked, model)
     photo.codes.forEach { value -> Action("Erkannten Barcode wählen: $value", true) { changeCode(value) } }
+    if (LocalC09Enabled.current) Section("Im Produktkatalog suchen", "Erkannten Code wählen oder Ziffern eingeben.")
     Field("EAN / GTIN · führende Nullen erhalten", code, { changeCode(it) })
     SaveButton("Barcode im lokalen Katalog prüfen", alias.busy || blocked.value) { model.checkAlias(code, null, AliasKind.BARCODE) }
     alias.error?.let { Hint(it) }
     alias.match?.takeIf { alias.queryText == code.trim() }?.let { match ->
+        if (LocalC09Enabled.current) Section(when (match.status) {
+            AliasMatchStatus.CONFIRMED -> "Produkt gefunden"
+            AliasMatchStatus.AMBIGUOUS -> "Welche Variante hast du vor dir?"
+            AliasMatchStatus.REVIEW, AliasMatchStatus.SUGGESTED -> "Produktzuordnung prüfen"
+            AliasMatchStatus.UNKNOWN -> "Kein lokaler Treffer"
+        })
         Text(matchLabel(match.status), Modifier.testTag("barcode_match_status"))
         match.candidates.forEach { candidate -> Panel {
             Section(candidate.version.name, "Version ${candidate.version.revision} · ${candidate.version.brand ?: "Marke unbekannt"}")
@@ -33,7 +71,7 @@ internal fun BarcodeProductEditor(data: LocalDataState, blocked: State<Boolean>,
             Text("Nährwertbasis: ${Amounts.format(candidate.version.nutritionBasis)} ${candidate.version.baseUnit.label}")
             Action("Katalogprodukt prüfen ${candidate.version.id.take(8)}", true) {
                 matchedBarcode = code
-                review = candidate.version.id
+                openReview(candidate.version.id)
             }
         } }
     }
@@ -41,10 +79,6 @@ internal fun BarcodeProductEditor(data: LocalDataState, blocked: State<Boolean>,
     SaveButton("Produktdaten bei Open Food Facts abfragen", external.busy || blocked.value) { review = ""; model.lookupProduct(code) }
     if (external.busy) CircularProgressIndicator()
     external.error?.let { Hint(it) }
-    val displayedLookup = external.result?.takeIf { result ->
-        val lookedUp = when (result) { is ProductLookup.Found -> result.draft.barcode; is ProductLookup.NotFound -> result.barcode }
-        runCatching { Gtin.parse(lookedUp).canonical == Gtin.parse(code).canonical }.getOrDefault(false)
-    }
     when (val result = displayedLookup) {
         is ProductLookup.NotFound -> Hint("Barcode ${result.barcode}: Produkt nicht gefunden. Manuell anlegen oder offline im Katalog suchen.")
         is ProductLookup.Found -> Panel {
@@ -52,11 +86,12 @@ internal fun BarcodeProductEditor(data: LocalDataState, blocked: State<Boolean>,
             Text("Open Food Facts · ${result.draft.sourceUrl}")
             Text("Packungsangabe: ${result.draft.quantityText ?: "Unbekannt"}")
             result.draft.warnings.forEach { Text(it) }
-            Action("Quellenwerte prüfen und bearbeiten", true) { review = "EXTERNAL" }
+            Action("Quellenwerte prüfen und bearbeiten", true) { openReview("EXTERNAL") }
         }
         null -> Unit
     }
-    Action("Produkt manuell erfassen", true) { review = "MANUAL" }
+    Action("Produkt manuell erfassen", true) { openReview("MANUAL") }
+    }
     val draft = (displayedLookup as? ProductLookup.Found)?.draft.takeIf { review == "EXTERNAL" }
     val existing = data.versions.find { it.id == review }
     val current = existing?.let { selected -> data.catalog.find { it.version.productId == selected.productId }?.version }
@@ -84,7 +119,7 @@ internal fun BarcodeProductEditor(data: LocalDataState, blocked: State<Boolean>,
             }
             if (current != null) Action("Aktuelle Fassung v${current.revision} prüfen · ${current.name}", true) {
                 matchedBarcode = ""
-                review = current.id
+                openReview(current.id)
             }
         }
     } else if (review == "MANUAL" || draft != null || existing != null) key(operation.value, review, draft?.fetchedAt, matchedBarcode) {

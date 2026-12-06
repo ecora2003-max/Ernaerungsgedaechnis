@@ -26,13 +26,15 @@ import de.ernaehrung.demo.data.local.Money
 import de.ernaehrung.demo.data.local.ShoppingReport
 import de.ernaehrung.demo.data.offers.*
 import de.ernaehrung.demo.ui.*
+import de.ernaehrung.demo.ui.c09.LocalC09Enabled
+import de.ernaehrung.demo.ui.c09.offers.C09OfferCoverage
 import java.math.BigDecimal
 import java.time.LocalDate
 import kotlinx.coroutines.delay
 
 @Composable
 internal fun LiveOffersScreen(providedModel: LiveOffersViewModel? = null, onOpenShopping: (() -> Unit)? = null,
-    shopping: ShoppingReport? = null, onOpenCatalog: (() -> Unit)? = null) {
+    shopping: ShoppingReport? = null, onOpenCatalog: (() -> Unit)? = null, initialNeedVersionId: String? = null) {
     val context = LocalContext.current
     val factory = remember(context.applicationContext) { object : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST") override fun <T : ViewModel> create(modelClass: Class<T>) = LiveOffersViewModel(context.applicationContext) as T
@@ -44,7 +46,10 @@ internal fun LiveOffersScreen(providedModel: LiveOffersViewModel? = null, onOpen
     var region by rememberSaveable { mutableStateOf("") }
     var delivery by rememberSaveable { mutableStateOf("") }
     var purchaseOn by rememberSaveable { mutableStateOf(shopping?.scope?.purchaseOn ?: AppCalendar.today().toString()) }
-    var filter by remember { mutableStateOf("") }
+    val c09 = LocalC09Enabled.current
+    val requestedNeedId = initialNeedVersionId.takeIf { c09 }
+    val requestedLine = shopping?.items?.singleOrNull { it.need.versionId == requestedNeedId }
+    var filter by remember(requestedNeedId, requestedLine?.need?.name) { mutableStateOf(requestedLine?.need?.name.orEmpty()) }
     var connectionConsent by remember { mutableStateOf(false) }
     var selectionError by remember { mutableStateOf<String?>(null) }
     var selectedProfile by rememberSaveable { mutableStateOf("") }
@@ -63,9 +68,13 @@ internal fun LiveOffersScreen(providedModel: LiveOffersViewModel? = null, onOpen
             }?.id.orEmpty()
         }
     }
-    LaunchedEffect(owner, model) {
+    val requestedPurchaseDay = shopping?.scope?.purchaseOn
+    LaunchedEffect(requestedNeedId, requestedPurchaseDay, state.selectionLoaded) {
+        if (requestedNeedId != null && requestedPurchaseDay != null && state.selectionLoaded) purchaseOn = requestedPurchaseDay
+    }
+    LaunchedEffect(owner, model, requestedNeedId) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (true) { model.automaticTick(); delay(30_000) }
+            while (true) { model.automaticTick(allowNetworkRefresh = requestedNeedId == null); delay(30_000) }
         }
     }
     DisposableEffect(owner, model) {
@@ -87,7 +96,9 @@ internal fun LiveOffersScreen(providedModel: LiveOffersViewModel? = null, onOpen
         stateDescription = if (state.selectionLoaded && !state.busy) "Bereit" else "Wird geladen"
     }, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Heading("Angebote & Preisvergleich", "Quelle, Gültigkeit und Filiale getrennt prüfen")
-        Text("Angebote sind keine Einkäufe. Es wird nichts bestellt, bezahlt oder in den Vorrat gebucht. Unbekannte Preise und fehlende Mengen bleiben unbekannt.")
+        EdekaPriceComparisonPanel(state, OfferJson.date(purchaseOn))
+        if (c09) C09OfferCoverage(state, shopping, requestedNeedId, requestedLine)
+        else Text("Angebote sind keine Einkäufe. Es wird nichts bestellt, bezahlt oder in den Vorrat gebucht. Unbekannte Preise und fehlende Mengen bleiben unbekannt.")
         if (shopping != null) Fold("Aktueller Einkaufsbedarf · nur lokaler Abgleich") {
             Text("Bedarf ${shopping.scope.startsOn}–${shopping.scope.endsOn} · Einkaufstag ${shopping.scope.purchaseOn}")
             shopping.items.forEach { line ->
@@ -195,7 +206,8 @@ internal fun LiveOffersScreen(providedModel: LiveOffersViewModel? = null, onOpen
             Text("Geladene Suche · $it", Modifier.testTag("live_applied_search"))
         }
         state.scope?.let { applied -> Text("Angewendet: ${applied.retailer.title} · ${applied.purchaseOn} · ${applied.storeId ?: applied.deliveryAreaId ?: applied.regionId ?: "kein bestätigter Filial-/Liefergebietsbezug"}", Modifier.testTag("live_applied_scope")) }
-        if (state.scope?.let { it.searchTerm == null } == true) {
+        if (requestedNeedId != null) Text("Aktualisiere eine Quelle hier bei Bedarf ausdrücklich. Die Automatik pausiert in dieser Artikelansicht.")
+        else if (state.scope?.let { it.searchTerm == null } == true) {
             Text(if (state.automatic) "Automatik für diese angewendete Auswahl eingeschaltet" else "Automatik ausgeschaltet", Modifier.testTag("live_automatic_status"))
             OutlinedButton({ model.setAutomatic(!state.automatic) }, enabled = !state.busy,
                 modifier = Modifier.testTag("live_automatic_toggle")) {

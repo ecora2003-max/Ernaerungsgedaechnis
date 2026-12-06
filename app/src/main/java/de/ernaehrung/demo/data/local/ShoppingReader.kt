@@ -27,6 +27,12 @@ internal class ShoppingReader(private val db: FoodDatabase, private val now: () 
         require(scope.purchaseOn >= today) { "Einkaufsplanung mit heutigem Bestand nicht auf einen vergangenen Einkaufstag rückdatieren." }
         val planning = PlanningReader(db) { capturedAt }.report(scope.startsOn, scope.endsOn)
         val prices = dao.prices(); val budgets = dao.budgets()
+        val accessReviews = mutableMapOf<String, PriceAccess>()
+        for (price in prices) {
+            if (!PriceAccessEvidence.hasHeader(price.reason)) continue
+            val access = PriceAccessEvidence.review(price, price.operationId?.let { dao.operation(it) })
+            if (access != PriceAccess.UNREVIEWED) accessReviews[price.id] = access
+        }
         val replacedPrices = prices.mapNotNull { it.supersedesId }.toSet()
         val replacedBudgets = budgets.mapNotNull { it.supersedesId }.toSet()
         val marks = dao.shoppingMarks(scope.startsOn, scope.endsOn, scope.purchaseOn).groupBy { it.versionId }.mapValues { (_, rows) -> rows.maxBy { it.revision } }
@@ -92,7 +98,7 @@ internal class ShoppingReader(private val db: FoodDatabase, private val now: () 
                     (subtotal + (knownPaid ?: 0L) - limit).coerceAtLeast(0) else null,
                 budgetIssue, remaining, knownPaid, expenses?.totalCents, expenses?.scope?.endsOn,
                 if (remaining != null && total != null) remaining - total else null),
-            hasUnresolvedPlanRequirements = planning.hasUnknownRequirements)
+            hasUnresolvedPlanRequirements = planning.hasUnknownRequirements, priceAccessReviews = accessReviews)
     }
 
     private fun quote(need: ShoppingNeed, offer: PriceObservationEntity?, obsolete: Boolean, firstNeeded: String?, purchaseOn: String): ShoppingQuote {

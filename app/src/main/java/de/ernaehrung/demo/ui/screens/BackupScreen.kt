@@ -1,8 +1,12 @@
 package de.ernaehrung.demo.ui.screens
 
+import de.ernaehrung.demo.ui.c09.design.WorkspaceOutlinedButton as OutlinedButton
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
@@ -11,6 +15,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import de.ernaehrung.demo.ui.c09.LocalC09Enabled
+import de.ernaehrung.demo.ui.c09.data.C10TaskDetails
+import de.ernaehrung.demo.ui.c09.design.GlassFilterChip
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.lifecycle.ViewModel
@@ -32,6 +40,7 @@ private fun rememberBackupModel(): BackupViewModel {
     return viewModel(key = "local-encrypted-backup", factory = factory)
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun BackupScreen(providedModel: BackupViewModel? = null, onFileWritten: (Uri) -> Unit = {}) {
     val model = providedModel ?: rememberBackupModel()
@@ -61,14 +70,47 @@ internal fun BackupScreen(providedModel: BackupViewModel? = null, onFileWritten:
         } }
     }
     LaunchedEffect(state.preview?.digest) { restoreConfirmed = false; restoreFitnessConfirmed = false }
+    val c09 = LocalC09Enabled.current
+    var showRestore by rememberSaveable { mutableStateOf(false) }
+    fun chooseRestore(next: Boolean) {
+        if (next == showRestore) return
+        showRestore = next
+        exportPassword = ""
+        repeatedPassword = ""
+        includeFitness = false
+        exportConfirmed = false
+        importPassword = ""
+        selectedFile = null
+        restoreConfirmed = false
+        restoreFitnessConfirmed = false
+        model.clearPreview()
+    }
     Heading("Daten & Sicherungen", "Deine bestätigten lokalen Daten verschlüsselt aufbewahren")
-    Text("Keine automatischen Backups oder Exporte. Du wählst die Datei im Android-Dateidialog; eine lokale Datei funktioniert ohne Konto. Das Sicherungspasswort ist für eine Wiederherstellung erforderlich und wird nicht gespeichert.")
+    if (c09) Panel(color = Sage) {
+        Text("Deine Daten bleiben bei dir.", style = MaterialTheme.typography.titleMedium)
+        Text("Kein automatischer Export. Du entscheidest über Speicherort und Gesundheitsdaten.")
+    }
+    C10TaskDetails("So funktioniert die Sicherung") {
+        Text("Keine automatischen Backups oder Exporte. Du wählst die Datei im Android-Dateidialog; eine lokale Datei funktioniert ohne Konto. Das Sicherungspasswort ist für eine Wiederherstellung erforderlich und wird nicht gespeichert.")
+    }
     state.error?.let { Text(it, Modifier.testTag("backup_error")) }
     state.result?.let { Text(it, Modifier.testTag("backup_result")) }
     if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("backup_busy"))
-    Panel {
+    if (c09) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            val canSwitch = !state.busy && launchedExportId == null && state.exportRequest == null
+            GlassFilterChip(!showRestore, { chooseRestore(false) }, label = { Text("Sichern") }, enabled = canSwitch,
+                modifier = Modifier.testTag("c09_backup_create_tab"))
+            GlassFilterChip(showRestore, { chooseRestore(true) }, label = { Text("Wiederherstellen") }, enabled = canSwitch,
+                modifier = Modifier.testTag("c09_backup_restore_tab"))
+        }
+    }
+    if (!c09 || !showRestore) Panel {
         Section("Verschlüsselte Sicherung erstellen")
-        Text("Enthält gespeicherte Ernährung, Produkte, Chargen, Bons, Preise, Rezepte, Pläne und ihre Historien. Freitexte können persönliche Angaben enthalten. Temporäre Fotos, ungespeicherte Formulare, Berechtigungen und private Geräteschlüssel werden nicht übernommen.")
+        Text("Enthält gespeicherte Ernährung, Produkte, Chargen, Bons, Preise, Rezepte, Pläne und ihre Historien.")
+        C10TaskDetails("Genauer Sicherungsumfang") {
+            Text("Freitexte können persönliche Angaben enthalten. Temporäre Fotos, ungespeicherte Formulare, Berechtigungen und private Geräteschlüssel werden nicht übernommen.")
+        }
         Check("Gesundheits- und Fitnesshistorie ausdrücklich einschließen", includeFitness) {
             if (!state.busy) { includeFitness = it; exportConfirmed = false }
         }
@@ -86,7 +128,7 @@ internal fun BackupScreen(providedModel: BackupViewModel? = null, onFileWritten:
             enabled = !state.busy && launchedExportId == null && exportConfirmed && exportPassword.length in 12..1024 && exportPassword == repeatedPassword,
             modifier = Modifier.testTag("backup_export")) { Text("Verschlüsselt sichern · Speicherort wählen") }
     }
-    Panel {
+    if (!c09 || showRestore) Panel {
         Section("Sicherung prüfen und wiederherstellen")
         Text("Vorhandene lokale Änderungen werden nicht überschrieben. Eine abweichende Sicherung kann nur in einen leeren lokalen Datenbestand übernommen werden. Bereits vorhandene Einträge werden nicht doppelt gebucht. Die Health-Connect-Übernahme bleibt nach einer tatsächlichen Wiederherstellung ausgeschaltet und benötigt erneut deine Freigabe.")
         OutlinedButton({

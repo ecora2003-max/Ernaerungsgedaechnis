@@ -16,7 +16,7 @@ internal class PublishedOfferHttpSource(override val endpoint: URI, private val 
     private val now: () -> Instant = Instant::now) : AuthorizedOfferSource {
     enum class Format { LIDL_STORE_V4, EDEKA_MARKET, PENNY_REGION, ALDI_NORD_NEXT_DATA, ALDI_NORD_CURRENT_DATA, KAUFLAND_STORE,
         REWE_STATIONARY, ALDI_SUED_WALK_IN, NETTO_BRANCH_HTML, PENNY_STORE_WEEK, ALDI_SUED_NUXT_PUBLIC, REWE_MARKET_HTML,
-        KAUFLAND_MARKET_HTML, LIDL_PLUS_MARKET, EDEKA_JAKOBI_HIGHLIGHTS, NETTO_STORE_HTML, REWE_NATIONAL_HTML }
+        KAUFLAND_MARKET_HTML, LIDL_PLUS_MARKET, EDEKA_JAKOBI_HIGHLIGHTS, NETTO_STORE_HTML, REWE_NATIONAL_HTML, NETTO_SCHWARZ_NATIONAL_HTML }
     private val aldiNord get() = format == Format.ALDI_NORD_NEXT_DATA || format == Format.ALDI_NORD_CURRENT_DATA
     override val maximumOffers get() = when {
         aldiNord -> 512
@@ -41,6 +41,7 @@ internal class PublishedOfferHttpSource(override val endpoint: URI, private val 
             Format.REWE_STATIONARY, Format.REWE_MARKET_HTML, Format.REWE_NATIONAL_HTML -> LiveRetailer.REWE
             Format.ALDI_SUED_WALK_IN, Format.ALDI_SUED_NUXT_PUBLIC -> LiveRetailer.ALDI_SUED
             Format.NETTO_BRANCH_HTML, Format.NETTO_STORE_HTML -> LiveRetailer.NETTO_MD
+            Format.NETTO_SCHWARZ_NATIONAL_HTML -> LiveRetailer.NETTO_SCHWARZ
             Format.PENNY_STORE_WEEK -> LiveRetailer.PENNY
         })
         if (format in setOf(Format.LIDL_STORE_V4, Format.EDEKA_MARKET, Format.KAUFLAND_STORE,
@@ -52,6 +53,8 @@ internal class PublishedOfferHttpSource(override val endpoint: URI, private val 
         if (exactScope.searchTerm != null) require(capability == RetailerPolicy.Capability.TARGETED_PRODUCT_PRICE_QUERY)
         if (format == Format.ALDI_NORD_CURRENT_DATA) require(endpoint.toString() == "https://www.aldi-nord.de/angebote.html" &&
             exactScope.storeId == null && exactScope.regionId == null)
+        if (format == Format.NETTO_SCHWARZ_NATIONAL_HTML) require(endpoint.toString() == "https://netto.de/angebote/" &&
+            exactScope.storeId == null && exactScope.regionId == null && exactScope.searchTerm == null)
         if (format == Format.NETTO_BRANCH_HTML) require(endpoint.host == "www.netto-online.de" &&
             endpoint.rawPath in setOf("/angebote/c-N07", "/lebensmittel-angebote/c-N07941") && endpoint.rawQuery == null)
         if (format == Format.NETTO_STORE_HTML) {
@@ -99,7 +102,7 @@ internal class PublishedOfferHttpSource(override val endpoint: URI, private val 
     override suspend fun fetch(scope: LiveOfferScope): LiveOfferBatch {
         require(scope == exactScope)
         val html = format in setOf(Format.NETTO_BRANCH_HTML, Format.NETTO_STORE_HTML,
-            Format.ALDI_SUED_NUXT_PUBLIC, Format.REWE_MARKET_HTML, Format.REWE_NATIONAL_HTML)
+            Format.ALDI_SUED_NUXT_PUBLIC, Format.REWE_MARKET_HTML, Format.REWE_NATIONAL_HTML, Format.NETTO_SCHWARZ_NATIONAL_HTML)
         val embedded = aldiNord || format == Format.KAUFLAND_STORE
         val reply = http.execute(OfferHttpRequest(endpoint,
             headers = when { html -> mapOf("Accept" to "text/html")
@@ -107,7 +110,7 @@ internal class PublishedOfferHttpSource(override val endpoint: URI, private val 
                 else -> mapOf("Accept" to "application/json") } + mapOf("User-Agent" to PUBLIC_OFFER_AGENT),
             maximumResponseBytes = when {
                 aldiNord -> ALDI_NORD_HTML_LIMIT
-                format in setOf(Format.ALDI_SUED_NUXT_PUBLIC, Format.REWE_MARKET_HTML, Format.REWE_NATIONAL_HTML) -> 2_097_152
+                format in setOf(Format.ALDI_SUED_NUXT_PUBLIC, Format.REWE_MARKET_HTML, Format.REWE_NATIONAL_HTML, Format.NETTO_SCHWARZ_NATIONAL_HTML) -> 2_097_152
                 else -> 1_048_576
             })); reply.requireSuccess()
         val media = reply.headers["content-type"]?.substringBefore(';')?.trim()?.lowercase()
@@ -141,6 +144,9 @@ internal class PublishedOfferHttpSource(override val endpoint: URI, private val 
             }
             Format.ALDI_SUED_WALK_IN -> withContext(Dispatchers.Default) {
                 StationaryCatalogueDecoders.aldiSued(reply.text, sourceId, requireNotNull(scope.storeId), at, endpoint.toString())
+            }
+            Format.NETTO_SCHWARZ_NATIONAL_HTML -> withContext(Dispatchers.Default) {
+                C21NettoSchwarz.offers(reply.text, sourceId, at, scope.purchaseOn)
             }
             Format.NETTO_BRANCH_HTML -> withContext(Dispatchers.Default) {
                 NettoBranchOfferDecoder.decode(reply.text, sourceId, at, endpoint.toString())
