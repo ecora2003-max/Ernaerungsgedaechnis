@@ -4,8 +4,8 @@ Geltungsbereich: die aktive Codebasis der A-Reihe. Für die Zuordnung zum zuletz
 
 ## App und Build
 - Android/Kotlin, Jetpack Compose Material 3, Navigation Compose, Room/KSP. Gradle 8.13, AGP 8.13.2, Kotlin 2.0.21, compileSdk 36, targetSdk 35, minSdk 26; Java-Ziel 17. Gradle-Wrapper eingecheckt.
-- Der A1-Build hat Paket-ID `de.ernaehrung.demo.c13functional`, Name EG, versionCode 24 und versionName A1. Diese Paket-ID darf innerhalb der A-Reihe nicht geändert werden; die alte Bezeichnung im Paket ist keine parallele Produktlinie.
-- A1-Quellstand: [6538b47d](https://github.com/ecora2003-max/Ernaerungsgedaechnis/commit/6538b47d6c494bae1d71eb1bbcf1018ccdb22496); damals `./gradlew :app:assembleDebug -PegC09Functional=true`. Der nachfolgende aufgeräumte Entwicklungsstand hat die aktive UX/Paket-ID direkt als Standard, Build mit `./gradlew :app:assembleDebug`.
+- A1 und A2 haben Paket-ID `de.ernaehrung.demo.c13functional`, Name EG; A1 hat versionCode 24, A2 versionCode 25. Diese Paket-ID darf innerhalb der A-Reihe nicht geändert werden; die alte Bezeichnung im Paket ist keine parallele Produktlinie.
+- A1-Quellstand: [6538b47d](https://github.com/ecora2003-max/Ernaerungsgedaechnis/commit/6538b47d6c494bae1d71eb1bbcf1018ccdb22496); damals `./gradlew :app:assembleDebug -PegC09Functional=true`. A2 hat die aktive UX/Paket-ID direkt als Standard, Build mit `./gradlew :app:assembleDebug`. Der exakte A2-Quellstand und die APK-SHA-256 sind im Changelog dokumentiert.
 - Nach dem Build mit dem privaten Signierschlüssel der A-Reihe (`Signierschlüssel-A-Reihe` in Drive) signieren und Zertifikatsfingerabdruck mit CHANGELOG abgleichen. Auch alle Split-APKs des EDEKA-Dienstes brauchen die passende Signatur. Keine APKs oder Schlüssel in GitHub.
 
 ## Einstieg, Navigation und UI
