@@ -1,6 +1,6 @@
 # Fremdkomponenten
 
-Die Demo verwendet Kotlin, AndroidX, Jetpack Compose, Material 3, Android Navigation und Gradle; wesentliche Bestandteile stehen unter Apache License 2.0. JUnit und Robolectric dienen ausschließlich der Entwicklung und den Tests. Die jeweiligen Projektlizenzen gelten unverändert.
+Ernährungsgedächtnis verwendet Kotlin, AndroidX, Jetpack Compose, Material 3, Android Navigation und Gradle; wesentliche Bestandteile stehen unter Apache License 2.0. JUnit und Robolectric dienen ausschließlich der Entwicklung und den Tests. Die jeweiligen Projektlizenzen gelten unverändert.
 
 - https://github.com/JetBrains/kotlin
 - https://android.googlesource.com/platform/frameworks/support/

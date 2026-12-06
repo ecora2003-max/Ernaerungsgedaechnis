@@ -7,7 +7,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -139,7 +138,6 @@ fun LocalWorkspaceApp() {
     val entry by nav.currentBackStackEntryAsState()
     val pageName = entry?.destination?.route?.substringBefore('/')?.substringBefore('?')
     val current = WorkspacePage.entries.firstOrNull { it.name == pageName } ?: WorkspacePage.HOME
-    var demo by rememberSaveable { mutableStateOf(false) }
     var initializedC09Range by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(c09) {
         if (c09 && !initializedC09Range) {
@@ -156,11 +154,6 @@ fun LocalWorkspaceApp() {
     var selectedBatch by rememberSaveable { mutableStateOf("") }
     var selectedHistoryBatch by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedStorageLocation by rememberSaveable { mutableStateOf<String?>(null) }
-    if (demo) {
-        BackHandler { demo = false }
-        DemoApp()
-        return
-    }
     fun selectedGraph(): WorkspacePage = nav.currentDestination?.hierarchy
         ?.firstOrNull { it.route?.endsWith("_graph") == true }
         ?.route?.removeSuffix("_graph")?.let { name -> c09Tabs.firstOrNull { it.name == name } }
@@ -451,7 +444,7 @@ fun LocalWorkspaceApp() {
                             WorkspaceMoreMenu(onOpen = { target ->
                                 if (target == WorkspacePage.HISTORY) selectedHistoryBatch = null
                                 go(target)
-                            }, onDemo = { demo = true })
+                            })
                         }
                     } else if (page == WorkspacePage.APP_DATA) {
                         ConnectedAppDataMenu(onOpen = { target ->
@@ -459,7 +452,7 @@ fun LocalWorkspaceApp() {
                             if (target == WorkspacePage.CATALOG) catalogFilter = ""
                             if (target == WorkspacePage.STORAGE_CAPACITY) selectedStorageLocation = null
                             go(target)
-                        }, onDemo = { demo = true })
+                        })
                     } else if (c09) {
                         ConnectedHome(model, onOpen = ::go, onFind = ::findMeal, onScan = ::openScanner)
                     } else {
@@ -723,7 +716,7 @@ private fun ConnectedMoreMenu(onOpen: (WorkspacePage) -> Unit) {
 /** Real-only services omitted by the synthetic design remain available here.
  * They no longer crowd the main More menu or duplicate the primary tabs. */
 @Composable
-private fun ConnectedAppDataMenu(onOpen: (WorkspacePage) -> Unit, onDemo: () -> Unit) {
+private fun ConnectedAppDataMenu(onOpen: (WorkspacePage) -> Unit) {
     ConnectedHeading("Einstellungen", "Deine Daten und persönlichen Vorgaben")
     C14Action("Gesundheitsverbindung", "Samsung Health · Rechte und Datenschutz", Icons.Filled.DirectionsRun) { onOpen(WorkspacePage.FITNESS_SOURCES) }
     SectionHeading("Persönliche Vorgaben")
@@ -750,11 +743,6 @@ private fun ConnectedAppDataMenu(onOpen: (WorkspacePage) -> Unit, onDemo: () -> 
         HorizontalDivider()
         DestinationRow("Daten & Sicherungen", "Export und Import nach Bestätigung", Icons.Filled.Storage, WorkspacePage.BACKUP, onOpen)
     }
-    PrototypeCard(tone = CardTone.Subtle) {
-        Text("Beispielrundgang", style = MaterialTheme.typography.titleMedium)
-        Text("Der getrennte Rundgang zeigt ausschließlich feste Beispieldaten.")
-        SecondaryAction("Demo-Rundgang öffnen", onDemo, Modifier.fillMaxWidth().testTag("workspace_demo"))
-    }
 }
 
 private enum class WorkspaceMenuGroup(val title: String, val icon: ImageVector, vararg val pages: WorkspacePage) {
@@ -769,7 +757,7 @@ private enum class WorkspaceMenuGroup(val title: String, val icon: ImageVector, 
 }
 
 @Composable
-private fun WorkspaceMoreMenu(onOpen: (WorkspacePage) -> Unit, onDemo: () -> Unit) {
+private fun WorkspaceMoreMenu(onOpen: (WorkspacePage) -> Unit) {
     WorkspaceMenuGroup.entries.forEach { group ->
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -794,12 +782,6 @@ private fun WorkspaceMoreMenu(onOpen: (WorkspacePage) -> Unit, onDemo: () -> Uni
                 }
             }
         }
-    }
-    Panel(color = Sage) {
-        Text("Demo", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium, color = Forest)
-        Text("Der Rundgang zeigt feste Beispiele. Eigene lokale Einträge werden dort nicht dargestellt.",
-            style = MaterialTheme.typography.bodyMedium, color = Ink)
-        Action("Demo-Rundgang öffnen", true, "workspace_demo", onDemo)
     }
 }
 

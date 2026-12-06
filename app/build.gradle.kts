@@ -4,59 +4,24 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
     id("com.google.devtools.ksp")
 }
-val pixelNativeAcceptanceToken = providers.gradleProperty("egPixelNativeAcceptance").orNull
-val pixelNanoRecipeAcceptance = providers.gradleProperty("egPixelNanoRecipeAcceptance").orNull
-check(pixelNanoRecipeAcceptance == null || (pixelNanoRecipeAcceptance == "true" && pixelNativeAcceptanceToken != null)) {
-    "The Nano recipe acceptance overlay requires an isolated Pixel run and attempt token"
-}
-val c09Functional = providers.gradleProperty("egC09Functional").orNull == "true"
-val watchSpike = providers.gradleProperty("egWatchSpike").orNull == "true"
-if (pixelNativeAcceptanceToken != null) {
-    check(pixelNativeAcceptanceToken.matches(Regex("r[1-9][0-9]{0,15}a[1-9][0-9]{0,4}"))) {
-        "Pixel acceptance requires a run and attempt token"
-    }
-    check(!watchSpike) { "Select one isolated hardware profile" }
-}
-check(!c09Functional || (pixelNativeAcceptanceToken == null && !watchSpike)) {
-    "The functional UX candidate requires its own isolated debug profile"
-}
 android {
     namespace="de.ernaehrung.demo"
     compileSdk=36
     defaultConfig {
-        applicationId="de.ernaehrung.demo"
+        applicationId="de.ernaehrung.demo.c13functional"
         minSdk=26
         targetSdk=35
-        versionCode = 24
-        versionName="A1"
-        manifestPlaceholders["appLabel"] = "Ernährung · Demo"
-        resValue("bool", "c09_functional_enabled", "false")
-        testInstrumentationRunner = if (pixelNativeAcceptanceToken != null) {
-            "de.ernaehrung.demo.PixelAcceptanceInstrumentation"
-        } else "de.ernaehrung.demo.SyntheticPersistenceInstrumentation"
+        versionCode = 25
+        versionName="A2"
+        manifestPlaceholders["appLabel"] = "EG"
+        resValue("bool", "c09_functional_enabled", "true")
+        testInstrumentationRunner = "de.ernaehrung.demo.SyntheticPersistenceInstrumentation"
     }
     compileOptions { sourceCompatibility=JavaVersion.VERSION_17;targetCompatibility=JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget="17" }
     buildFeatures {
         compose = true
         aidl = true
-    }
-    buildTypes {
-        getByName("debug") {
-            // Explicit isolated hardware-test build; never replaces the user's
-            // installed sandbox or its signing identity/data. Default unchanged.
-            if (c09Functional) {
-                applicationIdSuffix = ".c13functional"
-                manifestPlaceholders["appLabel"] = "EG"
-                resValue("bool", "c09_functional_enabled", "true")
-            } else if (pixelNativeAcceptanceToken != null) {
-                applicationIdSuffix = ".localrunner.acceptance.$pixelNativeAcceptanceToken"
-                manifestPlaceholders["appLabel"] = if (pixelNanoRecipeAcceptance == "true") "EG · Pixel-Nano-Test" else "EG · Pixel-UI-Test"
-            } else if (watchSpike) {
-                applicationIdSuffix = ".watchspike"
-                manifestPlaceholders["appLabel"] = "EG · Watch-Test"
-            }
-        }
     }
     testOptions { unitTests.isIncludeAndroidResources=true }
     packaging { resources.excludes+="/META-INF/{AL2.0,LGPL2.1}" }
@@ -68,16 +33,7 @@ android {
     sourceSets["test"].java.srcDir("src/sharedTest/java")
     sourceSets["androidTest"].java.srcDir("src/sharedTest/java")
     sourceSets["androidTest"].assets.srcDir("schemas")
-    if (c09Functional) sourceSets["androidTest"].java.srcDir("src/c09AndroidTest/java")
-    if (pixelNativeAcceptanceToken != null) {
-        val subject = if (pixelNanoRecipeAcceptance == "true") "pixelNanoRecipeAcceptance" else "pixelNativeAcceptance"
-        sourceSets["debug"].manifest.srcFile("src/$subject/subject/AndroidManifest.xml")
-        sourceSets["androidTest"].apply {
-            java.setSrcDirs(listOf("src/pixelNativeAcceptance/java"))
-            assets.setSrcDirs(emptyList<String>())
-            manifest.srcFile("src/pixelNativeAcceptance/test/AndroidManifest.xml")
-        }
-    }
+    sourceSets["androidTest"].java.srcDir("src/c09AndroidTest/java")
 }
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }
 dependencies {
@@ -111,13 +67,11 @@ dependencies {
     testImplementation("androidx.test.ext:junit:1.2.1")
     testImplementation("androidx.room:room-testing:2.7.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
-    if (pixelNativeAcceptanceToken == null) {
-        androidTestImplementation(bom)
-        androidTestImplementation("androidx.compose.ui:ui-test-junit4")
-        androidTestImplementation("androidx.test.ext:junit:1.2.1")
-        androidTestImplementation("androidx.test:runner:1.6.2")
-        androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
-    }
+    androidTestImplementation(bom)
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
 }
 // ML Kit beta4 needs the newer stdlib at RUNTIME. The SDK lives behind the
 // Java-only nano-runtime API so the existing Kotlin/Compose/KSP 2.0 compiler

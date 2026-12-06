@@ -13,3 +13,11 @@ local.properties
 *.sqlite-wal
 *.sqlite-shm
 *.egbackup
+
+*.p12
+*.pfx
+*.apk
+*.apk.idsig
+*.xapk
+*Zugangsdaten*.txt
+*signing*.properties

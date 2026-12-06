@@ -14,6 +14,6 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name="ErnaehrungsgedaechtnisDemo"
+rootProject.name="Ernaehrungsgedaechtnis"
 include(":app")
 include(":nano-runtime")
